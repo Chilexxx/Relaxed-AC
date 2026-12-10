@@ -205,4 +205,29 @@ class CortexCoreTest {
         assertEquals(-64, LongHashSet.unpackY(packed));
         assertEquals(29_999_999, LongHashSet.unpackZ(packed));
     }
+
+    @Test
+    void networkBaselinesMergeExactly() throws Exception {
+        PopulationBaselines zoneA = new PopulationBaselines(), zoneB = new PopulationBaselines(), all = new PopulationBaselines();
+        java.util.Random r = new java.util.Random(7);
+        for (int i = 0; i < 80; i++) {
+            double v = r.nextGaussian() * 2 + 10;
+            zoneA.observe("rate.test", v);
+            all.observe("rate.test", v);
+        }
+        for (int i = 0; i < 50; i++) {
+            double v = r.nextGaussian() * 3 + 12;
+            zoneB.observe("rate.test", v);
+            all.observe("rate.test", v);
+        }
+        byte[] merged = PopulationBaselines.mergeTables(java.util.List.of(zoneA.exportLocal(), zoneB.exportLocal()));
+        PopulationBaselines viewer = new PopulationBaselines();
+        viewer.setNetwork(merged);
+        PopulationBaselines.Snapshot net = viewer.snapshot("rate.test"), pooled = all.snapshot("rate.test");
+        assertEquals(pooled.n(), net.n());
+        assertEquals(pooled.mean(), net.mean(), 1e-9);
+        assertEquals(pooled.sd(), net.sd(), 1e-9);
+        // a zone with more local data than the network view keeps using its own
+        assertEquals(80, zoneA.snapshot("rate.test").n());
+    }
 }

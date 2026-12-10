@@ -153,9 +153,11 @@ public final class CombatChecks {
         AABB box = new AABB(pb.minX(), pb.minY(), pb.minZ(), pb.maxX(), pb.maxY(), pb.maxZ());
         double bestHit = Double.MAX_VALUE;
         boolean rayHit = false, blocked = true;
+        // cast well past the reachable range so "aimed at it, but too far" is told apart from "not aimed at it"
+        double rayLen = Math.max(maxDist, 12.0);
         for (double ey : eyes) {
             Vec3 from = new Vec3(eyeX, ey, eyeZ);
-            Vec3 to = from.add(look.x * maxDist, look.y * maxDist, look.z * maxDist);
+            Vec3 to = from.add(look.x * rayLen, look.y * rayLen, look.z * rayLen);
             double d;
             if (box.contains(from)) {
                 d = 0.0;

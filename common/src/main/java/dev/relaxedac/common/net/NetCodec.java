@@ -81,6 +81,11 @@ public final class NetCodec {
                 }
                 case NetMessage.Identity i -> { out.writeUTF(i.serverName()); out.writeUTF(i.proxyVersion()); }
                 case NetMessage.Hello h -> { out.writeUTF(h.platform()); out.writeUTF(h.version()); out.writeUTF(h.minecraftVersion()); }
+                case NetMessage.Baselines b -> {
+                    out.writeUTF(b.server());
+                    out.writeInt(b.data().length);
+                    out.write(b.data());
+                }
             }
             out.flush();
             byte[] body = bos.toByteArray();
@@ -120,6 +125,14 @@ public final class NetCodec {
                 case 4 -> new NetMessage.Punish(uuid(in), in.readUTF(), in.readUTF(), in.readUTF(), in.readUTF(), in.readLong());
                 case 5 -> new NetMessage.Identity(in.readUTF(), in.readUTF());
                 case 6 -> new NetMessage.Hello(in.readUTF(), in.readUTF(), in.readUTF());
+                case 7 -> {
+                    String server = in.readUTF();
+                    int len = in.readInt();
+                    if (len < 0 || len > 1 << 20) throw new SecurityException("baseline blob too large");
+                    byte[] blob = new byte[len];
+                    in.readFully(blob);
+                    yield new NetMessage.Baselines(server, blob);
+                }
                 default -> throw new SecurityException("unknown type " + type);
             };
         } catch (IOException e) {

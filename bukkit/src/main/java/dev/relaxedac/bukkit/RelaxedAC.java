@@ -385,6 +385,9 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             });
         }
         if (tickCounter % (20 * 60) == 0) for (RacPlayer rp : players.values()) network.sendProfile(rp);
+        if (tickCounter % (20 * 60 * 5) == 100 && network.active()) {
+            io.execute(() -> network.sendBaselines(cortexEngine.baselines().exportLocal()));
+        }
     }
 
     private void snapshot(RacPlayer rp) {

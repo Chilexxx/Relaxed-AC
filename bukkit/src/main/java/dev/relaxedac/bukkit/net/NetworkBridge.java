@@ -91,6 +91,12 @@ public final class NetworkBridge implements PluginMessageListener {
                 snap == null ? 0 : snap.combatScore(), p.bedrock(), System.currentTimeMillis()));
     }
 
+    /** Shares this zone's heuristic calibration so the whole network calibrates together. */
+    public void sendBaselines(byte[] table) {
+        if (codec == null) return;
+        send(new NetMessage.Baselines(zoneName(), table));
+    }
+
     /** Profile the player built up in other zones (null if none arrived). */
     public NetMessage.ProfileLoad takeLoad(UUID uuid) { return loads.remove(uuid); }
 
@@ -105,6 +111,12 @@ public final class NetworkBridge implements PluginMessageListener {
         }
         if (msg instanceof NetMessage.Identity id) {
             networkName = id.serverName();
+        } else if (msg instanceof NetMessage.Baselines b) {
+            try {
+                plugin.cortexEngine().baselines().setNetwork(b.data());
+            } catch (java.io.IOException ignored) {
+                // unreadable: keep using local calibration
+            }
         } else if (msg instanceof NetMessage.ProfileLoad load) {
             loads.put(load.player(), load);
             RacPlayer rp = plugin.player(load.player());

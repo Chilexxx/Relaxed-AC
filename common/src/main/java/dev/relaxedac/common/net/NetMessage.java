@@ -47,6 +47,14 @@ public sealed interface NetMessage {
         public byte id() { return 5; }
     }
 
+    /**
+     * Heuristic calibration ("what normal play looks like"): zone → proxy with the zone's own table,
+     * proxy → every zone with the table merged over the whole network. {@code data} is compressed.
+     */
+    record Baselines(String server, byte[] data) implements NetMessage {
+        public byte id() { return 7; }
+    }
+
     /** Backend → proxy handshake so the proxy knows the zone runs Relaxed AC and which platform. */
     record Hello(String platform, String version, String minecraftVersion) implements NetMessage {
         public byte id() { return 6; }

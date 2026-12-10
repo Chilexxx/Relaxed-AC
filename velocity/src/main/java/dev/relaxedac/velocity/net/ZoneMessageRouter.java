@@ -45,10 +45,32 @@ public final class ZoneMessageRouter implements NetworkBridge.MessageHandler {
             case NetMessage.ProfileSync p -> onProfileSync(zone, p);
             case NetMessage.Punish p -> punishments.onZonePunish(zone, p);
             case NetMessage.Hello h -> onHello(source, zone, h);
+            case NetMessage.Baselines b -> onBaselines(zone, b);
             case NetMessage.Identity i -> warn.warn("unexpected:" + zone, "Zone '" + zone
                     + "' sent an Identity message, which only the proxy sends; ignored.");
             case NetMessage.ProfileLoad l -> warn.warn("unexpected:" + zone, "Zone '" + zone
                     + "' sent a ProfileLoad message, which only the proxy sends; ignored.");
+        }
+    }
+
+    /** Latest heuristic calibration table of every zone; the merged table goes back to all zones. */
+    private final java.util.Map<String, byte[]> baselineTables = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void onBaselines(String zone, NetMessage.Baselines b) {
+        baselineTables.put(zone, b.data());
+        byte[] merged;
+        try {
+            merged = dev.relaxedac.common.cortex.PopulationBaselines.mergeTables(baselineTables.values());
+        } catch (java.io.IOException e) {
+            warn.warn("baselines:" + zone, "Zone '" + zone + "' sent an unreadable calibration table; ignored.");
+            baselineTables.remove(zone);
+            return;
+        }
+        NetMessage.Baselines out = new NetMessage.Baselines("network", merged);
+        for (com.velocitypowered.api.proxy.server.RegisteredServer server : plugin.proxy().getAllServers()) {
+            for (Player p : server.getPlayersConnected()) {
+                if (p.getCurrentServer().map(c -> bridge.send(c, out)).orElse(false)) break;
+            }
         }
     }
 

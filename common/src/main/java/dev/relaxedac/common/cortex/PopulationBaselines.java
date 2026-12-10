@@ -20,6 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PopulationBaselines {
     private final ConcurrentHashMap<String, RunningStats> stats = new ConcurrentHashMap<>();
+    /** Network-wide merged view from the proxy (every zone's players), or empty. */
+    private volatile Map<String, RunningStats> network = Map.of();
 
     /** Immutable view of one baseline. */
     public record Snapshot(long n, double mean, double sd) {
@@ -42,10 +44,84 @@ public final class PopulationBaselines {
 
     public Snapshot snapshot(String key) {
         RunningStats s = stats.get(key);
-        if (s == null) return new Snapshot(0, 0, 0);
-        synchronized (s) {
-            return new Snapshot(s.count(), s.mean(), s.stdDev());
+        Snapshot local;
+        if (s == null) {
+            local = new Snapshot(0, 0, 0);
+        } else {
+            synchronized (s) {
+                local = new Snapshot(s.count(), s.mean(), s.stdDev());
+            }
         }
+        RunningStats n = network.get(key);
+        if (n != null && n.count() > local.n()) return new Snapshot(n.count(), n.mean(), n.stdDev());
+        return local;
+    }
+
+    // ------------------------------------------------------------------ network-wide calibration
+
+    /** This zone's own table, compressed, for the proxy. */
+    public byte[] exportLocal() {
+        Map<String, double[]> copy = new TreeMap<>();
+        for (Map.Entry<String, RunningStats> e : stats.entrySet()) {
+            synchronized (e.getValue()) {
+                copy.put(e.getKey(), e.getValue().toArray());
+            }
+        }
+        return compress(copy);
+    }
+
+    /** Installs the network-wide table merged by the proxy. Never lowers anything below local data. */
+    public void setNetwork(byte[] merged) throws IOException {
+        Map<String, double[]> raw = decompress(merged);
+        Map<String, RunningStats> view = new java.util.HashMap<>();
+        raw.forEach((k, v) -> view.put(k, RunningStats.fromArray(v)));
+        network = Map.copyOf(view);
+    }
+
+    public int networkSize() { return network.size(); }
+
+    /** Proxy side: merges the tables of every zone (exact parallel merge of the running moments). */
+    public static byte[] mergeTables(java.util.Collection<byte[]> tables) throws IOException {
+        Map<String, RunningStats> merged = new TreeMap<>();
+        for (byte[] t : tables) {
+            for (Map.Entry<String, double[]> e : decompress(t).entrySet()) {
+                merged.computeIfAbsent(e.getKey(), k -> new RunningStats()).merge(RunningStats.fromArray(e.getValue()));
+            }
+        }
+        Map<String, double[]> out = new TreeMap<>();
+        merged.forEach((k, v) -> out.put(k, v.toArray()));
+        return compress(out);
+    }
+
+    private static byte[] compress(Map<String, double[]> table) {
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            try (DataOutputStream out = new DataOutputStream(new java.util.zip.DeflaterOutputStream(bos))) {
+                out.writeInt(table.size());
+                for (Map.Entry<String, double[]> e : table.entrySet()) {
+                    out.writeUTF(e.getKey());
+                    for (double v : e.getValue()) out.writeDouble(v);
+                }
+            }
+            return bos.toByteArray();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Map<String, double[]> decompress(byte[] data) throws IOException {
+        Map<String, double[]> out = new TreeMap<>();
+        try (DataInputStream in = new DataInputStream(new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(data)))) {
+            int n = in.readInt();
+            if (n < 0 || n > 100_000) throw new IOException("corrupt baseline table");
+            for (int i = 0; i < n; i++) {
+                String key = in.readUTF();
+                double[] a = new double[7];
+                for (int j = 0; j < 7; j++) a[j] = in.readDouble();
+                out.put(key, a);
+            }
+        }
+        return out;
     }
 
     /**

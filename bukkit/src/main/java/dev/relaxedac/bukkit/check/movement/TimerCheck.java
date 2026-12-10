@@ -22,7 +22,7 @@ public final class TimerCheck extends Check {
      * ({@code Minecraft#runTick}: {@code Math.min(10, ticksToDo)}), the fractional residual carried
      * between frames, plus a safety margin for very slow frames right after joining.
      */
-    private static final double CATCH_UP_SLACK = 13.0;
+    private static final double CATCH_UP_SLACK = 21.0; // two capped frames (freeze while handling packets) + residual
 
     private final long[] sampleTick = new long[SAMPLES];
     private final long[] sampleSent = new long[SAMPLES];
@@ -63,7 +63,7 @@ public final class TimerCheck extends Check {
             head = (head + 1) % SAMPLES;
             size--;
         }
-        if (!active() || size == 0 || !player.settled()) return;
+        if (!active() || size == 0 || !player.settled() || player.packGrace()) return;
         double worst = 0;
         int worstIdx = -1;
         for (int k = 0; k < size; k++) {

@@ -134,8 +134,9 @@ public final class VehicleProcessor {
                 || sim.fallClipApproximated || sim.boatAboveBubbleColumn || w.touchedUnloaded || w.touchedUncertain
                 || p.world().unstableTouched || p.entities().uncertainColliderNear(b.box(env).inflate(1.0))
                 || !p.predicts();
-        // translated modern clients: same physics generation, judged with a margin
-        boolean tolerant = !p.strictMovement();
+        // Vehicle physics are judged with a margin for every client until each vehicle kind has been
+        // verified tick-for-tick against the real client: clear cheats (boat fly, speed) are still caught.
+        boolean tolerant = true;
         double tolerance = tolerant ? 0.1 : TOLERANCE;
         double immediate = tolerant ? 0.25 : 0.03;
         double threshold = tolerant ? 0.4 : 0.02;

@@ -163,7 +163,7 @@ public final class MovementProcessor {
             return out;
         }
 
-        boolean skip = !initialized || !p.clientLoaded() || p.vehicleId() >= 0 || p.dead() || p.sleeping()
+        boolean skip = !initialized || !p.clientLoaded() || p.vehicleId() >= 0 || !p.vehicleSettled() || p.dead() || p.sleeping()
                 || p.compensated().env().spectator || p.exempt() || !p.predicts();
         if (skip) {
             resync(d);
@@ -184,9 +184,12 @@ public final class MovementProcessor {
         boolean useUncertain = useUncertainTicks > 0;
         boolean attackUncertain = d.attacks > 0;
         boolean worldUncertain = p.world().hasPending();
+        boolean riptideUncertain = d.riptideRelease;
 
-        // dimension bits: 1 server state, 2 item use toggled, 4 attack slowdown, 8 optimistic world
-        int dims = (serverUncertain ? 1 : 0) | (useUncertain ? 2 : 0) | (attackUncertain ? 4 : 0) | (worldUncertain ? 8 : 0);
+        // dimension bits: 1 server state, 2 item use toggled, 4 attack slowdown, 8 optimistic world,
+        // 16 riptide launch did not happen (not in water/rain, or released too early)
+        int dims = (serverUncertain ? 1 : 0) | (useUncertain ? 2 : 0) | (attackUncertain ? 4 : 0) | (worldUncertain ? 8 : 0)
+                | (riptideUncertain ? 16 : 0);
         Candidate best = null;
         for (int mask : masksByPopularity(dims)) {
             Candidate c = evaluate(d, base, mask, env, envMaybe, uncertain);
@@ -199,7 +202,10 @@ public final class MovementProcessor {
         if (best.offset > 1.0E-3 && bruteForceCooldown-- <= 0) {
             Candidate bf = bruteForce(d, base, best, env, envMaybe, uncertain);
             if (bf != null && bf.offset < best.offset) {
-                if (bf.offset < TOLERANCE) p.checks().badPackets.inputMismatch(base.describe(), bf.input.describe());
+                // only meaningful on fully certain ticks (no pending blocks, server changes or collisions)
+                if (bf.offset < TOLERANCE && !bf.uncertain && !best.uncertain && graceTicks == 0 && dims == 0) {
+                    p.checks().badPackets.inputMismatch(base.describe(), bf.input.describe());
+                }
                 best = bf;
             }
             if (best.offset > 1.0E-3) bruteForceCooldown = 5;
@@ -213,8 +219,11 @@ public final class MovementProcessor {
 
         lastOffset = best.offset;
         lastCandidate = best.label;
+        Box predictedBox = best.body.box((float) env.scale);
         boolean uncertainTick = best.uncertain || graceTicks > 0
-                || p.entities().uncertainColliderNear(best.body.box((float) env.scale).inflate(1.0));
+                || p.entities().uncertainColliderNear(predictedBox.inflate(1.0))
+                // another player or mob overlapping us pushes us apart (vanilla entity pushing)
+                || p.entities().pushCandidateNear(predictedBox.inflate(0.2), p.entityId(), p.vehicleId());
         if (graceTicks > 0) graceTicks--;
 
         double offset = best.offset;
@@ -261,10 +270,11 @@ public final class MovementProcessor {
             Compensated.applyBody(uncertain, b);
         }
         TickInput in = base;
-        if ((mask & 6) != 0) {
+        if ((mask & 22) != 0) {
             in = base.clone();
             if ((mask & 2) != 0) in.usingItem = !in.usingItem;
             if ((mask & 4) != 0) in.attackSlowdown = true;
+            if ((mask & 16) != 0) in.riptide = false;
         }
         CollisionWorld w = (mask & 8) != 0 ? p.optimisticCollisionWorld() : p.collisionWorld();
         w.touchedUncertain = false;
@@ -337,15 +347,15 @@ public final class MovementProcessor {
         return best;
     }
 
-    private static final int[][] MASK_ORDER = new int[16][];
+    private static final int[][] MASK_ORDER = new int[32][];
 
     static {
-        for (int dims = 0; dims < 16; dims++) {
+        for (int dims = 0; dims < 32; dims++) {
             int[] subsets = new int[1 << Integer.bitCount(dims)];
             int n = 0;
             // order by number of toggled dimensions (fewest first)
-            for (int bits = 0; bits <= 4; bits++) {
-                for (int m = 0; m < 16; m++) {
+            for (int bits = 0; bits <= 5; bits++) {
+                for (int m = 0; m < 32; m++) {
                     if ((m & ~dims) == 0 && Integer.bitCount(m) == bits) subsets[n++] = m;
                 }
             }
@@ -362,6 +372,7 @@ public final class MovementProcessor {
         if ((mask & 2) != 0) sb.append("+use");
         if ((mask & 4) != 0) sb.append("+hitslow");
         if ((mask & 8) != 0) sb.append("+blocks");
+        if ((mask & 16) != 0) sb.append("-riptide");
         return sb.toString();
     }
 
@@ -395,6 +406,7 @@ public final class MovementProcessor {
         in.startFallFlying = d.startFallFlying;
         in.flying = flyingClient && p.compensated().env().mayfly;
         in.fireworkBoosts = p.fireworkBoosts();
+        in.riptide = d.riptideRelease;
         return in;
     }
 

@@ -218,8 +218,12 @@ public final class RacPlayer {
         return !strictMovement() && System.nanoTime() > loadDeadline;
     }
     public int vehicleId() { return vehicleId; }
+    private int lastVehicleChangeTick = -1000;
+
     public boolean vehicleStable() { return vehicleChanges == 0; }
-    public boolean vehicleConfirmedAbsent() { return vehicleId < 0 && vehicleChanges == 0; }
+    /** No mount/dismount in flight or within the last 10 client ticks. */
+    public boolean vehicleSettled() { return vehicleChanges == 0 && clientTicks - lastVehicleChangeTick > 10; }
+    public boolean vehicleConfirmedAbsent() { return vehicleId < 0 && vehicleSettled(); }
     public boolean dead() { return dead; }
     public boolean sleeping() { return sleeping; }
     public int clientTicks() { return clientTicks; }
@@ -421,6 +425,13 @@ public final class RacPlayer {
         }
 
         if (hasTickEnd || !tickEndMode) {
+            if (tick.startFallFlying) {
+                try {
+                    validateFallFlyingStart();
+                } catch (Throwable t) {
+                    plugin.debugError(name, t);
+                }
+            }
             clientTicks++;
             try {
                 entities.tick();
@@ -499,8 +510,8 @@ public final class RacPlayer {
                 }
                 case START_FALL_FLYING -> {
                     bad.phase(BadPacketsCheck.PHASE_AISTEP, "elytra start", passenger);
+                    // validated once the whole tick is read: this tick's input packet comes after it
                     tick.startFallFlying = true;
-                    validateFallFlyingStart();
                 }
                 case START_RIDING_JUMP -> {
                     bad.phase(BadPacketsCheck.PHASE_AISTEP, "riding jump", passenger);
@@ -568,7 +579,12 @@ public final class RacPlayer {
                 movement.usingItem = false;
                 movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
                 VanillaData.ItemInfo held = snapshot.slot(heldSlot);
-                if (held.riptide() > 0) compensated.env().riptideStrength = held.riptide();
+                VanillaData.ItemInfo off = snapshot.slot(9);
+                float riptide = Math.max(held.riptide(), off.riptide());
+                if (riptide > 0) {
+                    compensated.env().riptideStrength = riptide;
+                    tick.riptideRelease = true;
+                }
                 return pk;
             }
             boolean allow = checks.world.onAction(act, tick);
@@ -971,8 +987,10 @@ public final class RacPlayer {
             if (!riding && vehicle != vehicleId) return;
             boolean r = riding;
             vehicleChanges++;
+            lastVehicleChangeTick = clientTicks;
             latency.onAnswer(post(ctx), () -> {
                 vehicleChanges--;
+                lastVehicleChangeTick = clientTicks;
                 if (r) vehicleId = vehicle;
                 else if (vehicleId == vehicle) {
                     vehicleId = -1;
@@ -1069,7 +1087,12 @@ public final class RacPlayer {
         for (SynchedEntityData.DataValue<?> v : values) {
             if (v.id() == VanillaData.SHARED_FLAGS_ID && v.value() instanceof Byte flags) {
                 boolean gliding = (flags & (1 << 7)) != 0;
-                compensated.add(pre(), post(ctx), null, b -> b.fallFlying = gliding, "elytra");
+                boolean swimming = (flags & (1 << 4)) != 0;
+                // the client applies its own synced flags too: they hold until it recomputes them
+                compensated.add(pre(), post(ctx), null, b -> {
+                    b.fallFlying = gliding;
+                    b.swimming = swimming;
+                }, "flags");
             } else if (v.id() == VanillaData.LIVING_FLAGS_ID && v.value() instanceof Byte flags) {
                 boolean using = (flags & 1) != 0;
                 boolean spin = (flags & 4) != 0;
@@ -1087,6 +1110,9 @@ public final class RacPlayer {
             } else if (v.id() == VanillaData.POSE_ID && v.value() instanceof net.minecraft.world.entity.Pose pose) {
                 boolean sleep = pose == net.minecraft.world.entity.Pose.SLEEPING;
                 latency.onAnswer(post(ctx), () -> sleeping = sleep);
+                // the server's pose overrides the client's until its next updatePlayerPose (end of tick)
+                dev.relaxedac.bukkit.engine.player.Pose mapped = dev.relaxedac.bukkit.engine.player.Pose.fromVanilla(pose.name());
+                if (mapped != null) compensated.add(pre(), post(ctx), null, b -> b.pose = mapped, "pose");
             }
         }
     }

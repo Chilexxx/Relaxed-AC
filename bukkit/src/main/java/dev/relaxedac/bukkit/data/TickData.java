@@ -21,6 +21,8 @@ public final class TickData {
     public int placePackets;
     public int clicks;
     public boolean inventoryClick;
+    /** RELEASE_USE_ITEM with a Riptide trident (the launch happens only in water or rain: both are tried). */
+    public boolean riptideRelease;
     /** Rotation carried by a UseItem packet (must equal the player's rotation). */
     public boolean hasUseRotation;
     public float useYaw, usePitch;
@@ -37,6 +39,7 @@ public final class TickData {
         usedItem = releasedItem = slotChanged = swung = false;
         digPackets = placePackets = clicks = 0;
         inventoryClick = false;
+        riptideRelease = false;
         hasUseRotation = false;
         attacked.clear();
         interacted = -1;

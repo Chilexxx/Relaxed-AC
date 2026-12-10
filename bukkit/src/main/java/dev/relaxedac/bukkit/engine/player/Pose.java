@@ -22,4 +22,10 @@ public enum Pose {
     public float width(float scale) { return width * scale; }
     public float height(float scale) { return height * scale; }
     public float eye(float scale) { return eyeHeight * scale; }
+
+    /** Maps a vanilla pose name; null for poses the player simulation does not use. */
+    public static Pose fromVanilla(String name) {
+        for (Pose p : values()) if (p.name().equals(name)) return p;
+        return null;
+    }
 }

@@ -164,4 +164,17 @@ public final class EntityTracker {
     }
 
     public Iterable<Tracked> all() { return entities.values(); }
+
+    /**
+     * Client-side entity pushing ({@code LivingEntity#pushEntities}: on the client every living entity
+     * pushes players whose box it overlaps, and the local player pushes other players). True when any
+     * living entity could overlap the area, so the push cannot be ruled out.
+     */
+    public boolean pushCandidateNear(Box area, int selfId, int selfVehicle) {
+        for (Tracked t : entities.values()) {
+            if (!t.living || t.id == selfId || t.id == selfVehicle || t.removedPending) continue;
+            if (t.possibleBox().intersects(area)) return true;
+        }
+        return false;
+    }
 }

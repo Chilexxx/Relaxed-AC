@@ -130,7 +130,7 @@ public final class BadPacketsCheck extends Check {
             violation("Pitch", String.format(Locale.ROOT, "pitch=%.2f", t.pitch));
             return false;
         }
-        if (!strict() || player.vehicleId() >= 0) {
+        if (!strict() || player.vehicleId() >= 0 || !player.vehicleSettled()) {
             remember(t);
             return true;
         }

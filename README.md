@@ -49,14 +49,36 @@ For a faster build without the tests, run `./gradlew build -x test`. The tests (
 2. Copy that secret into `network.secret` of every backend's `plugins/RelaxedAC/config.yml`, set `network.enabled: true` and give each backend its own `server-name`.
 3. Restart the backends. Alerts are now relayed to staff in every zone, and violations follow players between zones.
 
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/rac alerts` | Toggle flag alerts for yourself |
+| `/rac info <player>` | Ping, client, prediction state, VLs, Cortex suspicion |
+| `/rac history` | GUI: everyone who flagged in the last 1/3/7/30 days → per-check overview → timeline of every flag (zone, VL, details, ping, and the client they used at that moment) |
+| `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console) |
+| `/rac settings` | GUI: turn checks on/off, choose alert/setback/punish thresholds, Bedrock policy, heuristic sensitivity, presets. Applied live, saved to config.yml |
+| `/rac verdict <player> cheater\|legit` | Staff ruling after a review. Teaches the heuristics in small, capped steps (needs `relaxedac.verdict.self` to use on yourself) |
+| `/rac calibration` | Heuristic calibration progress |
+| `/rac exempt <player>`, `/rac debug <player>`, `/rac perf`, `/rac reload` | Admin tools |
+
+Permissions: `relaxedac.admin` (all commands), `relaxedac.alerts` (receive alerts), `relaxedac.exempt` (never checked), `relaxedac.verdict.self`.
+
+## How it decides
+
+- **Exact checks** never guess. Movement is predicted 1:1 with the vanilla 26.2 client code. Combat and block interactions are replayed with the client's own crosshair raycast. Packets are checked against what the vanilla client is able to send at all (order inside a tick, duplicates, actions with a screen open, X-Carry, timer against our own transaction clock, held or reordered replies). These flag from minute one, need no calibration, and network lag cannot trigger them.
+- **Heuristics (Cortex)** look for patterns a human practically never produces: x-ray mining paths, autoclicker timing, aimbot rotations, auto-fishing, mining bots, edge-jump parkour, freecam interactions and fake-lag rhythms. They calibrate to each server for 48 hours (logging what they *would* flag), only flag on overwhelming statistical evidence, and never punish on their own by default.
+- **Bedrock (Geyser/Floodgate)** and clients joining through a protocol translator (ViaVersion on the backend or proxy) get lenient envelope checks instead of 1:1 prediction, so they are not false-flagged.
+- **ClientGuard** (optional): when installed, every flag records which client the player was using at that moment (Vanilla, modded, or a recognised cheat client).
+
 ## Status
 
-- [ ] Packet layer + world replica
-- [ ] Latency compensation
-- [ ] Prediction engine (player)
-- [ ] Prediction engine (vehicles)
-- [ ] Combat checks
-- [ ] World / interaction checks
-- [ ] Cortex (x-ray, clicks, aim)
-- [ ] Velocity module
-- [ ] Network test report
+Under active development and testing. Current state:
+
+- [x] Packet layer, per-player world replica, latency compensation
+- [x] 1:1 player prediction engine, vehicle prediction engine (boats, horses, camels, pigs, striders, happy ghast, nautilus)
+- [x] Combat, world/interaction, inventory/GUI and packet-rule checks
+- [x] Cortex heuristics with auto-calibration
+- [x] Velocity network module, flag history database, history and settings GUIs
+- [x] Paper, Spigot and Folia load and run; legit bot suite (10 scenarios incl. Bedrock): no false flags
+- [ ] Validation with the real 26.2 client and real cheat clients (Meteor, Wurst)

@@ -42,6 +42,12 @@ punishments:
 performance:
   worker-threads: 2
 
+# A connection that sends more than this many packets a second for this many seconds in a row (or eight
+# times as many at once) is closed. Vanilla clients send a few dozen; 0 turns the guard off.
+flood-guard:
+  packets-per-second: 1500
+  seconds: 3
+
 debug: false
 
 # Worlds where nobody is checked

@@ -63,7 +63,9 @@ public final class TimerCheck extends Check {
             head = (head + 1) % SAMPLES;
             size--;
         }
-        if (!active() || size == 0 || !player.settled() || player.packGrace()) return;
+        // No hold-back while a resource pack loads: a stalled client only ever runs fewer ticks, and the
+        // catch-up after a stall is at most ten ticks a frame, which the slack already covers.
+        if (!active() || size == 0 || !player.settled()) return;
         double worst = 0;
         int worstIdx = -1;
         for (int k = 0; k < size; k++) {

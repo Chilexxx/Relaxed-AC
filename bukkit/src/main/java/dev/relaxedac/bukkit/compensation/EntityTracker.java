@@ -35,7 +35,19 @@ public final class EntityTracker {
         // vehicle-relevant synced state (NaN / false until the server sends it)
         public double movementSpeed = Double.NaN, jumpStrength = Double.NaN, stepHeight = Double.NaN, flyingSpeed = Double.NaN,
                 scale = Double.NaN;
+        /** Strider only: movement speed while it is cold ({@link #movementSpeed} is then the warm value). */
+        public double movementSpeedCold = Double.NaN;
         public boolean saddled, harnessed, baby, noGravity;
+        /** Camel LAST_POSE_CHANGE_TICK (negative = sitting), camel SITTING pose, camel/nautilus DASH, horse rearing. */
+        public long poseChangeTick;
+        public boolean sittingPose, dashing, rearing;
+        /**
+         * The same values as they arrived, for whoever steers this entity: each is handed to the vehicle
+         * physics once (an arrival has effects of its own on the client, whatever the value).
+         */
+        public Long poseChangeTickSync;
+        public Boolean sittingPoseSync, dashSync, rearingSync;
+        public Integer boostSync;
         public boolean firework;
 
         Tracked(int id, String type, float width, float height, double x, double y, double z) {
@@ -157,7 +169,13 @@ public final class EntityTracker {
 
     /** True when an uncertain or interpolating collidable entity overlaps the area. */
     public boolean uncertainColliderNear(Box area) {
+        return uncertainColliderNear(area, Integer.MIN_VALUE);
+    }
+
+    /** As above, leaving out one entity (the vehicle the player steers: it is where the client says). */
+    public boolean uncertainColliderNear(Box area, int exclude) {
         for (Tracked t : entities.values()) {
+            if (t.id == exclude) continue;
             if (t.collidable && t.lerpTicks > 0 && t.possibleBox().intersects(area.inflate(1.0))) return true;
         }
         return false;

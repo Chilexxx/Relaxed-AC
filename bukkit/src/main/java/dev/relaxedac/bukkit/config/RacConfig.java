@@ -39,6 +39,8 @@ public final class RacConfig {
     public final boolean punishmentsEnabled;
     public final boolean debug;
     public final int workerThreads;
+    public final int floodPacketsPerSecond;
+    public final int floodSeconds;
     public final boolean cortexEnabled;
     public final List<String> exemptWorlds;
     private final Map<String, CheckConfig> checks = new HashMap<>();
@@ -54,6 +56,8 @@ public final class RacConfig {
         punishmentsEnabled = c.getBoolean("punishments.enabled", true);
         debug = c.getBoolean("debug", false);
         workerThreads = Math.max(1, c.getInt("performance.worker-threads", Math.max(2, Runtime.getRuntime().availableProcessors() / 4)));
+        floodPacketsPerSecond = c.getInt("flood-guard.packets-per-second", 1500);
+        floodSeconds = Math.max(1, c.getInt("flood-guard.seconds", 3));
         cortexEnabled = c.getBoolean("cortex.enabled", true);
         exemptWorlds = c.getStringList("exempt-worlds");
         ConfigurationSection cs = c.getConfigurationSection("checks");

@@ -1,6 +1,7 @@
 package dev.relaxedac.bukkit.data;
 
 import dev.relaxedac.bukkit.check.vehicle.VehicleCheck;
+import dev.relaxedac.bukkit.compensation.EntityAllowance;
 import dev.relaxedac.bukkit.compensation.EntityTracker;
 import dev.relaxedac.bukkit.engine.math.Vec3d;
 import dev.relaxedac.bukkit.engine.physics.CollisionWorld;
@@ -40,6 +41,7 @@ public final class VehicleProcessor {
     private float lastYaw, lastPitch;
 
     public double lastOffset;
+    private final EntityAllowance allowance = new EntityAllowance();
 
     public VehicleProcessor(RacPlayer p) {
         this.p = p;
@@ -76,6 +78,10 @@ public final class VehicleProcessor {
         EntityTracker.Tracked tracked = vid >= 0 ? p.entities().get(vid) : null;
         VehicleKind k = tracked == null ? null : VehicleKind.fromRegistryName(tracked.type);
         if (tracked == null || k == null) {
+            if (p.plugin().logVehicleOffsets) {
+                p.plugin().getLogger().info("[vehicle-unknown] " + p.name + " vid=" + vid + " type=" + (tracked == null ? "untracked" : tracked.type)
+                        + " stable=" + p.vehicleStable() + " tick=" + p.clientTicks());
+            }
             if (tracked != null && p.vehicleStable() && check.active()) {
                 check.flag("Control", 1.0, "moved a " + tracked.type + " the client never controls");
                 return snapBack(pos);
@@ -89,6 +95,19 @@ public final class VehicleProcessor {
             body = new VehicleBody(k, pos.x, pos.y, pos.z);
             body.yRot = mv.yRot();
             body.xRot = mv.xRot();
+            // what the client already knows about the mount (a camel that sat down before we got on)
+            body.lastPoseChangeTick = tracked.poseChangeTick;
+            body.sittingPose = tracked.sittingPose;
+            body.dashing = tracked.dashing;
+            body.standing = tracked.rearing;
+            tracked.poseChangeTickSync = null;
+            tracked.sittingPoseSync = tracked.dashSync = tracked.rearingSync = null;
+            tracked.boostSync = null;
+            if (p.plugin().logVehicleOffsets) {
+                p.plugin().getLogger().info("[vehicle-mount] " + p.name + " " + k.registryPath() + " id=" + vid + " tick=" + p.clientTicks()
+                        + " gameTime=" + p.clientGameTime() + " poseTick=" + body.lastPoseChangeTick + " sitting=" + body.sittingPose
+                        + " dashing=" + body.dashing + " rearing=" + body.standing);
+            }
             VehicleEnv e0 = env(k, tracked);
             sim.seedBoatStatus(body, e0, world(e0));
             grace = 3;
@@ -115,9 +134,27 @@ public final class VehicleProcessor {
         in.yRot = t.hasRot ? t.yaw : p.movement().yaw;
         in.xRot = t.hasRot ? t.pitch : p.movement().pitch;
         in.ridingJump = jumpForNext;
-        in.gameTime = p.clientTicks();
+        in.gameTime = p.clientGameTime();
         in.motionOverride = motionOverride;
         motionOverride = null;
+        // synced state that arrived since the last tick (each arrival is handed over once)
+        if (p.plugin().logVehicleOffsets && (tracked.poseChangeTickSync != null || tracked.sittingPoseSync != null
+                || tracked.dashSync != null || tracked.rearingSync != null || tracked.boostSync != null)) {
+            p.plugin().getLogger().info("[vehicle-sync] " + p.name + " tick=" + p.clientTicks() + " gameTime=" + p.clientGameTime()
+                    + " poseTick=" + tracked.poseChangeTickSync + " sitting=" + tracked.sittingPoseSync + " dash=" + tracked.dashSync
+                    + " rearing=" + tracked.rearingSync + " boost=" + tracked.boostSync + " bodyPoseTick=" + body.lastPoseChangeTick);
+        }
+        in.lastPoseChangeTickSync = tracked.poseChangeTickSync;
+        in.sittingPoseSync = tracked.sittingPoseSync;
+        in.dashSync = tracked.dashSync;
+        in.standingSync = tracked.rearingSync;
+        if (tracked.boostSync != null) {
+            in.boostSync = true;
+            in.boostTimeTotal = tracked.boostSync;
+        }
+        tracked.poseChangeTickSync = null;
+        tracked.sittingPoseSync = tracked.dashSync = tracked.rearingSync = null;
+        tracked.boostSync = null;
 
         VehicleBody b = body.clone();
         CollisionWorld w = world(env);
@@ -130,23 +167,47 @@ public final class VehicleProcessor {
         double dx = b.x - pos.x, dy = b.y - pos.y, dz = b.z - pos.z;
         double offset = Math.sqrt(dx * dx + dy * dy + dz * dz);
         lastOffset = offset;
-        boolean uncertain = grace > 0 || sim.notClientAuthoritative || sim.touchedUnloaded || sim.touchedUncertain
-                || sim.fallClipApproximated || sim.boatAboveBubbleColumn || w.touchedUnloaded || w.touchedUncertain
-                || p.world().unstableTouched || p.entities().uncertainColliderNear(b.box(env).inflate(1.0))
-                || !p.predicts();
+        boolean uncertain = grace > 0 || sim.notClientAuthoritative || sim.touchedUnloaded
+                || sim.boatAboveBubbleColumn || w.touchedUnloaded || !p.predicts()
+                || p.pistonNear(b.box(env)); // a piston moves the vehicle by itself
         // Vehicle physics are judged with a margin for every client until each vehicle kind has been
         // verified tick-for-tick against the real client: clear cheats (boat fly, speed) are still caught.
         boolean tolerant = true;
         double tolerance = tolerant ? 0.1 : TOLERANCE;
         double immediate = tolerant ? 0.25 : 0.03;
         double threshold = tolerant ? 0.4 : 0.02;
+        // Something that may or may not be in the way (another entity, not the vehicle itself, which is
+        // wherever the client says; a shulker lid; a block change in flight), or a landing we only
+        // approximate: these can stop the vehicle short, never carry it further.
+        allowance.tick();
+        boolean bounded = p.entities().uncertainColliderNear(b.box(env).inflate(1.0), vid) || sim.fallClipApproximated
+                || sim.touchedUncertain || w.touchedUncertain || p.world().unstableTouched;
+        // A boat is stopped by every mob and player it runs into (AbstractBoat.canCollideWith: anything
+        // pushable is solid for it), wherever exactly the client has them.
+        if (!bounded && k.category() == VehicleKind.Category.BOAT) {
+            double reach = 0.5 + Math.hypot(b.x - lastX, b.z - lastZ) + Math.abs(b.y - lastY);
+            bounded = p.entities().pushCandidateNear(b.box(env).inflate(reach), p.entityId(), vid);
+        }
+        boolean heldUp = false;
+        if (bounded && !uncertain && offset > tolerance) {
+            double gain = EntityAllowance.gain(pos.x - lastX, pos.y - lastY, pos.z - lastZ, b.x - lastX, b.y - lastY, b.z - lastZ);
+            if (allowance.take(gain)) uncertain = heldUp = true;
+        }
+        if (uncertain && offset > tolerance && p.plugin().logVehicleOffsets) {
+            p.plugin().getLogger().info(String.format(Locale.ROOT,
+                    "[vehicle-uncertain] %s %s tick=%d off=%.4f grace=%d notAuth=%s unloaded=%s/%s uncertain=%s/%s bubble=%s unstable=%s bounded=%s predicts=%s",
+                    p.name, kind.registryPath(), p.clientTicks(), offset, grace, sim.notClientAuthoritative,
+                    sim.touchedUnloaded, w.touchedUnloaded, sim.touchedUncertain, w.touchedUncertain,
+                    sim.boatAboveBubbleColumn, p.world().unstableTouched, bounded, p.predicts()));
+        }
         if (grace > 0) grace--;
         if (!uncertain && offset > 1.0E-4 && p.plugin().logVehicleOffsets) {
             p.plugin().getLogger().info(String.format(Locale.ROOT,
                     "[vehicle-offset] %s %s tick=%d off=%.6f d=(%.6f,%.6f,%.6f) pred=(%.5f,%.5f,%.5f) keys=%s%s%s%s%s%s ground=%s",
                     p.name, kind.registryPath(), p.clientTicks(), offset, -dx, -dy, -dz, b.x, b.y, b.z,
                     in.forward ? "F" : "", in.backward ? "B" : "", in.left ? "L" : "", in.right ? "R" : "",
-                    in.jump ? "J" : "", in.shift ? "S" : "", b.onGround));
+                    in.jump ? "J" : "", in.shift ? "S" : "", b.onGround)
+                    + " poseTick=" + b.lastPoseChangeTick + " gt=" + in.gameTime + " dashCd=" + b.dashCooldown);
         }
         rememberInput();
 
@@ -159,12 +220,21 @@ public final class VehicleProcessor {
                 advantage = Math.max(0, advantage - threshold * 0.5);
                 if (sb) {
                     body = b; // legit continuation
+                    keepClientView(tracked);
                     return snapBack(new Vec3(b.x, b.y, b.z));
                 }
             }
         }
         advantage *= 0.98;
+        if (heldUp) {
+            // Running into something ends the movement on that axis (Entity.move zeroes the velocity of
+            // every axis that was cut short): carry on from that, not from the speed it would have had.
+            Vec3d v = b.delta;
+            b.delta = new Vec3d(Math.abs(b.x - pos.x) > 1.0E-4 ? 0.0 : v.x(), Math.abs(b.y - pos.y) > 1.0E-4 ? 0.0 : v.y(),
+                    Math.abs(b.z - pos.z) > 1.0E-4 ? 0.0 : v.z());
+        }
         body = b;
+        keepClientView(tracked);
         body.setPos(pos.x, pos.y, pos.z);
         body.yRot = mv.yRot();
         body.xRot = mv.xRot();
@@ -174,6 +244,18 @@ public final class VehicleProcessor {
         lastYaw = mv.yRot();
         lastPitch = mv.xRot();
         return true;
+    }
+
+    /**
+     * What the client changed on its mount by itself stays changed on the client after it gets off: a rider
+     * gets a sitting camel up locally and the server never confirms it, so the next ride starts with a
+     * camel the client sees standing while the server still says sitting.
+     */
+    private void keepClientView(EntityTracker.Tracked tracked) {
+        tracked.poseChangeTick = body.lastPoseChangeTick;
+        tracked.sittingPose = body.sittingPose;
+        tracked.dashing = body.dashing;
+        tracked.rearing = body.standing;
     }
 
     private String classify(VehicleBody predicted, Vec3 reported) {
@@ -225,6 +307,7 @@ public final class VehicleProcessor {
     private VehicleEnv env(VehicleKind k, EntityTracker.Tracked t) {
         VehicleEnv e = VehicleEnv.defaults(k);
         if (!Double.isNaN(t.movementSpeed)) e.movementSpeed = t.movementSpeed;
+        if (!Double.isNaN(t.movementSpeedCold)) e.movementSpeedSuffocating = t.movementSpeedCold;
         if (!Double.isNaN(t.jumpStrength)) e.jumpStrength = t.jumpStrength;
         if (!Double.isNaN(t.stepHeight)) e.stepHeight = t.stepHeight;
         if (!Double.isNaN(t.flyingSpeed)) e.flyingSpeed = t.flyingSpeed;

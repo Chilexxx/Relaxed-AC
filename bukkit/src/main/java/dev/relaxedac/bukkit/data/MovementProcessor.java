@@ -1,5 +1,6 @@
 package dev.relaxedac.bukkit.data;
 
+import dev.relaxedac.bukkit.compensation.EntityAllowance;
 import dev.relaxedac.bukkit.compensation.Compensated;
 import dev.relaxedac.bukkit.engine.math.Box;
 import dev.relaxedac.bukkit.engine.math.McMath;
@@ -146,8 +147,13 @@ public final class MovementProcessor {
         public int groundOverride = -1; // -1 keep, 0 false, 1 true
     }
 
-    private record Candidate(PlayerBody body, String label, double offset, boolean uncertain, int mask, PlayerEnv env, TickInput input,
-                             PlayerBody start) {
+    /**
+     * {@code uncertain}: the tick touched something we cannot place exactly. {@code hard}: of a kind that
+     * can move the player by itself (pushed out of a block, an unloaded chunk); otherwise it is only
+     * something that may or may not be in the way (a shulker box lid, a block change still in flight).
+     */
+    private record Candidate(PlayerBody body, String label, double offset, boolean uncertain, boolean hard, int mask, PlayerEnv env,
+                             TickInput input, PlayerBody start) {
     }
 
     /**
@@ -260,11 +266,24 @@ public final class MovementProcessor {
         lastCandidate = best.label;
         Box predictedBox = best.body.box((float) env.scale);
         pushersLastTick = p.entities().pushCandidatesNear(predictedBox.inflate(0.2), p.entityId(), p.vehicleId());
-        boolean uncertainTick = best.uncertain || graceTicks > 0 || p.effectExpiring() || p.fireworkUncertain()
-                || p.entities().uncertainColliderNear(predictedBox.inflate(1.0))
-                || p.pistonNear(predictedBox)
-                // another player or mob overlapping us pushes us apart (vanilla entity pushing)
-                || pushersLastTick > 0;
+        double tolerance = p.strictMovement() ? TOLERANCE : TOLERANT_OFFSET;
+        boolean hardUncertain = best.hard || graceTicks > 0 || p.effectExpiring() || p.fireworkUncertain()
+                || p.pistonNear(predictedBox);
+        // Something that may or may not be in the way: an entity the client is still interpolating, a player
+        // or mob overlapping us (vanilla entity pushing), a shulker box lid, a block change still in flight.
+        // That explains being stopped or held up, not moving further than the prediction: anything beyond
+        // comes out of a small budget, so none of these can be used as cover for flying or speeding.
+        boolean entityUncertain = (best.uncertain && !best.hard) || pushersLastTick > 0
+                || p.entities().uncertainColliderNear(predictedBox.inflate(1.0));
+        boolean bounded = false;
+        entityAllowance.tick();
+        if (entityUncertain && !hardUncertain && best.offset > tolerance && d.hasPos) {
+            double gain = EntityAllowance.gain(d.x - lastX, d.y - lastY, d.z - lastZ,
+                    best.body.x - lastX, best.body.y - lastY, best.body.z - lastZ);
+            if (entityAllowance.take(gain)) bounded = true;
+            else entityUncertain = false; // more than something in the way explains: judged like any tick
+        }
+        boolean uncertainTick = hardUncertain || entityUncertain;
         if (graceTicks > 0) graceTicks--;
 
         double offset = best.offset;
@@ -275,7 +294,6 @@ public final class MovementProcessor {
                     uncertainTick, dims, d.x - lastX, d.y - lastY, d.z - lastZ, best.body.delta.x(), best.body.delta.y(),
                     best.body.delta.z(), pendingBefore));
         }
-        double tolerance = p.strictMovement() ? TOLERANCE : TOLERANT_OFFSET;
         // Allowed to fly (permission): whatever the player does off the ground is theirs to do. Walking on
         // the ground is still judged, so a speed hack is caught unless speed is allowed too.
         boolean flyAllowed = p.allows(Behaviour.FLY) && !(d.onGround && best.body.onGround);
@@ -283,9 +301,9 @@ public final class MovementProcessor {
         if (type != null && p.checks().simulation.allowed(type)) type = null; // allowed by permission
         if (type == null) {
             // allowed movement that vanilla does not explain: carry on from the velocity it implies
-            if (offset > tolerance && !uncertainTick) {
+            if (offset > tolerance) {
                 if (d.hasPos) {
-                    best = solved(best, d, base, env, envMaybe, uncertain);
+                    if (!uncertainTick || bounded) best = solved(best, d, base, env, envMaybe, uncertain);
                 } else {
                     // no position sent: the client did not move, whatever the prediction did
                     best.body.setPos(lastX, lastY, lastZ);
@@ -359,6 +377,7 @@ public final class MovementProcessor {
     }
 
     private int pushersLastTick;
+    private final EntityAllowance entityAllowance = new EntityAllowance();
 
     /**
      * The same keys with the starting velocity the movement implies. Used on ticks that are accepted without
@@ -393,7 +412,7 @@ public final class MovementProcessor {
         PlayerBody start = ref.start.clone();
         start.delta = start.delta.add(px, py, pz);
         Candidate c = evaluate(start, d, base, ref.mask, env, envMaybe, uncertain);
-        return new Candidate(c.body, c.label + suffix, c.offset, c.uncertain, c.mask, c.env, c.input, start);
+        return new Candidate(c.body, c.label + suffix, c.offset, c.uncertain, c.hard, c.mask, c.env, c.input, start);
     }
 
     private Candidate evaluate(PlayerBody start, TickData d, TickInput base, int mask, PlayerEnv env, PlayerEnv envMaybe,
@@ -417,8 +436,9 @@ public final class MovementProcessor {
         p.world().unstableTouched = false;
         sim.tick(b, in, e, w);
         double off = offset(b, d);
-        boolean unc = sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched;
-        return new Candidate(b, label(mask), off, unc, mask, e, in, start);
+        boolean hard = sim.pushedOut || w.touchedUnloaded;
+        boolean unc = hard || w.touchedUncertain || p.world().unstableTouched;
+        return new Candidate(b, label(mask), off, unc, hard, mask, e, in, start);
     }
 
     private int groundTicks;
@@ -470,8 +490,9 @@ public final class MovementProcessor {
                             sim.tick(b, in, e, w);
                             double off = offset(b, d);
                             if (best == null || off < best.offset) {
+                                boolean hard = sim.pushedOut || w.touchedUnloaded;
                                 best = new Candidate(b, "bruteforce:" + in.describe(), off,
-                                        sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched, ref.mask, e, in, ref.start);
+                                        hard || w.touchedUncertain || p.world().unstableTouched, hard, ref.mask, e, in, ref.start);
                                 if (off < EXACT) return best;
                             }
                         }

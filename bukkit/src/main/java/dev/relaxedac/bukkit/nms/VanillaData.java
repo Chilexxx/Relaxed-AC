@@ -58,6 +58,9 @@ public final class VanillaData {
     public static final int FIREWORK_ATTACHED_ID;
     public static final int BABY_ID;
     public static final int NO_GRAVITY_ID;
+    /** Synced state the client's vehicle physics depend on (ids are per entity class: check the type first). */
+    public static final int CAMEL_POSE_TICK_ID, CAMEL_DASH_ID, NAUTILUS_DASH_ID, HORSE_FLAGS_ID, PIG_BOOST_ID, STRIDER_BOOST_ID;
+    public static final int HORSE_FLAG_STANDING = 32;
     private static final Field MOVE_ENTITY_ID;
     public static final Identifier SPRINT_MODIFIER = Identifier.withDefaultNamespace("sprinting");
 
@@ -69,6 +72,12 @@ public final class VanillaData {
         FIREWORK_ATTACHED_ID = accessorId(FireworkRocketEntity.class, "DATA_ATTACHED_TO_TARGET");
         BABY_ID = accessorId(net.minecraft.world.entity.AgeableMob.class, "DATA_BABY_ID");
         NO_GRAVITY_ID = accessorId(Entity.class, "DATA_NO_GRAVITY");
+        CAMEL_POSE_TICK_ID = accessorId(net.minecraft.world.entity.animal.camel.Camel.class, "LAST_POSE_CHANGE_TICK");
+        CAMEL_DASH_ID = accessorId(net.minecraft.world.entity.animal.camel.Camel.class, "DASH");
+        NAUTILUS_DASH_ID = accessorId(net.minecraft.world.entity.animal.nautilus.AbstractNautilus.class, "DASH");
+        HORSE_FLAGS_ID = accessorId(net.minecraft.world.entity.animal.equine.AbstractHorse.class, "DATA_ID_FLAGS");
+        PIG_BOOST_ID = accessorId(net.minecraft.world.entity.animal.pig.Pig.class, "DATA_BOOST_TIME");
+        STRIDER_BOOST_ID = accessorId(net.minecraft.world.entity.monster.Strider.class, "DATA_BOOST_TIME");
         try {
             MOVE_ENTITY_ID = ClientboundMoveEntityPacket.class.getDeclaredField("entityId");
             MOVE_ENTITY_ID.setAccessible(true);
@@ -120,6 +129,35 @@ public final class VanillaData {
             inst.addTransientModifier(m);
         }
         return inst.getValue();
+    }
+
+    private static final Identifier SUFFOCATING_MODIFIER = Identifier.withDefaultNamespace("suffocating");
+
+    /**
+     * A strider's movement speed {warm, cold}. The server sends the value with its own idea of "cold" baked in
+     * ({@code Strider.setSuffocating}), but the client re-decides that every tick from the blocks around the
+     * strider and adds or removes the modifier itself, so both values are needed. Null when the packet does not
+     * carry the movement speed.
+     */
+    public static double[] striderSpeeds(ClientboundUpdateAttributesPacket p) {
+        for (ClientboundUpdateAttributesPacket.AttributeSnapshot s : p.getValues()) {
+            if (!s.attribute().getRegisteredName().equals("minecraft:movement_speed")) continue;
+            double[] out = new double[2];
+            for (int cold = 0; cold < 2; cold++) {
+                AttributeInstance inst = new AttributeInstance(s.attribute(), i -> {
+                });
+                inst.setBaseValue(s.base());
+                for (AttributeModifier m : s.modifiers()) {
+                    if (!m.id().equals(SUFFOCATING_MODIFIER)) inst.addTransientModifier(m);
+                }
+                if (cold == 1) {
+                    inst.addTransientModifier(new AttributeModifier(SUFFOCATING_MODIFIER, -0.34F, AttributeModifier.Operation.ADD_MULTIPLIED_BASE));
+                }
+                out[cold] = inst.getValue();
+            }
+            return out;
+        }
+        return null;
     }
 
     public static Double scaleOf(ClientboundUpdateAttributesPacket p) {

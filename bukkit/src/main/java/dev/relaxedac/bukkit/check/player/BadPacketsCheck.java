@@ -253,6 +253,11 @@ public final class BadPacketsCheck extends Check {
 
     public void impossible(String type, String details) { violation(type, details); }
 
+    /** Not a judgement of the client: the connection is closed whoever it is. */
+    public void flood(int count, int limit) {
+        flag("Flood", 5.0, count + " packets in one second (limit " + limit + "), connection closed");
+    }
+
     public void missingTickEnd() {
         if (!judged()) return;
         buffer += 1;

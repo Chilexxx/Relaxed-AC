@@ -356,17 +356,57 @@ public final class RacPlayer {
     // inbound
     // ------------------------------------------------------------------------------------------
 
+    private long floodSecond;
+    private int floodCount, floodStrikes;
+    private boolean floodClosed;
+
+    /**
+     * Packet flood guard. A vanilla client sends a few dozen packets a second and a lag burst lasts one second;
+     * a connection far above that for several seconds in a row, or absurdly above it at once, is dropped before
+     * it can keep an event loop busy.
+     */
+    private boolean flooded(ChannelHandlerContext ctx) {
+        int limit = plugin.config().floodPacketsPerSecond;
+        if (limit <= 0) return false;
+        long second = System.nanoTime() / 1_000_000_000L;
+        if (second != floodSecond) {
+            floodStrikes = floodCount > limit && second == floodSecond + 1 ? floodStrikes + 1 : 0;
+            floodSecond = second;
+            floodCount = 0;
+        }
+        if (++floodCount <= limit) return false;
+        if (floodStrikes + 1 < plugin.config().floodSeconds && floodCount <= limit * 8) return false;
+        floodClosed = true;
+        int count = floodCount;
+        plugin.getLogger().warning(name + " was disconnected: packet flood (" + count + " packets in one second, limit " + limit + ")");
+        try {
+            checks.badPackets.flood(count, limit);
+        } catch (Throwable t) {
+            plugin.debugError(name, t);
+        }
+        ctx.channel().close();
+        return true;
+    }
+
     public void inbound(ChannelHandlerContext ctx, Object msg) {
         if (!(msg instanceof Packet<?> packet)) {
             ctx.fireChannelRead(msg);
             return;
         }
+        if (floodClosed) return;
         if (packet instanceof ServerboundPongPacket pong && latency.isOurs(pong.getId())) {
             boolean inOrder = latency.answer(pong.getId());
-            if (!inOrder) checks.badPackets.transactionOrder(pong.getId());
-            else checks.timer.onPong(latency.lastAnsweredSentNanos());
+            if (inOrder) {
+                // An answer to a ping of ours: there are only as many as we sent, so they are not counted
+                // as flood (a connection that stalled for seconds delivers all of them at once).
+                checks.timer.onPong(latency.lastAnsweredSentNanos());
+            } else {
+                checks.badPackets.transactionOrder(pong.getId());
+                flooded(ctx);
+            }
             return; // ours: never forwarded
         }
+        if (flooded(ctx)) return;
         // Replies the client sends while processing our packets on its main thread prove that every ping
         // written before the triggering packet was processed (and answered) first.
         if (packet instanceof ServerboundAcceptTeleportationPacket acc) {
@@ -777,7 +817,8 @@ public final class RacPlayer {
         if (pk instanceof ServerboundResourcePackPacket rp) {
             if (rp.action().isTerminal()) {
                 packsPending = Math.max(0, packsPending - 1);
-                if (packsPending == 0) packGraceUntil = Math.max(packGraceUntil, System.nanoTime() + 5_000_000_000L);
+                // the reload is over: a few more seconds for the client to settle, not the full minute
+                if (packsPending == 0) packGraceUntil = System.nanoTime() + 5_000_000_000L;
             }
             return true;
         }
@@ -949,7 +990,14 @@ public final class RacPlayer {
                 EntityTracker.Tracked t = entities.get(attr.getEntityId());
                 if (t != null) {
                     Map<String, Double> values = VanillaData.attributes(attr);
-                    latency.onAnswer(post(ctx), () -> applyEntityAttributes(t, values));
+                    double[] strider = "minecraft:strider".equals(t.type) || "strider".equals(t.type) ? VanillaData.striderSpeeds(attr) : null;
+                    latency.onAnswer(post(ctx), () -> {
+                        applyEntityAttributes(t, values);
+                        if (strider != null) {
+                            t.movementSpeed = strider[0];
+                            t.movementSpeedCold = strider[1];
+                        }
+                    });
                 }
             }
             return;
@@ -984,6 +1032,14 @@ public final class RacPlayer {
                 e.spectator = mode == 3;
                 e.creative = mode == 1;
             }, null, "gamemode");
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetTimePacket time) {
+            long gameTime = time.gameTime();
+            latency.onAnswer(post(ctx), () -> {
+                gameTimeBase = gameTime;
+                gameTimeBaseTick = clientTicks;
+            });
             return;
         }
         if (pk instanceof ClientboundTickingStatePacket ts) {
@@ -1222,9 +1278,59 @@ public final class RacPlayer {
                 latency.onAnswer(post(ctx), () -> t.baby = baby);
             } else if (v.id() == VanillaData.NO_GRAVITY_ID && v.value() instanceof Boolean ng) {
                 latency.onAnswer(post(ctx), () -> t.noGravity = ng);
+            } else {
+                vehicleData(ctx, t, v);
             }
         }
     }
+
+    /** Synced state that changes how the client moves a mount it steers (sitting camel, dash, rearing, boost). */
+    private void vehicleData(ChannelHandlerContext ctx, EntityTracker.Tracked t, SynchedEntityData.DataValue<?> v) {
+        dev.relaxedac.bukkit.engine.vehicle.VehicleKind kind = dev.relaxedac.bukkit.engine.vehicle.VehicleKind.fromRegistryName(t.type);
+        if (kind == null) return;
+        var cat = kind.category();
+        boolean camel = cat == dev.relaxedac.bukkit.engine.vehicle.VehicleKind.Category.CAMEL;
+        boolean horse = cat == dev.relaxedac.bukkit.engine.vehicle.VehicleKind.Category.HORSE;
+        boolean nautilus = cat == dev.relaxedac.bukkit.engine.vehicle.VehicleKind.Category.NAUTILUS;
+        boolean pig = cat == dev.relaxedac.bukkit.engine.vehicle.VehicleKind.Category.PIG;
+        boolean strider = cat == dev.relaxedac.bukkit.engine.vehicle.VehicleKind.Category.STRIDER;
+        if (camel && v.id() == VanillaData.CAMEL_POSE_TICK_ID && v.value() instanceof Long tick) {
+            latency.onAnswer(post(ctx), () -> {
+                t.poseChangeTick = tick;
+                t.poseChangeTickSync = tick;
+            });
+        } else if (camel && v.id() == VanillaData.POSE_ID && v.value() instanceof net.minecraft.world.entity.Pose pose) {
+            boolean sitting = pose == net.minecraft.world.entity.Pose.SITTING;
+            latency.onAnswer(post(ctx), () -> {
+                t.sittingPose = sitting;
+                t.sittingPoseSync = sitting;
+            });
+        } else if (((camel && v.id() == VanillaData.CAMEL_DASH_ID) || (nautilus && v.id() == VanillaData.NAUTILUS_DASH_ID))
+                && v.value() instanceof Boolean dash) {
+            latency.onAnswer(post(ctx), () -> {
+                t.dashing = dash;
+                t.dashSync = dash;
+            });
+        } else if ((horse || camel) && v.id() == VanillaData.HORSE_FLAGS_ID && v.value() instanceof Byte flags) {
+            boolean rearing = (flags & VanillaData.HORSE_FLAG_STANDING) != 0;
+            latency.onAnswer(post(ctx), () -> {
+                t.rearing = rearing;
+                t.rearingSync = rearing;
+            });
+        } else if (((pig && v.id() == VanillaData.PIG_BOOST_ID) || (strider && v.id() == VanillaData.STRIDER_BOOST_ID))
+                && v.value() instanceof Integer boost) {
+            latency.onAnswer(post(ctx), () -> t.boostSync = boost);
+        }
+    }
+
+    private long gameTimeBase;
+    private int gameTimeBaseTick;
+
+    /**
+     * The client's level game time during the tick being processed: the last value the server sent, plus the
+     * ticks the client has run since (it counts on by itself between the updates).
+     */
+    public long clientGameTime() { return gameTimeBase + (clientTicks - gameTimeBaseTick); }
 
     private void respawn(ChannelHandlerContext ctx, CommonPlayerSpawnInfo info) {
         DimensionType dim = info.dimensionType().value();

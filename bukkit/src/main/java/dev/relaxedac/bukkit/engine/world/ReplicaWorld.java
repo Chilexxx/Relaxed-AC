@@ -1,0 +1,137 @@
+package dev.relaxedac.bukkit.engine.world;
+
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+
+/**
+ * Per-player replica of the world as the client has been told about it, built from chunk, block
+ * update and section update packets. All access happens on the owning player's Netty event loop.
+ *
+ * <p>Two layers sit on top of the confirmed state:
+ * <ul>
+ *   <li><b>pending</b> – changes sent to the client but not yet confirmed by a transaction pong.
+ *       The client may or may not have applied them, so physics accepts either view.</li>
+ *   <li><b>predicted</b> – client-side predictions (blocks the player placed/broke locally, awaiting
+ *       the server's acknowledgement).</li>
+ * </ul>
+ */
+public final class ReplicaWorld implements BlockView {
+    private final Long2ObjectOpenHashMap<Section[]> columns = new Long2ObjectOpenHashMap<>();
+    private final Long2IntOpenHashMap pending = new Long2IntOpenHashMap();
+    private final Long2IntOpenHashMap predicted = new Long2IntOpenHashMap();
+    private int minSectionY;
+    private int sectionCount;
+    private int airId;
+
+    public ReplicaWorld(int minY, int height, int airId) {
+        reset(minY, height);
+        this.airId = airId;
+        pending.defaultReturnValue(-1);
+        predicted.defaultReturnValue(-1);
+    }
+
+    public void reset(int minY, int height) {
+        columns.clear();
+        pending.clear();
+        predicted.clear();
+        this.minSectionY = minY >> 4;
+        this.sectionCount = Math.max(1, height >> 4);
+    }
+
+    public int minY() { return minSectionY << 4; }
+    public int maxY() { return (minSectionY + sectionCount) << 4; }
+    public int sectionCount() { return sectionCount; }
+
+    public static long chunkKey(int cx, int cz) {
+        return ((long) cx & 0xFFFFFFFFL) | (((long) cz & 0xFFFFFFFFL) << 32);
+    }
+
+    public static long posKey(int x, int y, int z) {
+        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF);
+    }
+
+    public static int keyX(long k) { return (int) (k >> 38); }
+    public static int keyY(long k) { return (int) (k << 52 >> 52); }
+    public static int keyZ(long k) { return (int) (k << 26 >> 38); }
+
+    public void putColumn(int cx, int cz, Section[] sections) {
+        columns.put(chunkKey(cx, cz), sections);
+    }
+
+    public void removeColumn(int cx, int cz) {
+        columns.remove(chunkKey(cx, cz));
+    }
+
+    public boolean isLoaded(int blockX, int blockZ) {
+        return columns.containsKey(chunkKey(blockX >> 4, blockZ >> 4));
+    }
+
+    public int loadedChunks() { return columns.size(); }
+
+    /** Confirmed state (what the client definitely has). */
+    public int confirmed(int x, int y, int z) {
+        Section[] col = columns.get(chunkKey(x >> 4, z >> 4));
+        if (col == null) return UNLOADED;
+        int si = (y >> 4) - minSectionY;
+        if (si < 0 || si >= col.length) return airId;
+        Section s = col[si];
+        return s == null ? airId : s.get(x & 15, y & 15, z & 15);
+    }
+
+    public void setConfirmed(int x, int y, int z, int state) {
+        Section[] col = columns.get(chunkKey(x >> 4, z >> 4));
+        if (col == null) return;
+        int si = (y >> 4) - minSectionY;
+        if (si < 0 || si >= col.length) return;
+        Section s = col[si];
+        if (s == null || s.isShared()) {
+            if (s != null && s.get(x & 15, y & 15, z & 15) == state) return;
+            s = s == null ? Section.uniform(airId) : s.copy();
+            col[si] = s;
+        }
+        s.set(x & 15, y & 15, z & 15, state);
+    }
+
+    @Override
+    public int state(int x, int y, int z) {
+        return confirmed(x, y, z);
+    }
+
+    // ---- pending (server → client, unconfirmed) ----
+
+    public void addPending(int x, int y, int z, int state) { pending.put(posKey(x, y, z), state); }
+    public void confirmPending(int x, int y, int z, int state) {
+        long k = posKey(x, y, z);
+        if (pending.get(k) == state) pending.remove(k);
+        setConfirmed(x, y, z, state);
+    }
+    public boolean hasPending() { return !pending.isEmpty() || !predicted.isEmpty(); }
+    public Long2IntOpenHashMap pendingMap() { return pending; }
+
+    // ---- client predictions (placing/breaking) ----
+
+    public void predict(int x, int y, int z, int state) { predicted.put(posKey(x, y, z), state); }
+    public void clearPrediction(int x, int y, int z) { predicted.remove(posKey(x, y, z)); }
+    public void clearPredictions() { predicted.clear(); }
+    public Long2IntOpenHashMap predictedMap() { return predicted; }
+
+    /** A view where every pending change and client prediction is applied. */
+    public BlockView optimisticView() {
+        return (x, y, z) -> {
+            long k = posKey(x, y, z);
+            int p = predicted.get(k);
+            if (p >= 0) return p;
+            int q = pending.get(k);
+            if (q >= 0) return q;
+            return confirmed(x, y, z);
+        };
+    }
+
+    public long memoryBytes() {
+        long total = 0;
+        for (Section[] col : columns.values()) {
+            for (Section s : col) if (s != null) total += s.memoryBytes();
+        }
+        return total;
+    }
+}

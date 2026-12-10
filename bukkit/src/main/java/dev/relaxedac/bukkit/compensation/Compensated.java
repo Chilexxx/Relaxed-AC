@@ -1,0 +1,125 @@
+package dev.relaxedac.bukkit.compensation;
+
+import dev.relaxedac.bukkit.engine.player.PlayerBody;
+import dev.relaxedac.bukkit.engine.player.PlayerEnv;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * Latency-compensated server → client state. Every change the server sends (abilities, attributes,
+ * effects, game mode, knockback, explosion push, elytra stop, item-use state…) is recorded with the
+ * transaction pings that bracket it:
+ * <ul>
+ *   <li>pre-ping not answered yet: the client certainly does not have the change;</li>
+ *   <li>pre answered, post not: the client may or may not have it (both are simulated);</li>
+ *   <li>post answered: the client certainly has it.</li>
+ * </ul>
+ * Confined to the player's Netty event loop.
+ */
+public final class Compensated {
+    public static final class Change {
+        final int pre, post;
+        final Consumer<PlayerEnv> env;
+        final Consumer<PlayerBody> body;
+        final String label;
+        boolean envApplied;
+        boolean bodyConsumed;
+
+        Change(int pre, int post, Consumer<PlayerEnv> env, Consumer<PlayerBody> body, String label) {
+            this.pre = pre;
+            this.post = post;
+            this.env = env;
+            this.body = body;
+            this.label = label;
+        }
+
+        public String label() { return label; }
+    }
+
+    private final Latency latency;
+    private final PlayerEnv env = new PlayerEnv();
+    private final List<Change> changes = new ArrayList<>();
+
+    public Compensated(Latency latency) {
+        this.latency = latency;
+    }
+
+    /** Confirmed environment (everything the client definitely has). */
+    public PlayerEnv env() { return env; }
+
+    public void add(int pre, int post, Consumer<PlayerEnv> envChange, Consumer<PlayerBody> bodyChange, String label) {
+        Change c = new Change(pre, post, envChange, bodyChange, label);
+        changes.add(c);
+        latency.onAnswer(post, () -> {
+            if (c.env != null && !c.envApplied) {
+                c.env.accept(env);
+                c.envApplied = true;
+            }
+        });
+    }
+
+    /** Applies changes whose post-ping has been answered to the body (at the start of a client tick). */
+    public List<String> applyCertain(PlayerBody body) {
+        List<String> applied = null;
+        for (Iterator<Change> it = changes.iterator(); it.hasNext(); ) {
+            Change c = it.next();
+            if (!latency.answered(c.post)) continue;
+            if (c.env != null && !c.envApplied) {
+                c.env.accept(env);
+                c.envApplied = true;
+            }
+            if (c.body != null && !c.bodyConsumed) {
+                c.body.accept(body);
+                c.bodyConsumed = true;
+                if (applied == null) applied = new ArrayList<>(2);
+                applied.add(c.label);
+            }
+            it.remove();
+        }
+        return applied == null ? List.of() : applied;
+    }
+
+    /** Changes the client may or may not have applied before this tick. */
+    public List<Change> uncertain() {
+        List<Change> out = null;
+        for (Change c : changes) {
+            if (latency.answered(c.pre) && !latency.answered(c.post)) {
+                if (out == null) out = new ArrayList<>(2);
+                out.add(c);
+            }
+        }
+        return out == null ? List.of() : out;
+    }
+
+    /** Environment with every uncertain env change applied, or null when there is none. */
+    public PlayerEnv maybeEnv(List<Change> uncertain) {
+        PlayerEnv e = null;
+        for (Change c : uncertain) {
+            if (c.env == null || c.envApplied) continue;
+            if (e == null) e = env.clone();
+            c.env.accept(e);
+        }
+        return e;
+    }
+
+    public static boolean hasBody(List<Change> uncertain) {
+        for (Change c : uncertain) if (c.body != null && !c.bodyConsumed) return true;
+        return false;
+    }
+
+    public static void applyBody(List<Change> uncertain, PlayerBody body) {
+        for (Change c : uncertain) if (c.body != null && !c.bodyConsumed) c.body.accept(body);
+    }
+
+    /** The uncertain body changes were observed (their candidate won): never apply them again. */
+    public static void consumeBody(List<Change> uncertain) {
+        for (Change c : uncertain) c.bodyConsumed = true;
+    }
+
+    public int pendingCount() { return changes.size(); }
+
+    public void clear() { changes.clear(); }
+}

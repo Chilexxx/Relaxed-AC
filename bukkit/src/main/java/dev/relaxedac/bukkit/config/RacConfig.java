@@ -1,0 +1,89 @@
+package dev.relaxedac.bukkit.config;
+
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.FileConfiguration;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** Immutable snapshot of config.yml; swapped atomically on /rac reload. */
+public final class RacConfig {
+    public enum BedrockPolicy { OFF, LENIENT, FULL }
+
+    public record CheckConfig(boolean enabled, double setbackVl, double punishVl, List<String> punishCommands,
+                              double decayPerMinute, double alertVl, BedrockPolicy bedrock, double threshold,
+                              Map<String, Object> extra) {
+        public double num(String key, double def) {
+            Object o = extra.get(key);
+            return o instanceof Number n ? n.doubleValue() : def;
+        }
+
+        public boolean bool(String key, boolean def) {
+            Object o = extra.get(key);
+            return o instanceof Boolean b ? b : def;
+        }
+    }
+
+    private static final CheckConfig DEFAULT = new CheckConfig(true, 0, 100, List.of(), 6, 0,
+            BedrockPolicy.OFF, 0, Map.of());
+
+    public final String serverName;
+    public final boolean consoleAlerts;
+    public final boolean alertsToStaffByDefault;
+    public final boolean logFlags;
+    public final boolean networkEnabled;
+    public final String networkSecret;
+    public final int maxSetbacksPerMinute;
+    public final boolean punishmentsEnabled;
+    public final boolean debug;
+    public final int workerThreads;
+    public final boolean cortexEnabled;
+    public final List<String> exemptWorlds;
+    private final Map<String, CheckConfig> checks = new HashMap<>();
+
+    public RacConfig(FileConfiguration c) {
+        serverName = c.getString("server-name", "server");
+        consoleAlerts = c.getBoolean("alerts.console", true);
+        alertsToStaffByDefault = c.getBoolean("alerts.staff-default-on", true);
+        logFlags = c.getBoolean("alerts.log-file", true);
+        networkEnabled = c.getBoolean("network.enabled", true);
+        networkSecret = c.getString("network.secret", "");
+        maxSetbacksPerMinute = c.getInt("setbacks.max-per-minute", 120);
+        punishmentsEnabled = c.getBoolean("punishments.enabled", true);
+        debug = c.getBoolean("debug", false);
+        workerThreads = Math.max(1, c.getInt("performance.worker-threads", Math.max(2, Runtime.getRuntime().availableProcessors() / 4)));
+        cortexEnabled = c.getBoolean("cortex.enabled", true);
+        exemptWorlds = c.getStringList("exempt-worlds");
+        ConfigurationSection cs = c.getConfigurationSection("checks");
+        if (cs != null) {
+            for (String name : cs.getKeys(false)) {
+                ConfigurationSection s = cs.getConfigurationSection(name);
+                if (s == null) continue;
+                Map<String, Object> extra = new HashMap<>();
+                for (String k : s.getKeys(false)) extra.put(k, s.get(k));
+                BedrockPolicy bp;
+                try {
+                    bp = BedrockPolicy.valueOf(s.getString("bedrock", "off").toUpperCase(Locale.ROOT));
+                } catch (IllegalArgumentException e) {
+                    bp = BedrockPolicy.OFF;
+                }
+                checks.put(name.toLowerCase(Locale.ROOT), new CheckConfig(
+                        s.getBoolean("enabled", true),
+                        s.getDouble("setback-vl", 0),
+                        s.getDouble("punish-vl", 100),
+                        s.getStringList("punish-commands"),
+                        s.getDouble("decay-per-minute", 6),
+                        s.getDouble("alert-vl", 0),
+                        bp,
+                        s.getDouble("threshold", 0),
+                        extra));
+            }
+        }
+    }
+
+    public CheckConfig check(String name) {
+        return checks.getOrDefault(name.toLowerCase(Locale.ROOT), DEFAULT);
+    }
+}

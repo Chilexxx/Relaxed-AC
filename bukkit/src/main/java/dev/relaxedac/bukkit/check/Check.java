@@ -1,0 +1,68 @@
+package dev.relaxedac.bukkit.check;
+
+import dev.relaxedac.bukkit.config.RacConfig;
+import dev.relaxedac.bukkit.data.RacPlayer;
+
+/**
+ * Base class of every check. Checks run on the player's Netty thread (or the worker pool for Cortex
+ * findings) and never touch the world directly; flags are handed to the alert pipeline which formats,
+ * logs, relays and punishes asynchronously.
+ */
+public abstract class Check {
+    protected final RacPlayer player;
+    public final String name;
+    public final String category;
+    public double vl;
+    public int flags;
+    public long lastFlagMillis;
+    protected double buffer;
+
+    protected Check(RacPlayer player, String name, String category) {
+        this.player = player;
+        this.name = name;
+        this.category = category;
+    }
+
+    public RacConfig.CheckConfig config() {
+        return player.plugin().config().check(name);
+    }
+
+    /** Whether the check applies to this player right now (config, Bedrock policy, exemptions). */
+    public boolean active() {
+        RacConfig.CheckConfig c = config();
+        if (!c.enabled()) return false;
+        if (player.bedrock() && c.bedrock() == RacConfig.BedrockPolicy.OFF) return false;
+        return !player.exempt();
+    }
+
+    /** Lenient mode for Bedrock players on checks whose policy is LENIENT. */
+    protected boolean lenient() {
+        return player.bedrock() && config().bedrock() == RacConfig.BedrockPolicy.LENIENT;
+    }
+
+    /**
+     * Records a violation. Returns true when the configured setback threshold is reached, so the
+     * caller should prevent the action (setback, cancel, rewrite).
+     */
+    public boolean flag(String type, double amount, String details) {
+        RacConfig.CheckConfig c = config();
+        vl += amount;
+        flags++;
+        lastFlagMillis = System.currentTimeMillis();
+        player.plugin().alerts().flag(player, this, type, details, c);
+        return vl >= c.setbackVl();
+    }
+
+    /** Called once per second from the player's thread. */
+    public void decay() {
+        double perSecond = config().decayPerMinute() / 60.0;
+        if (vl > 0 && System.currentTimeMillis() - lastFlagMillis > 5000) {
+            vl = Math.max(0, vl - perSecond);
+        }
+    }
+
+    public void reset() {
+        vl = 0;
+        buffer = 0;
+    }
+}

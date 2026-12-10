@@ -1,0 +1,438 @@
+package dev.relaxedac.bukkit.data;
+
+import dev.relaxedac.bukkit.compensation.Compensated;
+import dev.relaxedac.bukkit.engine.math.Box;
+import dev.relaxedac.bukkit.engine.math.McMath;
+import dev.relaxedac.bukkit.engine.math.Vec3d;
+import dev.relaxedac.bukkit.engine.physics.CollisionWorld;
+import dev.relaxedac.bukkit.engine.player.PlayerBody;
+import dev.relaxedac.bukkit.engine.player.PlayerEnv;
+import dev.relaxedac.bukkit.engine.player.PlayerSimulator;
+import dev.relaxedac.bukkit.engine.player.TickInput;
+import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Drives the player simulation once per client tick: picks the candidate interpretation of the tick
+ * that best explains what the client reported, then decides whether the movement was legitimate.
+ * Candidates are only multiplied along dimensions that are genuinely uncertain this tick (in-flight
+ * knockback or ability changes, item-use state, attack slowdown, unconfirmed blocks), so a normal tick
+ * costs exactly one simulation.
+ * <p>
+ * Confined to the player's Netty event loop.
+ */
+public final class MovementProcessor {
+    /** Offsets below this are treated as exact (floating point noise). */
+    static final double EXACT = 1.0E-5;
+    /** Offsets below this are accepted without counting towards the buffer. */
+    static final double TOLERANCE = 1.0E-4;
+
+    private final RacPlayer p;
+    private final PlayerSimulator sim;
+    public PlayerBody body = new PlayerBody();
+    public boolean initialized;
+    public double lastX, lastY, lastZ;
+    public float yaw, pitch;
+    public int ticksWithoutPos;
+    public int graceTicks = 20;
+
+    // input state (from ServerboundPlayerInputPacket, persistent: only sent on change)
+    public boolean kForward, kBackward, kLeft, kRight, kJump, kShift, kSprint;
+    public boolean pJump, pShift;
+    public boolean sprinting;
+    public boolean flyingClient;
+
+    // item use
+    public boolean usingItem;
+    public int useUncertainTicks;
+    public float useSpeed = 0.2F;
+
+    // setback / teleports
+    private final ArrayDeque<Object[]> teleports = new ArrayDeque<>(); // {id, PositionMoveRotation, Set<Relative>}
+    public boolean expectEcho;
+    public boolean pendingSetback;
+    public long setbackAt;
+    private final ArrayDeque<Long> setbackTimes = new ArrayDeque<>();
+
+    // stats
+    public double lastOffset;
+    public String lastCandidate = "";
+    public long simNanos;
+    public long simCount;
+    private int bruteForceCooldown;
+
+    public MovementProcessor(RacPlayer p) {
+        this.p = p;
+        this.sim = new PlayerSimulator(p.plugin().blockTable());
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // teleports
+    // ------------------------------------------------------------------------------------------
+
+    public void onOutboundTeleport(int id, PositionMoveRotation change, Set<Relative> relatives) {
+        teleports.addLast(new Object[]{id, change, relatives});
+        if (teleports.size() > 64) teleports.pollFirst();
+    }
+
+    /** The client accepted a teleport: it applied it before the next tick. Returns false if unknown. */
+    public boolean onAcceptTeleport(int id) {
+        while (!teleports.isEmpty()) {
+            Object[] t = teleports.pollFirst();
+            if ((int) t[0] != id) continue;
+            PositionMoveRotation change = (PositionMoveRotation) t[1];
+            @SuppressWarnings("unchecked") Set<Relative> rel = (Set<Relative>) t[2];
+            PositionMoveRotation current = new PositionMoveRotation(new Vec3(body.x, body.y, body.z),
+                    new Vec3(body.delta.x(), body.delta.y(), body.delta.z()), body.yRot, body.xRot);
+            PositionMoveRotation abs = PositionMoveRotation.calculateAbsolute(current, change, rel);
+            body.setPos(abs.position().x, abs.position().y, abs.position().z);
+            body.delta = new Vec3d(abs.deltaMovement().x, abs.deltaMovement().y, abs.deltaMovement().z);
+            body.yRot = abs.yRot();
+            body.xRot = abs.xRot();
+            yaw = abs.yRot();
+            pitch = abs.xRot();
+            if (!initialized) {
+                initialized = true;
+                body.onGround = false;
+                body.fallDistance = 0;
+            }
+            lastX = body.x;
+            lastY = body.y;
+            lastZ = body.z;
+            expectEcho = true;
+            pendingSetback = false;
+            ticksWithoutPos = 0;
+            graceTicks = Math.max(graceTicks, 2);
+            return true;
+        }
+        return false;
+    }
+
+    public boolean hasPendingTeleport() { return !teleports.isEmpty(); }
+
+    /** Consumes the PosRot the client sends right after accepting a teleport. */
+    public boolean consumeEcho() {
+        if (!expectEcho) return false;
+        expectEcho = false;
+        return true;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // per tick
+    // ------------------------------------------------------------------------------------------
+
+    /** Result of processing one client tick. */
+    public static final class Result {
+        public boolean dropMove;
+        public int groundOverride = -1; // -1 keep, 0 false, 1 true
+    }
+
+    private record Candidate(PlayerBody body, String label, double offset, boolean uncertain, int mask, PlayerEnv env, TickInput input) {
+    }
+
+    public Result tick(TickData d, Result out) {
+        out.dropMove = false;
+        out.groundOverride = -1;
+        if (d.hasRot) {
+            yaw = d.yaw;
+            pitch = d.pitch;
+        }
+        if (d.hasPos) ticksWithoutPos = 0;
+        else ticksWithoutPos++;
+
+        if (pendingSetback) {
+            // Until the client accepts our setback, nothing it sends moves it on the server.
+            out.dropMove = d.hasMove;
+            if (System.currentTimeMillis() - setbackAt > 3000) pendingSetback = false; // lost: allow a new one
+            return out;
+        }
+
+        boolean skip = !initialized || !p.clientLoaded() || p.vehicleId() >= 0 || p.dead() || p.sleeping()
+                || p.compensated().env().spectator || p.exempt() || !p.strictMovement();
+        if (skip) {
+            resync(d);
+            return out;
+        }
+
+        long t0 = System.nanoTime();
+        Compensated comp = p.compensated();
+        comp.applyCertain(body);
+        List<Compensated.Change> uncertain = comp.uncertain();
+        PlayerEnv env = comp.env();
+        PlayerEnv envMaybe = comp.maybeEnv(uncertain);
+        boolean bodyMaybe = Compensated.hasBody(uncertain);
+        boolean serverUncertain = envMaybe != null || bodyMaybe;
+
+        TickInput base = baseInput(d);
+        boolean useUncertain = useUncertainTicks > 0;
+        boolean attackUncertain = d.attacks > 0;
+        boolean worldUncertain = p.world().hasPending();
+
+        // dimension bits: 1 server state, 2 item use toggled, 4 attack slowdown, 8 optimistic world
+        int dims = (serverUncertain ? 1 : 0) | (useUncertain ? 2 : 0) | (attackUncertain ? 4 : 0) | (worldUncertain ? 8 : 0);
+        Candidate best = null;
+        for (int mask : masksByPopularity(dims)) {
+            Candidate c = evaluate(d, base, mask, env, envMaybe, uncertain);
+            if (best == null || c.offset < best.offset) best = c;
+            if (best.offset < EXACT) break;
+        }
+
+        // Nothing explains the movement with the reported keys: brute-force the inputs (rare for legit
+        // players; bounded for cheaters so it cannot be used to burn CPU).
+        if (best.offset > 1.0E-3 && bruteForceCooldown-- <= 0) {
+            Candidate bf = bruteForce(d, base, best, env, envMaybe, uncertain);
+            if (bf != null && bf.offset < best.offset) {
+                if (bf.offset < TOLERANCE) p.checks().badPackets.inputMismatch(base.describe(), bf.input.describe());
+                best = bf;
+            }
+            if (best.offset > 1.0E-3) bruteForceCooldown = 5;
+        }
+        simNanos += System.nanoTime() - t0;
+        simCount++;
+
+        if ((best.mask & 1) != 0) Compensated.consumeBody(uncertain);
+        if ((best.mask & 2) != 0) usingItem = !usingItem; // the other use state was observed
+        if (useUncertainTicks > 0) useUncertainTicks--;
+
+        lastOffset = best.offset;
+        lastCandidate = best.label;
+        boolean uncertainTick = best.uncertain || graceTicks > 0
+                || p.entities().uncertainColliderNear(best.body.box((float) env.scale).inflate(1.0));
+        if (graceTicks > 0) graceTicks--;
+
+        double offset = best.offset;
+        if (offset <= TOLERANCE || uncertainTick) {
+            accept(best.body, d);
+        } else {
+            String type = classify(best.body, d, best.mask);
+            boolean setback = p.checks().simulation.handle(offset, type, best.label, d.hasPos);
+            if (setback && allowSetback()) {
+                setback(best.body);
+                out.dropMove = d.hasMove;
+                return out;
+            }
+            accept(best.body, d);
+        }
+
+        // Ground spoof: the server trusts onGround for fall damage; rewrite it to the simulated value.
+        if (d.hasMove && d.onGround != best.body.onGround && !uncertainTick) {
+            if (p.checks().groundSpoof.handle(d.onGround, best.body.onGround, best.body.fallDistance)) {
+                out.groundOverride = best.body.onGround ? 1 : 0;
+            }
+        }
+        pJump = kJump;
+        pShift = kShift;
+        return out;
+    }
+
+    private Candidate evaluate(TickData d, TickInput base, int mask, PlayerEnv env, PlayerEnv envMaybe,
+                               List<Compensated.Change> uncertain) {
+        PlayerBody b = body.clone();
+        PlayerEnv e = env;
+        if ((mask & 1) != 0) {
+            if (envMaybe != null) e = envMaybe;
+            Compensated.applyBody(uncertain, b);
+        }
+        TickInput in = base;
+        if ((mask & 6) != 0) {
+            in = base.clone();
+            if ((mask & 2) != 0) in.usingItem = !in.usingItem;
+            if ((mask & 4) != 0) in.attackSlowdown = true;
+        }
+        CollisionWorld w = (mask & 8) != 0 ? p.optimisticCollisionWorld() : p.collisionWorld();
+        w.touchedUncertain = false;
+        w.touchedUnloaded = false;
+        sim.tick(b, in, e, w);
+        double off = offset(b, d);
+        boolean unc = sim.pushedOut || w.touchedUncertain || w.touchedUnloaded;
+        return new Candidate(b, label(mask), off, unc, mask, e, in);
+    }
+
+    private Candidate bruteForce(TickData d, TickInput base, Candidate ref, PlayerEnv env, PlayerEnv envMaybe,
+                                 List<Compensated.Change> uncertain) {
+        Candidate best = null;
+        PlayerEnv e = (ref.mask & 1) != 0 && envMaybe != null ? envMaybe : env;
+        for (int fwd = -1; fwd <= 1; fwd++) {
+            for (int str = -1; str <= 1; str++) {
+                for (int jump = 0; jump <= 1; jump++) {
+                    for (int sprint = 0; sprint <= 1; sprint++) {
+                        for (int shift = 0; shift <= 1; shift++) {
+                            TickInput in = base.clone();
+                            in.forward = fwd > 0;
+                            in.backward = fwd < 0;
+                            in.left = str > 0;
+                            in.right = str < 0;
+                            in.jump = jump == 1;
+                            in.sprinting = sprint == 1;
+                            in.shift = shift == 1;
+                            in.usingItem = (ref.mask & 2) != 0 ? !base.usingItem : base.usingItem;
+                            in.attackSlowdown = (ref.mask & 4) != 0;
+                            PlayerBody b = body.clone();
+                            if ((ref.mask & 1) != 0) Compensated.applyBody(uncertain, b);
+                            CollisionWorld w = (ref.mask & 8) != 0 ? p.optimisticCollisionWorld() : p.collisionWorld();
+                            w.touchedUncertain = false;
+                            w.touchedUnloaded = false;
+                            sim.tick(b, in, e, w);
+                            double off = offset(b, d);
+                            if (best == null || off < best.offset) {
+                                best = new Candidate(b, "bruteforce:" + in.describe(), off,
+                                        sim.pushedOut || w.touchedUncertain || w.touchedUnloaded, ref.mask, e, in);
+                                if (off < EXACT) return best;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static final int[][] MASK_ORDER = new int[16][];
+
+    static {
+        for (int dims = 0; dims < 16; dims++) {
+            int[] subsets = new int[1 << Integer.bitCount(dims)];
+            int n = 0;
+            // order by number of toggled dimensions (fewest first)
+            for (int bits = 0; bits <= 4; bits++) {
+                for (int m = 0; m < 16; m++) {
+                    if ((m & ~dims) == 0 && Integer.bitCount(m) == bits) subsets[n++] = m;
+                }
+            }
+            MASK_ORDER[dims] = subsets;
+        }
+    }
+
+    private static int[] masksByPopularity(int dims) { return MASK_ORDER[dims]; }
+
+    private static String label(int mask) {
+        if (mask == 0) return "reported";
+        StringBuilder sb = new StringBuilder();
+        if ((mask & 1) != 0) sb.append("+server");
+        if ((mask & 2) != 0) sb.append("+use");
+        if ((mask & 4) != 0) sb.append("+hitslow");
+        if ((mask & 8) != 0) sb.append("+blocks");
+        return sb.toString();
+    }
+
+    private double offset(PlayerBody b, TickData d) {
+        if (d.hasPos) {
+            double dx = b.x - d.x, dy = b.y - d.y, dz = b.z - d.z;
+            return Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        // No position sent: the client is within 2e-4 of the last position it sent (unless the 20-tick
+        // reminder elapsed, which BadPackets checks separately).
+        double dx = b.x - lastX, dy = b.y - lastY, dz = b.z - lastZ;
+        return Math.max(0.0, Math.sqrt(dx * dx + dy * dy + dz * dz) - 2.0E-4);
+    }
+
+    private TickInput baseInput(TickData d) {
+        TickInput in = new TickInput();
+        in.forward = kForward;
+        in.backward = kBackward;
+        in.left = kLeft;
+        in.right = kRight;
+        in.jump = kJump;
+        in.shift = kShift;
+        in.sprintKey = kSprint;
+        in.wasJumping = pJump;
+        in.wasShift = pShift;
+        in.sprinting = sprinting;
+        in.usingItem = usingItem;
+        in.itemUseSpeedMultiplier = useSpeed;
+        in.yRot = yaw;
+        in.xRot = pitch;
+        in.startFallFlying = d.startFallFlying;
+        in.flying = flyingClient && p.compensated().env().mayfly;
+        in.fireworkBoosts = p.fireworkBoosts();
+        return in;
+    }
+
+    private String classify(PlayerBody predicted, TickData d, int mask) {
+        if (!d.hasPos) return "NoMove";
+        double dy = d.y - predicted.y;
+        double dh = Math.hypot(d.x - predicted.x, d.z - predicted.z);
+        if (usingItem && dh > Math.abs(dy)) return "NoSlow";
+        if (p.compensated().uncertain().isEmpty() && p.recentlyKnockedBack() && dh + Math.abs(dy) > 0.01
+                && Math.hypot(d.x - lastX, d.z - lastZ) < Math.hypot(predicted.x - lastX, predicted.z - lastZ)) return "Velocity";
+        if (dy > 0.0 && dy >= dh) {
+            return predicted.onGround || body.onGround ? "Step" : "Fly";
+        }
+        if (dy < 0.0 && -dy >= dh) return "FastFall";
+        double moved = Math.hypot(d.x - lastX, d.z - lastZ);
+        double expected = Math.hypot(predicted.x - lastX, predicted.z - lastZ);
+        if (moved > expected) return "Speed";
+        return "Motion";
+    }
+
+    private void accept(PlayerBody predicted, TickData d) {
+        body = predicted;
+        if (d.hasPos) {
+            body.setPos(d.x, d.y, d.z);
+            lastX = d.x;
+            lastY = d.y;
+            lastZ = d.z;
+        }
+    }
+
+    /** Keeps the body in sync with the client without judging it (exempt / not ready). */
+    private void resync(TickData d) {
+        if (d.hasPos) {
+            double dx = d.x - lastX, dy = d.y - lastY, dz = d.z - lastZ;
+            if (initialized) {
+                // estimate velocity so a later strict tick starts from a sensible state
+                body.delta = new Vec3d(dx * 0.91, (dy - 0.08) * 0.98, dz * 0.91);
+            }
+            body.setPos(d.x, d.y, d.z);
+            body.onGround = d.onGround;
+            lastX = d.x;
+            lastY = d.y;
+            lastZ = d.z;
+        }
+        body.yRot = yaw;
+        body.xRot = pitch;
+        body.sprinting = sprinting;
+        graceTicks = Math.max(graceTicks, 3);
+        pJump = kJump;
+        pShift = kShift;
+    }
+
+    private boolean allowSetback() {
+        long now = System.currentTimeMillis();
+        while (!setbackTimes.isEmpty() && now - setbackTimes.peekFirst() > 60_000) setbackTimes.pollFirst();
+        return setbackTimes.size() < p.plugin().config().maxSetbacksPerMinute;
+    }
+
+    private void setback(PlayerBody legit) {
+        setbackTimes.addLast(System.currentTimeMillis());
+        body = legit;
+        pendingSetback = true;
+        setbackAt = System.currentTimeMillis();
+        p.setback(legit.x, legit.y, legit.z, yaw, pitch);
+    }
+
+    /** Debug line for /rac debug. */
+    public String describe() {
+        return String.format(Locale.ROOT, "offset=%.6f cand=%s ground=%s pose=%s v=%s avg=%.1fus",
+                lastOffset, lastCandidate, body.onGround, body.pose, body.delta,
+                simCount == 0 ? 0.0 : simNanos / 1000.0 / simCount);
+    }
+
+    public Box box() {
+        return body.box((float) p.compensated().env().scale);
+    }
+
+    public double eyeHeightStanding() {
+        return 1.62 * p.compensated().env().scale;
+    }
+
+    public static double wrap(double deg) {
+        return McMath.wrapDegrees((float) deg);
+    }
+}

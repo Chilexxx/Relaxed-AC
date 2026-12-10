@@ -1,0 +1,140 @@
+# ╭───────────────────────────────────────────────────────────────────────────╮
+# │  Relaxed AC · Velocity proxy module                                       │
+# │  Apply changes with /racn reload (console or relaxedac.admin).            │
+# ╰───────────────────────────────────────────────────────────────────────────╯
+#
+# Format: a simple YAML subset. "key: value", sections by indentation (spaces only),
+# lists as "- item" lines or [a, b]. Colors in messages use & codes (&c, &l, ...).
+# Missing keys fall back to their defaults, so you can delete anything you don't need.
+
+network:
+  # Shared HMAC secret. It signs every message between this proxy and the backend
+  # servers ("zones"); messages with a wrong signature are dropped.
+  #
+  #   >>> Copy this EXACT value into every backend's Relaxed AC config: network.secret <<<
+  #
+  # Keep it private: anyone who knows it can forge alerts and punishments.
+  # Minimum 16 characters. Delete the value (secret: "") to generate a new one.
+  secret: "%SECRET%"
+
+alerts:
+  # Relay alerts from one zone to staff on every OTHER zone. Staff on the flagging zone
+  # already receive them from that backend.
+  relay: true
+  # Permission to receive relayed alerts and to use /racn alerts.
+  permission: "relaxedac.alerts"
+  # Print alerts (from zones and from proxy checks) in the proxy console.
+  console: true
+  # Send proxy-side check alerts (client brand, mod channels, server hop) to staff on all zones.
+  proxy-checks-to-staff: true
+  # Append every alert to plugins/relaxedac/alerts.log (plain text, written asynchronously).
+  log-file: true
+  # Per player and check, show at most one alert every N milliseconds. Alerts in between
+  # are merged into the next one (shown as x5) instead of spamming chat.
+  cooldown-ms: 1500
+  # VL at which the severity bar of a relayed alert is full.
+  bar-max-vl: 20
+  # Alerts remembered per player for /racn history.
+  history-size: 50
+
+profiles:
+  # Violations follow players across zones. Stored suspicion and VLs halve every
+  # N minutes of real time.
+  half-life-minutes: 30
+  # Forget a profile that has not been updated for this many hours.
+  expire-hours: 24
+  # Delay before the stored profile is sent to the zone a player joined (20 ticks = 1 s).
+  load-delay-ticks: 20
+  # Retries when the zone connection is not ready yet.
+  load-retries: 3
+  # How often profiles.json is saved (it is also saved on shutdown).
+  save-interval-seconds: 120
+
+checks:
+  client-brand:
+    enabled: true
+    # alert | kick | ban
+    action: kick
+    # Used when action is ban (e.g. 12h, 7d, 30d, perm).
+    ban-duration: 7d
+    kick-reason: "Disallowed client modification"
+    # Case-insensitive substrings of the client brand. Vanilla, Fabric, Forge, NeoForge,
+    # Quilt, Lunar Client, Badlion, Feather, LabyMod and Geyser brands are never flagged,
+    # and Bedrock (Geyser/Floodgate) players are never checked.
+    blocklist:
+      - wurst
+      - meteor
+      - aristois
+      - liquidbounce
+      - impact
+      - future
+      - rusherhack
+      - inertia
+      - sigma
+      - vape
+      - novoline
+      - raven
+      - kami
+      - salhack
+      - konas
+      - phobos
+      - thunderhack
+      - boze
+      - prestige
+      - lambda
+
+  mod-channels:
+    enabled: true
+    # alert | kick | ban (channels listed under alert-only never go beyond an alert)
+    action: alert
+    ban-duration: 7d
+    kick-reason: "Disallowed client modification"
+    # Case-insensitive substrings of plugin channels the client registers.
+    blocklist: [wurst, meteor, liquidbounce, aristois, baritone]
+    alert-only: [baritone]
+
+  connection-throttle:
+    # Bot-attack protection: denies logins above these rates (checked before authentication).
+    enabled: true
+    per-ip-logins: 4
+    per-ip-window-seconds: 10
+    global-logins-per-second: 15
+    # Connections from 127.0.0.1 usually come from a local tunnel or a standalone Geyser
+    # shared by many players, so they skip the per-IP limit by default.
+    exempt-loopback: true
+    exempt-ips: []
+
+  server-hop:
+    # Informational: a player who was flagged recently and then switches servers quickly.
+    # Violation levels already follow players across zones, so this does not punish.
+    enabled: true
+    switches: 3
+    window-seconds: 30
+    recent-alert-seconds: 60
+
+punishments:
+  # Honour network kick / ban requests sent by zones.
+  zone-kicks: true
+  zone-bans: true
+  # Announce network punishments to staff and the console.
+  announce: true
+
+messages:
+  # Placeholders: {reason} {player} {by}
+  kick-screen:
+    - "&b&lRelaxed&3&lAC"
+    - ""
+    - "&cYou were removed from the network."
+    - "&7Reason: &f{reason}"
+  # Placeholders: {reason} {player} {by} {expires} {id} {date}
+  ban-screen:
+    - "&b&lRelaxed&3&lAC"
+    - ""
+    - "&cYou are banned from this network."
+    - "&7Reason: &f{reason}"
+    - "&7Expires: &f{expires}"
+    - ""
+    - "&8Ban ID: {id}"
+  throttle-ip: "&cToo many connections from your address.\n&7Please wait a few seconds and try again."
+  throttle-global: "&cThe network is receiving too many connections right now.\n&7Please try again in a moment."
+  permanent: "never (permanent)"

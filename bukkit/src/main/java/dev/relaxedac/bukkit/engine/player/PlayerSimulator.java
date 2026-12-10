@@ -1,0 +1,951 @@
+package dev.relaxedac.bukkit.engine.player;
+
+import dev.relaxedac.bukkit.engine.block.BlockTable;
+import dev.relaxedac.bukkit.engine.math.Box;
+import dev.relaxedac.bukkit.engine.math.McMath;
+import dev.relaxedac.bukkit.engine.math.Vec3d;
+import dev.relaxedac.bukkit.engine.physics.CollisionWorld;
+import dev.relaxedac.bukkit.engine.physics.Collisions;
+import dev.relaxedac.bukkit.engine.physics.Fluids;
+import dev.relaxedac.bukkit.engine.world.BlockView;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Faithful port of one vanilla 26.2 client tick of a {@code LocalPlayer} that is not riding anything:
+ * {@code Player.tick -> Entity.baseTick -> LocalPlayer.aiStep -> Player.aiStep -> LivingEntity.aiStep ->
+ * Player.travel -> LivingEntity.travel* -> Entity.move -> applyEffectsFromBlocks -> updatePlayerPose}.
+ * <p>
+ * Every float/double conversion follows the vanilla source so that a legitimate client's movement is
+ * reproduced to ~1e-7. One instance per player; it keeps no state between calls (all persistent state
+ * lives in {@link PlayerBody}), but is not thread-safe.
+ */
+public final class PlayerSimulator {
+    private static final float DEG = (float) (Math.PI / 180.0);
+
+    private final BlockTable t;
+    private final List<double[]> movements = new ArrayList<>(4);
+    private final LongOpenHashSet visited = new LongOpenHashSet();
+
+    // per-call context
+    private PlayerBody b;
+    private TickInput in;
+    private PlayerEnv env;
+    private CollisionWorld w;
+    private float scale;
+    private double oldX, oldY, oldZ;
+
+    /** Uncertainty raised during the last tick (random push-out, unloaded chunks, uncertain shapes). */
+    public boolean pushedOut;
+
+    public PlayerSimulator(BlockTable table) {
+        this.t = table;
+    }
+
+    /** Simulates one client tick, mutating {@code body}. */
+    public void tick(PlayerBody body, TickInput input, PlayerEnv environment, CollisionWorld world) {
+        this.b = body;
+        this.in = input;
+        this.env = environment;
+        this.w = world;
+        this.scale = (float) environment.scale;
+        this.pushedOut = false;
+        movements.clear();
+        oldX = b.x;
+        oldY = b.y;
+        oldZ = b.z;
+        b.yRot = in.yRot;
+        b.xRot = in.xRot;
+
+        if (env.spectator) {
+            spectatorTick();
+            return;
+        }
+
+        // Things processed in Minecraft.handleKeybinds before the entity tick.
+        if (in.attackSlowdown) {
+            b.delta = b.delta.multiply(0.6, 1.0, 0.6);
+        }
+        if (in.riptide && env.riptideStrength > 0.0F) {
+            riptide();
+        }
+        for (int i = 0; i < in.fireworkBoosts; i++) {
+            if (!b.fallFlying) break;
+            Vec3d look = look();
+            Vec3d m = b.delta;
+            b.delta = m.add(look.x() * 0.1 + (look.x() * 1.5 - m.x()) * 0.5,
+                    look.y() * 0.1 + (look.y() * 1.5 - m.y()) * 0.5,
+                    look.z() * 0.1 + (look.z() * 1.5 - m.z()) * 0.5);
+        }
+
+        baseTick();
+        localPlayerAiStep();
+        // Player.tick tail
+        double nx = McMath.clamp(b.x, -2.9999999E7, 2.9999999E7);
+        double nz = McMath.clamp(b.z, -2.9999999E7, 2.9999999E7);
+        if (nx != b.x || nz != b.z) b.setPos(nx, b.y, nz);
+        updatePlayerPose();
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Entity.baseTick
+    // ------------------------------------------------------------------------------------------
+
+    private void baseTick() {
+        b.wasInPowderSnow = b.isInPowderSnow;
+        b.isInPowderSnow = false;
+        b.wasEyeInWater = b.eyesInWater;
+        updateFluidInteraction();
+        updateSwimming();
+        if (b.inLava) b.fallDistance *= 0.5;
+    }
+
+    private boolean updateFluidInteraction() {
+        boolean pushed = !b.flying; // Player.isPushedByFluid
+        Fluids.Tracker[] tr = Fluids.scan(w, box(), b.y + b.pose.eye(scale), McMath.floor(b.x), McMath.floor(b.z), !pushed);
+        boolean inWater = tr[Fluids.WATER].inFluid();
+        boolean inLava = tr[Fluids.LAVA].inFluid();
+        b.waterHeight = tr[Fluids.WATER].height;
+        b.lavaHeight = tr[Fluids.LAVA].height;
+        b.eyesInWater = tr[Fluids.WATER].eyesInside;
+        if (inWater) b.fallDistance = 0.0;
+        b.wasTouchingWater = inWater;
+        b.inLava = inLava;
+        if (pushed) {
+            if (inWater) b.delta = tr[Fluids.WATER].applyCurrent(b.delta, 0.014);
+            if (inLava) b.delta = tr[Fluids.LAVA].applyCurrent(b.delta, env.fastLava ? 0.007 : 0.0023333333333333335);
+        }
+        return inWater || inLava;
+    }
+
+    private void updateSwimming() {
+        if (b.flying) {
+            b.swimming = false;
+        } else if (b.swimming) {
+            b.swimming = b.sprinting && b.wasTouchingWater;
+        } else {
+            boolean underWater = b.wasEyeInWater && b.wasTouchingWater;
+            b.swimming = b.sprinting && underWater
+                    && t.has(w.state(McMath.floor(b.x), McMath.floor(b.y), McMath.floor(b.z)), BlockTable.F_WATER);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // LocalPlayer.aiStep / Player.aiStep / LivingEntity.aiStep
+    // ------------------------------------------------------------------------------------------
+
+    private void localPlayerAiStep() {
+        // crouching is computed before input.tick(): it uses the previous tick's shift key.
+        b.crouching = !b.flying && !b.swimming && canFit(Pose.CROUCHING) && (in.wasShift || !canFit(Pose.STANDING));
+
+        // moveTowardsClosestSpace for the four corners
+        float bw = b.pose.width(scale);
+        moveTowardsClosestSpace(b.x - bw * 0.35, b.z + bw * 0.35);
+        moveTowardsClosestSpace(b.x - bw * 0.35, b.z - bw * 0.35);
+        moveTowardsClosestSpace(b.x + bw * 0.35, b.z - bw * 0.35);
+        moveTowardsClosestSpace(b.x + bw * 0.35, b.z + bw * 0.35);
+
+        // Sprint state as reported by START/STOP_SPRINTING in this tick (sent before the position).
+        b.sprinting = in.sprinting;
+
+        // Creative flight toggle (abilities packet is sent from inside aiStep).
+        if (in.flying != b.flying) {
+            if (in.flying && !in.wasJumping && in.jump && b.onGround) {
+                jumpFromGround();
+            }
+            b.flying = in.flying;
+        }
+
+        if (in.startFallFlying && !b.fallFlying && canGlide() && !b.wasTouchingWater) {
+            b.fallFlying = true;
+        }
+
+        if (b.wasTouchingWater && in.shift && !b.flying) {
+            b.delta = b.delta.add(0.0, -0.04F, 0.0);
+        }
+
+        if (b.flying) {
+            int ya = 0;
+            if (in.shift) ya--;
+            if (in.jump) ya++;
+            if (ya != 0) b.delta = b.delta.add(0.0, ya * env.flySpeed * 3.0F, 0.0);
+        }
+
+        // Player.aiStep
+        if (b.flying) b.fallDistance = 0.0;
+        livingAiStep();
+
+        if (b.onGround && b.flying) {
+            b.flying = false;
+        }
+    }
+
+    private void livingAiStep() {
+        if (b.noJumpDelay > 0) b.noJumpDelay--;
+
+        Vec3d m = b.delta;
+        double dx = m.x(), dy = m.y(), dz = m.z();
+        if (m.horizontalDistanceSqr() < 9.0E-6) {
+            dx = 0.0;
+            dz = 0.0;
+        }
+        if (Math.abs(m.y()) < 0.003) dy = 0.0;
+        b.delta = new Vec3d(dx, dy, dz);
+
+        applyInput();
+
+        if (b.jumping && !b.flying) { // isAffectedByFluids
+            double fluidHeight = b.inLava ? b.lavaHeight : b.waterHeight;
+            boolean inWaterAndHasFluidHeight = b.wasTouchingWater && fluidHeight > 0.0;
+            double threshold = fluidJumpThreshold();
+            if (!inWaterAndHasFluidHeight || b.onGround && !(fluidHeight > threshold)) {
+                if (!b.inLava || b.onGround && b.lavaHeight <= threshold) {
+                    if ((b.onGround || inWaterAndHasFluidHeight && fluidHeight <= threshold) && b.noJumpDelay == 0) {
+                        jumpFromGround();
+                        b.noJumpDelay = 10;
+                    }
+                } else {
+                    b.delta = b.delta.add(0.0, 0.04F, 0.0);
+                }
+            } else {
+                b.delta = b.delta.add(0.0, 0.04F, 0.0);
+            }
+        } else {
+            b.noJumpDelay = 0;
+        }
+
+        if (b.fallFlying) {
+            // updateFallFlying -> checkFallDistanceAccumulation
+            if (b.delta.y() > -0.5 && b.fallDistance > 1.0) b.fallDistance = 1.0;
+        }
+
+        if (env.slowFalling || env.levitation >= 0) b.fallDistance = 0.0;
+
+        playerTravel(b.xxa, 0.0F, b.zza);
+        applyEffectsFromBlocks();
+
+        if (b.autoSpinAttackTicks > 0) b.autoSpinAttackTicks--;
+    }
+
+    /** LocalPlayer.applyInput + modifyInput + modifyInputSpeedForSquareMovement. */
+    private void applyInput() {
+        float forward = (in.forward == in.backward) ? 0.0F : (in.forward ? 1.0F : -1.0F);
+        float left = (in.left == in.right) ? 0.0F : (in.left ? 1.0F : -1.0F);
+        // Vec2.normalized
+        float vx = left, vy = forward;
+        float dist = McMath.sqrt(vx * vx + vy * vy);
+        if (dist < 1.0E-4F) {
+            vx = 0.0F;
+            vy = 0.0F;
+        } else {
+            vx = vx / dist;
+            vy = vy / dist;
+        }
+        if (vx * vx + vy * vy != 0.0F) {
+            vx *= 0.98F;
+            vy *= 0.98F;
+            if (in.usingItem) {
+                vx *= in.itemUseSpeedMultiplier;
+                vy *= in.itemUseSpeedMultiplier;
+            }
+            if (isMovingSlowly()) {
+                float f = (float) env.sneakingSpeed;
+                vx *= f;
+                vy *= f;
+            }
+            float length = McMath.sqrt(vx * vx + vy * vy);
+            if (length > 0.0F) {
+                float sx = 1.0F / length;
+                float dxn = vx * sx, dyn = vy * sx;
+                float ax = Math.abs(dxn), ay = Math.abs(dyn);
+                float tan = ay > ax ? ax / ay : ay / ax;
+                float toSquare = McMath.sqrt(1.0F + tan * tan);
+                float modified = Math.min(length * toSquare, 1.0F);
+                vx = dxn * modified;
+                vy = dyn * modified;
+            }
+        }
+        b.xxa = vx;
+        b.zza = vy;
+        b.jumping = in.jump;
+    }
+
+    private boolean isMovingSlowly() {
+        boolean visuallySwimming = b.pose == Pose.SWIMMING || !b.fallFlying && b.pose == Pose.FALL_FLYING;
+        return b.crouching || visuallySwimming && !b.wasTouchingWater;
+    }
+
+    private double fluidJumpThreshold() {
+        return b.pose.eye(scale) < 0.4 ? 0.0 : 0.4;
+    }
+
+    private void jumpFromGround() {
+        float power = jumpPower();
+        if (power <= 1.0E-5F) return;
+        Vec3d m = b.delta;
+        b.delta = new Vec3d(m.x(), Math.max((double) power, m.y()), m.z());
+        if (b.sprinting) {
+            float angle = b.yRot * DEG;
+            b.delta = b.delta.add(-McMath.sin(angle) * 0.2, 0.0, McMath.cos(angle) * 0.2);
+        }
+    }
+
+    public float jumpPower() {
+        float boost = env.jumpBoost >= 0 ? 0.1F * (env.jumpBoost + 1.0F) : 0.0F;
+        return (float) env.jumpStrength * 1.0F * blockJumpFactor() + boost;
+    }
+
+    private float blockJumpFactor() {
+        float here = t.jumpFactor(w.state(McMath.floor(b.x), McMath.floor(b.y), McMath.floor(b.z)));
+        int[] below = onPos(0.500001F);
+        float under = t.jumpFactor(w.state(below[0], below[1], below[2]));
+        return here == 1.0 ? under : here;
+    }
+
+    private boolean canGlide() {
+        return !b.flying && !b.onGround && env.levitation < 0 && env.canGlide;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // travel
+    // ------------------------------------------------------------------------------------------
+
+    private void playerTravel(float ix, float iy, float iz) {
+        if (b.swimming) {
+            double lookY = look().y();
+            double mult = lookY < -0.2 ? 0.085 : 0.06;
+            if (lookY <= 0.0 || b.jumping
+                    || t.isFluid(w.state(McMath.floor(b.x), McMath.floor(b.y + 1.0 - 0.1), McMath.floor(b.z)))) {
+                Vec3d m = b.delta;
+                b.delta = m.add(0.0, (lookY - m.y()) * mult, 0.0);
+            }
+        }
+        if (b.flying) {
+            double originalY = b.delta.y();
+            livingTravel(ix, iy, iz);
+            b.delta = b.delta.withY(originalY * 0.6);
+        } else {
+            livingTravel(ix, iy, iz);
+        }
+    }
+
+    private void livingTravel(float ix, float iy, float iz) {
+        if ((b.wasTouchingWater || b.inLava) && !b.flying) {
+            travelInFluid(ix, iy, iz);
+        } else if (b.fallFlying) {
+            travelFallFlying(ix, iy, iz);
+        } else {
+            travelInAir(ix, iy, iz);
+        }
+    }
+
+    private void travelInAir(float ix, float iy, float iz) {
+        int[] posBelow = onPos(0.500001F);
+        float blockFriction = b.onGround
+                ? McMath.computeModifiedFriction(t.friction(w.state(posBelow[0], posBelow[1], posBelow[2])), (float) env.frictionModifier)
+                : 1.0F;
+        Vec3d movement = handleRelativeFrictionAndCalculateMovement(ix, iy, iz, blockFriction);
+        double movementY = movement.y();
+        if (env.levitation >= 0) {
+            movementY += (0.05 * (env.levitation + 1) - movement.y()) * 0.2;
+        } else if (w.view().state(posBelow[0], posBelow[1], posBelow[2]) != BlockView.UNLOADED) {
+            movementY -= effectiveGravity();
+        } else if (b.y > env.worldMinY) {
+            movementY = -0.1;
+        } else {
+            movementY = 0.0;
+        }
+        float airDragModifier = (float) env.airDragModifier;
+        float airDrag = McMath.computeModifiedFriction(0.91F, airDragModifier);
+        float friction = blockFriction * airDrag;
+        float verticalFriction = McMath.computeModifiedFriction(0.98F, airDragModifier);
+        b.delta = new Vec3d(movement.x() * friction, movementY * verticalFriction, movement.z() * friction);
+    }
+
+    private Vec3d handleRelativeFrictionAndCalculateMovement(float ix, float iy, float iz, float friction) {
+        moveRelative(frictionInfluencedSpeed(friction), ix, iy, iz);
+        b.delta = handleOnClimbable(b.delta);
+        move(b.delta);
+        Vec3d movement = b.delta;
+        if ((b.horizontalCollision || b.jumping) && (onClimbable() || b.wasInPowderSnow && env.leatherBoots)) {
+            movement = new Vec3d(movement.x(), 0.2, movement.z());
+        }
+        return movement;
+    }
+
+    private float frictionInfluencedSpeed(float blockFriction) {
+        if (b.onGround) {
+            float speed = env.speed(b.sprinting);
+            return blockFriction > 0.6 ? speed * (0.21600002F / (blockFriction * blockFriction * blockFriction)) : speed;
+        }
+        if (b.flying) {
+            return b.sprinting ? env.flySpeed * 2.0F : env.flySpeed;
+        }
+        return b.sprinting ? 0.025999999F : 0.02F;
+    }
+
+    private void moveRelative(float speed, float ix, float iy, float iz) {
+        b.delta = b.delta.add(McMath.inputVector(ix, iy, iz, speed, b.yRot));
+    }
+
+    private Vec3d handleOnClimbable(Vec3d delta) {
+        if (!onClimbable()) return delta;
+        b.fallDistance = 0.0;
+        double xd = McMath.clamp(delta.x(), -0.15F, 0.15F);
+        double zd = McMath.clamp(delta.z(), -0.15F, 0.15F);
+        double yd = Math.max(delta.y(), -0.15F);
+        if (yd < 0.0 && !t.has(inBlockState(), BlockTable.F_SCAFFOLDING) && in.shift) {
+            yd = 0.0;
+        }
+        return new Vec3d(xd, yd, zd);
+    }
+
+    private double effectiveGravity() {
+        boolean falling = b.delta.y() <= 0.0;
+        return falling && env.slowFalling ? Math.min(env.gravity, 0.01) : env.gravity;
+    }
+
+    private void travelInFluid(float ix, float iy, float iz) {
+        boolean isFalling = b.delta.y() <= 0.0;
+        double oldYPos = b.y;
+        double baseGravity = effectiveGravity();
+        if (b.wasTouchingWater) {
+            float slowDown = b.sprinting ? 0.9F : 0.8F;
+            float speed = 0.02F;
+            float waterWalker = (float) env.waterMovementEfficiency;
+            if (!b.onGround) waterWalker *= 0.5F;
+            if (waterWalker > 0.0F) {
+                slowDown += (0.54600006F - slowDown) * waterWalker;
+                speed += (env.speed(b.sprinting) - speed) * waterWalker;
+            }
+            if (env.dolphinsGrace) slowDown = 0.96F;
+            moveRelative(speed, ix, iy, iz);
+            move(b.delta);
+            Vec3d movement = b.delta;
+            if (b.horizontalCollision && onClimbable()) {
+                movement = new Vec3d(movement.x(), 0.2, movement.z());
+            }
+            movement = movement.multiply(slowDown, 0.8F, slowDown);
+            b.delta = fluidFallingAdjusted(baseGravity, isFalling, movement);
+            jumpOutOfFluid(oldYPos);
+        } else {
+            moveRelative(0.02F, ix, iy, iz);
+            move(b.delta);
+            if (b.lavaHeight <= fluidJumpThreshold()) {
+                b.delta = b.delta.multiply(0.5, 0.8F, 0.5);
+                b.delta = fluidFallingAdjusted(baseGravity, isFalling, b.delta);
+            } else {
+                b.delta = b.delta.scale(0.5);
+            }
+            if (baseGravity != 0.0) {
+                b.delta = b.delta.add(0.0, -baseGravity / 4.0, 0.0);
+            }
+            jumpOutOfFluid(oldYPos);
+        }
+    }
+
+    private Vec3d fluidFallingAdjusted(double baseGravity, boolean isFalling, Vec3d movement) {
+        if (baseGravity != 0.0 && !b.sprinting) {
+            double yd;
+            if (isFalling && Math.abs(movement.y() - 0.005) >= 0.003 && Math.abs(movement.y() - baseGravity / 16.0) < 0.003) {
+                yd = -0.003;
+            } else {
+                yd = movement.y() - baseGravity / 16.0;
+            }
+            return new Vec3d(movement.x(), yd, movement.z());
+        }
+        return movement;
+    }
+
+    private void jumpOutOfFluid(double oldYPos) {
+        Vec3d m = b.delta;
+        if (b.horizontalCollision && isFree(m.x(), m.y() + 0.6F - b.y + oldYPos, m.z())) {
+            b.delta = new Vec3d(m.x(), 0.3F, m.z());
+        }
+    }
+
+    private boolean isFree(double xa, double ya, double za) {
+        Box moved = box().move(xa, ya, za);
+        ctx();
+        return w.noCollision(moved) && !w.containsAnyLiquid(moved);
+    }
+
+    private void travelFallFlying(float ix, float iy, float iz) {
+        if (onClimbable()) {
+            travelInAir(ix, iy, iz);
+            b.fallFlying = false;
+            return;
+        }
+        b.delta = updateFallFlyingMovement(b.delta);
+        move(b.delta);
+    }
+
+    private Vec3d updateFallFlyingMovement(Vec3d movement) {
+        Vec3d look = look();
+        float lean = b.xRot * DEG;
+        double lookHor = Math.sqrt(look.x() * look.x() + look.z() * look.z());
+        double moveHor = movement.horizontalDistance();
+        double gravity = effectiveGravity();
+        double c = Math.cos(lean);
+        double lift = c * c;
+        movement = movement.add(0.0, gravity * (-1.0 + lift * 0.75), 0.0);
+        if (movement.y() < 0.0 && lookHor > 0.0) {
+            double convert = movement.y() * -0.1 * lift;
+            movement = movement.add(look.x() * convert / lookHor, convert, look.z() * convert / lookHor);
+        }
+        if (lean < 0.0F && lookHor > 0.0) {
+            double convert = moveHor * -McMath.sin(lean) * 0.04;
+            movement = movement.add(-look.x() * convert / lookHor, convert * 3.2, -look.z() * convert / lookHor);
+        }
+        if (lookHor > 0.0) {
+            movement = movement.add((look.x() / lookHor * moveHor - movement.x()) * 0.1, 0.0, (look.z() / lookHor * moveHor - movement.z()) * 0.1);
+        }
+        return movement.multiply(0.99F, 0.98F, 0.99F);
+    }
+
+    private void riptide() {
+        float yRot = b.yRot, xRot = b.xRot;
+        float xd = -McMath.sin(yRot * DEG) * McMath.cos(xRot * DEG);
+        float yd = -McMath.sin(xRot * DEG);
+        float zd = McMath.cos(yRot * DEG) * McMath.cos(xRot * DEG);
+        float dist = McMath.sqrt(xd * xd + yd * yd + zd * zd);
+        float s = env.riptideStrength;
+        xd *= s / dist;
+        yd *= s / dist;
+        zd *= s / dist;
+        b.delta = b.delta.add(xd, yd, zd);
+        b.autoSpinAttackTicks = 20;
+        if (b.onGround) {
+            move(new Vec3d(0.0, 1.1999999F, 0.0));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Entity.move
+    // ------------------------------------------------------------------------------------------
+
+    private void move(Vec3d delta) {
+        if (b.stuck.lengthSqr() > 1.0E-7) {
+            delta = delta.multiply(b.stuck);
+            b.stuck = Vec3d.ZERO;
+            b.delta = Vec3d.ZERO;
+        }
+        delta = maybeBackOffFromEdge(delta);
+        ctx();
+        Vec3d movement = Collisions.collide(w, box(), delta, b.onGround, (float) env.stepHeight);
+        double movementLength = movement.lengthSqr();
+        if (movementLength > 1.0E-7 || delta.lengthSqr() - movementLength < 1.0E-7) {
+            double fx = b.x, fy = b.y, fz = b.z;
+            b.setPos(fx + movement.x(), fy + movement.y(), fz + movement.z());
+            movements.add(new double[]{fx, fy, fz, b.x, b.y, b.z, delta.x(), delta.y(), delta.z()});
+        }
+
+        boolean xCollision = !McMath.equal(delta.x(), movement.x());
+        boolean zCollision = !McMath.equal(delta.z(), movement.z());
+        b.horizontalCollision = xCollision || zCollision;
+        boolean movedVertically = Math.abs(delta.y()) > 0.0;
+        b.verticalCollision = delta.y() != movement.y();
+        b.verticalCollisionBelow = b.verticalCollision && delta.y() < 0.0;
+        b.onGround = b.verticalCollisionBelow;
+        checkSupportingBlock(b.onGround, movement);
+        b.minorHorizontalCollision = b.horizontalCollision && isHorizontalCollisionMinor(movement);
+
+        int[] effectPos = onPos(0.2F);
+        int effectState = w.state(effectPos[0], effectPos[1], effectPos[2]);
+        // LivingEntity.checkFallDamage -> Entity.checkFallDamage
+        if (!b.wasTouchingWater) updateFluidInteraction();
+        if (!b.wasTouchingWater && movement.y() < 0.0) b.fallDistance -= (float) movement.y();
+        if (b.onGround) b.fallDistance = 0.0;
+
+        if (movedVertically && b.verticalCollision || b.horizontalCollision) {
+            restituteMovementAfterCollisions(effectState, xCollision, zCollision, movement);
+        }
+
+        float factor = !b.flying && !b.fallFlying ? lerpF((float) env.movementEfficiency, entityBlockSpeedFactor(), 1.0F) : 1.0F;
+        b.delta = b.delta.multiply(factor, 1.0, factor);
+    }
+
+    private static float lerpF(float delta, float start, float end) {
+        return start + delta * (end - start);
+    }
+
+    private float entityBlockSpeedFactor() {
+        int state = w.state(McMath.floor(b.x), McMath.floor(b.y), McMath.floor(b.z));
+        float here = t.speedFactor(state);
+        if (!t.has(state, BlockTable.F_WATER_BLOCK) && !t.has(state, BlockTable.F_BUBBLE_COLUMN)) {
+            if (here == 1.0) {
+                int[] below = onPos(0.500001F);
+                return t.speedFactor(w.state(below[0], below[1], below[2]));
+            }
+            return here;
+        }
+        return here;
+    }
+
+    private void restituteMovementAfterCollisions(int effectState, boolean xCollision, boolean zCollision, Vec3d movement) {
+        double restitution = 0.0; // players have no entity bounciness
+        Vec3d current = b.delta;
+        Vec3d after = current;
+        if (xCollision) after = after.withX(-current.x() * restitution);
+        if (zCollision) after = after.withZ(-current.z() * restitution);
+        if (b.verticalCollision) {
+            if (b.verticalCollisionBelow) {
+                restitution = !(-current.y() < effectiveGravity()) && !in.shift && !t.has(effectState, BlockTable.F_SUPPRESSES_BOUNCE)
+                        ? Math.max(restitution, t.bounce(effectState))
+                        : 0.0;
+            }
+            double gravityCompensation;
+            double effectiveDrag;
+            if (restitution > 0.0) {
+                double portion = movement.y() / current.y();
+                gravityCompensation = portion * effectiveGravity();
+                effectiveDrag = McMath.lerp(portion, 1.0, 0.98F);
+            } else {
+                gravityCompensation = 0.0;
+                effectiveDrag = 1.0;
+            }
+            after = after.withY((gravityCompensation - current.y()) * effectiveDrag * restitution);
+        }
+        b.delta = after;
+    }
+
+    private Vec3d maybeBackOffFromEdge(Vec3d delta) {
+        float maxDownStep = (float) env.stepHeight;
+        if (b.flying || delta.y() > 0.0 || !in.shift || !isAboveGround(maxDownStep)) return delta;
+        double dx = delta.x(), dz = delta.z();
+        double stepX = Math.signum(dx) * 0.05;
+        double stepZ = Math.signum(dz) * 0.05;
+        while (dx != 0.0 && canFallAtLeast(dx, 0.0, maxDownStep)) {
+            if (Math.abs(dx) <= 0.05) {
+                dx = 0.0;
+                break;
+            }
+            dx -= stepX;
+        }
+        while (dz != 0.0 && canFallAtLeast(0.0, dz, maxDownStep)) {
+            if (Math.abs(dz) <= 0.05) {
+                dz = 0.0;
+                break;
+            }
+            dz -= stepZ;
+        }
+        while (dx != 0.0 && dz != 0.0 && canFallAtLeast(dx, dz, maxDownStep)) {
+            if (Math.abs(dx) <= 0.05) dx = 0.0;
+            else dx -= stepX;
+            if (Math.abs(dz) <= 0.05) dz = 0.0;
+            else dz -= stepZ;
+        }
+        return new Vec3d(dx, delta.y(), dz);
+    }
+
+    private boolean isAboveGround(float maxDownStep) {
+        return b.onGround || b.fallDistance < maxDownStep && !canFallAtLeast(0.0, 0.0, maxDownStep - b.fallDistance);
+    }
+
+    private boolean canFallAtLeast(double dx, double dz, double minHeight) {
+        Box bb = box();
+        ctx();
+        return w.noCollision(new Box(bb.minX() + 1.0E-7 + dx, bb.minY() - minHeight - 1.0E-7, bb.minZ() + 1.0E-7 + dz,
+                bb.maxX() - 1.0E-7 + dx, bb.minY(), bb.maxZ() - 1.0E-7 + dz));
+    }
+
+    private void checkSupportingBlock(boolean onGround, Vec3d movement) {
+        if (onGround) {
+            Box bb = box();
+            Box test = new Box(bb.minX(), bb.minY() - 1.0E-6, bb.minZ(), bb.maxX(), bb.minY(), bb.maxZ());
+            ctx();
+            int[] support = w.findSupportingBlock(test, b.x, b.y, b.z);
+            if (support != null || b.onGroundNoBlocks) {
+                b.supportingBlock = support;
+            } else if (movement != null) {
+                support = w.findSupportingBlock(test.move(-movement.x(), 0.0, -movement.z()), b.x, b.y, b.z);
+                b.supportingBlock = support;
+            }
+            b.onGroundNoBlocks = support == null;
+        } else {
+            b.onGroundNoBlocks = false;
+            b.supportingBlock = null;
+        }
+    }
+
+    /** LocalPlayer.isHorizontalCollisionMinor. */
+    private boolean isHorizontalCollisionMinor(Vec3d movement) {
+        float yRotRad = b.yRot * DEG;
+        double sin = McMath.sin(yRotRad);
+        double cos = McMath.cos(yRotRad);
+        double gx = b.xxa * cos - b.zza * sin;
+        double gz = b.zza * cos + b.xxa * sin;
+        double aLen = gx * gx + gz * gz;
+        double mLen = movement.x() * movement.x() + movement.z() * movement.z();
+        if (!(aLen < 1.0E-5F) && !(mLen < 1.0E-5F)) {
+            double dot = gx * movement.x() + gz * movement.z();
+            return Math.acos(dot / Math.sqrt(aLen * mLen)) < 0.13962634F;
+        }
+        return false;
+    }
+
+    /** Entity.getOnPos(offset). */
+    private int[] onPos(float offset) {
+        int[] s = b.supportingBlock;
+        if (s != null) {
+            if (!(offset > 1.0E-5F)) return s;
+            int below = w.state(s[0], s[1], s[2]);
+            boolean keep = (offset <= 0.5 && t.has(below, BlockTable.F_FENCE)) || t.has(below, BlockTable.F_WALL_OR_GATE);
+            return keep ? s : new int[]{s[0], McMath.floor(b.y - offset), s[2]};
+        }
+        return new int[]{McMath.floor(b.x), McMath.floor(b.y - offset), McMath.floor(b.z)};
+    }
+
+    private int inBlockState() {
+        return w.state(McMath.floor(b.x), McMath.floor(b.y), McMath.floor(b.z));
+    }
+
+    /** Player.onClimbable (flying players never climb). */
+    private boolean onClimbable() {
+        if (b.flying || env.spectator) return false;
+        int x = McMath.floor(b.x), y = McMath.floor(b.y), z = McMath.floor(b.z);
+        int state = w.state(x, y, z);
+        if (b.fallFlying && t.has(state, BlockTable.F_CAN_GLIDE_THROUGH)) return false;
+        if (t.has(state, BlockTable.F_CLIMBABLE)) return true;
+        if (t.has(state, BlockTable.F_TRAPDOOR) && t.has(state, BlockTable.F_TRAPDOOR_OPEN)) {
+            int below = w.state(x, y - 1, z);
+            return t.has(below, BlockTable.F_LADDER) && t.facing(below) == t.facing(state);
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Entity.applyEffectsFromBlocks
+    // ------------------------------------------------------------------------------------------
+
+    private void applyEffectsFromBlocks() {
+        if (movements.isEmpty()) {
+            movements.add(new double[]{oldX, oldY, oldZ, b.x, b.y, b.z, Double.NaN, 0, 0});
+        } else {
+            double[] last = movements.get(movements.size() - 1);
+            double ddx = last[3] - b.x, ddy = last[4] - b.y, ddz = last[5] - b.z;
+            if (ddx * ddx + ddy * ddy + ddz * ddz > 9.9999994E-11F) {
+                movements.add(new double[]{last[3], last[4], last[5], b.x, b.y, b.z, Double.NaN, 0, 0});
+            }
+        }
+
+        if (b.onGround) {
+            int[] p = onPos(0.2F);
+            int s = w.state(p[0], p[1], p[2]);
+            if (t.has(s, BlockTable.F_SLIME)) {
+                double absDy = Math.abs(b.delta.y());
+                if (absDy < 0.1 && !in.shift) {
+                    double sc = 0.4 + absDy * 0.2;
+                    b.delta = b.delta.multiply(sc, 1.0, sc);
+                }
+            }
+        }
+
+        visited.clear();
+        for (double[] mv : movements) {
+            double px = mv[0], py = mv[1], pz = mv[2];
+            double tx = mv[3] - px, ty = mv[4] - py, tz = mv[5] - pz;
+            if (!Double.isNaN(mv[6]) && tx * tx + ty * ty + tz * tz > 0.0) {
+                // axis step order of the original (pre-collision) movement
+                int[] order = Math.abs(mv[6]) < Math.abs(mv[8]) ? new int[]{1, 2, 0} : new int[]{1, 0, 2};
+                for (int axis : order) {
+                    double am = axis == 0 ? tx : axis == 1 ? ty : tz;
+                    if (am == 0.0) continue;
+                    double nx = px + (axis == 0 ? am : 0), ny = py + (axis == 1 ? am : 0), nz = pz + (axis == 2 ? am : 0);
+                    insideSegment(px, py, pz, nx, ny, nz);
+                    px = nx;
+                    py = ny;
+                    pz = nz;
+                }
+            } else {
+                insideSegment(mv[0], mv[1], mv[2], mv[3], mv[4], mv[5]);
+            }
+        }
+        visited.clear();
+    }
+
+    /** Visits every block the (deflated) box sweeps between two positions, like checkInsideBlocks. */
+    private void insideSegment(double fx, double fy, double fz, double tx, double ty, double tz) {
+        float hw = b.pose.width(scale) / 2.0F;
+        float h = b.pose.height(scale);
+        double d = 1.0E-5F;
+        Box target = new Box(tx - hw, ty, tz - hw, tx + hw, ty + h, tz + hw).deflate(d);
+        Box from = new Box(fx - hw, fy, fz - hw, fx + hw, fy + h, fz + hw).deflate(d);
+        Box sweep = target.union(from);
+        double dist2 = (tx - fx) * (tx - fx) + (ty - fy) * (ty - fy) + (tz - fz) * (tz - fz);
+        boolean movedFar = dist2 > 0.9999900000002526 * 0.9999900000002526;
+        int x0 = McMath.floor(sweep.minX()), x1 = McMath.floor(sweep.maxX());
+        int y0 = McMath.floor(sweep.minY()), y1 = McMath.floor(sweep.maxY());
+        int z0 = McMath.floor(sweep.minZ()), z1 = McMath.floor(sweep.maxZ());
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                for (int z = z0; z <= z1; z++) {
+                    int state = w.state(x, y, z);
+                    if (t.has(state, BlockTable.F_AIR)) continue;
+                    int f = t.flags(state);
+                    if ((f & (BlockTable.F_COBWEB | BlockTable.F_BERRY_BUSH | BlockTable.F_POWDER_SNOW | BlockTable.F_HONEY | BlockTable.F_BUBBLE_COLUMN)) == 0) {
+                        continue;
+                    }
+                    if ((f & BlockTable.F_POWDER_SNOW) != 0) {
+                        ctx();
+                        double[] shape = w.shapeAt(state, x, y, z);
+                        if (shape.length > 0) {
+                            boolean hit = false;
+                            for (int i = 0; i < shape.length && !hit; i += 6) {
+                                hit = sweep.intersects(shape[i] + x, shape[i + 1] + y, shape[i + 2] + z, shape[i + 3] + x, shape[i + 4] + y, shape[i + 5] + z);
+                            }
+                            if (!hit) continue;
+                        }
+                    }
+                    long key = ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | ((long) y & 0xFFFL);
+                    if (!visited.add(key)) continue;
+                    boolean precise = movedFar || target.intersects(x, y, z, x + 1, y + 1, z + 1);
+                    entityInside(state, f, x, y, z, precise);
+                }
+            }
+        }
+    }
+
+    private void entityInside(int state, int f, int x, int y, int z, boolean precise) {
+        if ((f & BlockTable.F_COBWEB) != 0) {
+            b.fallDistance = 0.0;
+            b.stuck = env.weaving ? new Vec3d(0.5, 0.25, 0.5) : new Vec3d(0.25, 0.05F, 0.25);
+        } else if ((f & BlockTable.F_BERRY_BUSH) != 0) {
+            b.fallDistance = 0.0;
+            b.stuck = new Vec3d(0.8F, 0.75, 0.8F);
+        } else if ((f & BlockTable.F_POWDER_SNOW) != 0) {
+            if (t.has(inBlockState(), BlockTable.F_POWDER_SNOW)) {
+                b.fallDistance = 0.0;
+                b.stuck = new Vec3d(0.9F, 1.5, 0.9F);
+            }
+            b.isInPowderSnow = true;
+        } else if ((f & BlockTable.F_HONEY) != 0) {
+            honeySlide(x, y, z);
+        } else if ((f & BlockTable.F_BUBBLE_COLUMN) != 0) {
+            if (!precise) return;
+            int above = w.state(x, y + 1, z);
+            ctx();
+            boolean nothingAbove = t.boxes(above).length == 0 && !t.isFluid(above);
+            boolean down = (f & BlockTable.F_BUBBLE_DRAG_DOWN) != 0;
+            Vec3d m = b.delta;
+            if (nothingAbove) {
+                b.delta = new Vec3d(m.x(), down ? Math.max(-0.9, m.y() - 0.03) : Math.min(1.8, m.y() + 0.1), m.z());
+            } else {
+                b.delta = new Vec3d(m.x(), down ? Math.max(-0.3, m.y() - 0.03) : Math.min(0.7, m.y() + 0.06), m.z());
+                b.fallDistance = 0.0;
+            }
+        }
+    }
+
+    private void honeySlide(int x, int y, int z) {
+        if (b.onGround) return;
+        if (b.y > y + 0.9375 - 1.0E-7) return;
+        double oldDy = b.delta.y() / 0.98F + 0.08;
+        if (oldDy >= -0.08) return;
+        double ddx = Math.abs(x + 0.5 - b.x);
+        double ddz = Math.abs(z + 0.5 - b.z);
+        double overlap = 0.4375 + b.pose.width(scale) / 2.0F;
+        if (!(ddx + 1.0E-7 > overlap || ddz + 1.0E-7 > overlap)) return;
+        Vec3d m = b.delta;
+        double newDy = (-0.05 - 0.08) * 0.98F;
+        if (oldDy < -0.13) {
+            double reduction = -0.05 / oldDy;
+            b.delta = new Vec3d(m.x() * reduction, newDy, m.z() * reduction);
+        } else {
+            b.delta = new Vec3d(m.x(), newDy, m.z());
+        }
+        b.fallDistance = 0.0;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // poses, push-out, helpers
+    // ------------------------------------------------------------------------------------------
+
+    private void updatePlayerPose() {
+        if (!canFit(Pose.SWIMMING)) return;
+        Pose desired;
+        if (b.swimming) desired = Pose.SWIMMING;
+        else if (b.fallFlying) desired = Pose.FALL_FLYING;
+        else if (b.autoSpinAttackTicks > 0) desired = Pose.SPIN_ATTACK;
+        else desired = in.shift && !b.flying ? Pose.CROUCHING : Pose.STANDING;
+        if (canFit(desired)) b.pose = desired;
+        else if (canFit(Pose.CROUCHING)) b.pose = Pose.CROUCHING;
+        else b.pose = Pose.SWIMMING;
+    }
+
+    public boolean canFit(Pose pose) {
+        ctx();
+        return w.noCollision(b.boxFor(pose, scale).deflate(1.0E-7));
+    }
+
+    private void moveTowardsClosestSpace(double x, double z) {
+        int px = McMath.floor(x), pz = McMath.floor(z);
+        if (!suffocatesAt(px, pz)) return;
+        pushedOut = true;
+        double xd = x - px, zd = z - pz;
+        // WEST, EAST, NORTH, SOUTH
+        int best = -1;
+        double closest = Double.MAX_VALUE;
+        double[] dist = {xd, 1.0 - xd, zd, 1.0 - zd};
+        int[][] off = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (int i = 0; i < 4; i++) {
+            if (dist[i] < closest && !suffocatesAt(px + off[i][0], pz + off[i][1])) {
+                closest = dist[i];
+                best = i;
+            }
+        }
+        if (best >= 0) {
+            Vec3d m = b.delta;
+            if (best < 2) b.delta = new Vec3d(0.1 * off[best][0], m.y(), m.z());
+            else b.delta = new Vec3d(m.x(), m.y(), 0.1 * off[best][1]);
+        }
+    }
+
+    private boolean suffocatesAt(int px, int pz) {
+        Box bb = box();
+        Box test = new Box(px, bb.minY(), pz, px + 1.0, bb.maxY(), pz + 1.0).deflate(1.0E-7);
+        int y0 = McMath.floor(test.minY() - 1.0E-7) - 1, y1 = McMath.floor(test.maxY() + 1.0E-7) + 1;
+        ctx();
+        for (int y = y0; y <= y1; y++) {
+            int s = w.state(px, y, pz);
+            if (!t.has2(s, BlockTable.G_SUFFOCATING)) continue;
+            double[] shape = w.shapeAt(s, px, y, pz);
+            for (int i = 0; i < shape.length; i += 6) {
+                if (test.intersects(shape[i] + px, shape[i + 1] + y, shape[i + 2] + pz, shape[i + 3] + px, shape[i + 4] + y, shape[i + 5] + pz)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void spectatorTick() {
+        // noPhysics flight: Player.travel with flying; no collisions.
+        b.flying = true;
+        applyInput();
+        int ya = 0;
+        if (in.shift) ya--;
+        if (in.jump) ya++;
+        if (ya != 0) b.delta = b.delta.add(0.0, ya * env.flySpeed * 3.0F, 0.0);
+        double origY = b.delta.y();
+        moveRelative(b.sprinting ? env.flySpeed * 2.0F : env.flySpeed, b.xxa, 0.0F, b.zza);
+        b.setPos(b.x + b.delta.x(), b.y + b.delta.y(), b.z + b.delta.z());
+        b.delta = new Vec3d(b.delta.x() * 0.91F, origY * 0.6 * 0.98F, b.delta.z() * 0.91F);
+        b.onGround = false;
+    }
+
+    private Vec3d look() {
+        return McMath.viewVector(b.xRot, b.yRot);
+    }
+
+    private Box box() {
+        return b.box(scale);
+    }
+
+    /** Refreshes the EntityCollisionContext for the current body state. */
+    private void ctx() {
+        w.context(b.y, in.shift, env.leatherBoots, b.fallDistance);
+    }
+}

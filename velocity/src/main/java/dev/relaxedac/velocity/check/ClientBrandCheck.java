@@ -55,7 +55,7 @@ public final class ClientBrandCheck {
             boolean punish = cfg.action() != CheckAction.ALERT;
             alerts.proxyAlert(player, "ClientBrand", "Blocklist", 1, 1,
                     "brand=" + Text.clean(brand, 48) + " matched '" + hit.get() + "'", punish);
-            punishments.applyCheckAction(player, cfg.action(), cfg.kickReason(), cfg.banMillis(), "ClientBrand");
+            punishments.applyCheckAction(player, cfg.action(), cfg.kickReason(), "ClientBrand");
         } catch (RuntimeException e) {
             plugin.logger().error("ClientBrand check failed", e);
         }

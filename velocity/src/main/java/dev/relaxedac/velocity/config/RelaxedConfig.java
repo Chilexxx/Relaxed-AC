@@ -35,11 +35,11 @@ public record RelaxedConfig(String secret, Alerts alerts, Profiles profiles, Bra
         }
     }
 
-    public record BrandCheck(boolean enabled, CheckAction action, long banMillis, String kickReason,
+    public record BrandCheck(boolean enabled, CheckAction action, String kickReason,
                              List<String> blocklist) {
     }
 
-    public record ChannelCheck(boolean enabled, CheckAction action, long banMillis, String kickReason,
+    public record ChannelCheck(boolean enabled, CheckAction action, String kickReason,
                                List<String> blocklist, List<String> alertOnly) {
     }
 
@@ -50,7 +50,7 @@ public record RelaxedConfig(String secret, Alerts alerts, Profiles profiles, Bra
     public record ServerHop(boolean enabled, int switches, long windowMillis, long recentAlertMillis) {
     }
 
-    public record Punishments(boolean zoneKicks, boolean zoneBans, boolean announce) {
+    public record Punishments(boolean zoneKicks, boolean announce) {
     }
 
     public record Messages(List<String> kickScreen, List<String> banScreen, String throttleIp, String throttleGlobal,
@@ -82,14 +82,12 @@ public record RelaxedConfig(String secret, Alerts alerts, Profiles profiles, Bra
         BrandCheck brand = new BrandCheck(
                 v.bool("checks.client-brand.enabled", true),
                 action(v, "checks.client-brand.action", CheckAction.KICK),
-                duration(v, "checks.client-brand.ban-duration", "7d"),
                 v.string("checks.client-brand.kick-reason", "Disallowed client modification"),
                 normalize(v.list("checks.client-brand.blocklist", DEFAULT_BRANDS)));
 
         ChannelCheck channels = new ChannelCheck(
                 v.bool("checks.mod-channels.enabled", true),
                 action(v, "checks.mod-channels.action", CheckAction.ALERT),
-                duration(v, "checks.mod-channels.ban-duration", "7d"),
                 v.string("checks.mod-channels.kick-reason", "Disallowed client modification"),
                 normalize(v.list("checks.mod-channels.blocklist", DEFAULT_CHANNELS)),
                 normalize(v.list("checks.mod-channels.alert-only", DEFAULT_ALERT_ONLY_CHANNELS)));
@@ -110,7 +108,6 @@ public record RelaxedConfig(String secret, Alerts alerts, Profiles profiles, Bra
 
         Punishments punish = new Punishments(
                 v.bool("punishments.zone-kicks", true),
-                v.bool("punishments.zone-bans", true),
                 v.bool("punishments.announce", true));
 
         Messages messages = new Messages(
@@ -131,22 +128,16 @@ public record RelaxedConfig(String secret, Alerts alerts, Profiles profiles, Bra
 
     private static CheckAction action(ConfigView v, String path, CheckAction def) {
         String raw = v.string(path, def.id());
+        if (raw != null && raw.trim().equalsIgnoreCase("ban")) {
+            v.warnings().add(path + " = 'ban': Relaxed AC never bans on its own; using kick (staff can /racn ban)");
+            return CheckAction.KICK;
+        }
         CheckAction a = CheckAction.parse(raw, null);
         if (a == null) {
-            v.warnings().add(path + " = '" + raw + "' must be alert, kick or ban; using " + def.id());
+            v.warnings().add(path + " = '" + raw + "' must be alert or kick; using " + def.id());
             return def;
         }
         return a;
-    }
-
-    private static long duration(ConfigView v, String path, String def) {
-        String raw = v.string(path, def);
-        long d = Durations.parse(raw);
-        if (d == Durations.INVALID) {
-            v.warnings().add(path + " = '" + raw + "' is not a duration (e.g. 7d, 12h, perm); using " + def);
-            return Durations.parse(def);
-        }
-        return d;
     }
 
     private static List<String> normalize(List<String> in) {

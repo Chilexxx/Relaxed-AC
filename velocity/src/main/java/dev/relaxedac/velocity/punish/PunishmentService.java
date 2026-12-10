@@ -25,7 +25,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
-/** Network kicks and bans: from zones ({@link NetMessage.Punish}), proxy checks and commands. */
+/** Network kicks (zones, proxy checks, commands) and bans (staff commands only: nothing bans automatically). */
 public final class PunishmentService {
     private static final DateTimeFormatter DATE =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z", Locale.ROOT).withZone(ZoneId.systemDefault());
@@ -80,12 +80,11 @@ public final class PunishmentService {
     }
 
     /** Applies the configured action of a proxy check. */
-    public void applyCheckAction(Player player, CheckAction action, String reason, long banMillis, String check) {
+    public void applyCheckAction(Player player, CheckAction action, String reason, String check) {
         switch (action) {
             case ALERT -> {
             }
             case KICK -> kick(player, reason, "RelaxedAC (" + check + ")");
-            case BAN -> ban(player.getUniqueId(), player.getUsername(), reason, banMillis, "RelaxedAC (" + check + ")");
         }
     }
 
@@ -105,13 +104,8 @@ public final class PunishmentService {
                 }
                 online.ifPresent(player -> kick(player, p.reason(), by));
             }
-            case "ban" -> {
-                if (!cfg.punish().zoneBans()) {
-                    plugin.logger().info("Ignored a network ban of {} requested by zone '{}' (punishments.zone-bans is off).", name, zone);
-                    return;
-                }
-                ban(p.player(), name, p.reason(), Math.max(0, p.durationMillis()), by);
-            }
+            // bans are a staff decision (/racn ban): a zone can ask for a kick at most
+            case "ban" -> plugin.logger().info("Ignored a network ban of {} requested by zone '{}': Relaxed AC never bans on its own.", name, zone);
             default -> plugin.logger().warn("Zone '{}' requested unknown punishment '{}' for {}; ignored.",
                     zone, Text.token(p.action(), 24), name);
         }

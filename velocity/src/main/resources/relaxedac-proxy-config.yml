@@ -53,10 +53,8 @@ profiles:
 checks:
   client-brand:
     enabled: true
-    # alert | kick | ban
+    # alert | kick   (Relaxed AC never bans on its own: bans are a staff decision, /racn ban)
     action: kick
-    # Used when action is ban (e.g. 12h, 7d, 30d, perm).
-    ban-duration: 7d
     kick-reason: "Disallowed client modification"
     # Case-insensitive substrings of the client brand. Vanilla, Fabric, Forge, NeoForge,
     # Quilt, Lunar Client, Badlion, Feather, LabyMod and Geyser brands are never flagged,
@@ -85,9 +83,8 @@ checks:
 
   mod-channels:
     enabled: true
-    # alert | kick | ban (channels listed under alert-only never go beyond an alert)
+    # alert | kick (channels listed under alert-only never go beyond an alert)
     action: alert
-    ban-duration: 7d
     kick-reason: "Disallowed client modification"
     # Case-insensitive substrings of plugin channels the client registers.
     blocklist: [wurst, meteor, liquidbounce, aristois, baritone]
@@ -113,9 +110,8 @@ checks:
     recent-alert-seconds: 60
 
 punishments:
-  # Honour network kick / ban requests sent by zones.
+  # Honour network kick requests sent by zones. Nothing bans automatically; staff ban with /racn ban.
   zone-kicks: true
-  zone-bans: true
   # Announce network punishments to staff and the console.
   announce: true
 

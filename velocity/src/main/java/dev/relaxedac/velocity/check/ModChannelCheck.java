@@ -49,7 +49,7 @@ public final class ModChannelCheck {
                     alerts.proxyAlert(player, "ModChannels", "Blocklist", 1, 1,
                             "channel=" + channel + " matched '" + term + "'", action != CheckAction.ALERT);
                     if (action != CheckAction.ALERT) {
-                        punishments.applyCheckAction(player, action, cfg.kickReason(), cfg.banMillis(), "ModChannels");
+                        punishments.applyCheckAction(player, action, cfg.kickReason(), "ModChannels");
                         return;
                     }
                 }

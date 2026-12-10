@@ -53,7 +53,7 @@ public final class RacConfig {
         networkEnabled = c.getBoolean("network.enabled", true);
         networkSecret = c.getString("network.secret", "");
         maxSetbacksPerMinute = c.getInt("setbacks.max-per-minute", 120);
-        punishmentsEnabled = c.getBoolean("punishments.enabled", true);
+        punishmentsEnabled = c.getBoolean("punishments.enabled", false);
         debug = c.getBoolean("debug", false);
         workerThreads = Math.max(1, c.getInt("performance.worker-threads", Math.max(2, Runtime.getRuntime().availableProcessors() / 4)));
         floodPacketsPerSecond = c.getInt("flood-guard.packets-per-second", 1500);
@@ -76,7 +76,7 @@ public final class RacConfig {
                 checks.put(name.toLowerCase(Locale.ROOT), new CheckConfig(
                         s.getBoolean("enabled", true),
                         s.getDouble("setback-vl", 0),
-                        s.getDouble("punish-vl", 100),
+                        s.getDouble("punish-vl", 0),
                         s.getStringList("punish-commands"),
                         s.getDouble("decay-per-minute", 6),
                         s.getDouble("alert-vl", 0),

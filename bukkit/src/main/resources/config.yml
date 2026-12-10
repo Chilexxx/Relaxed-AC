@@ -37,7 +37,9 @@ setbacks:
   max-per-minute: 120      # safety cap so a broken client can never be stuck in a setback loop
 
 punishments:
-  enabled: false           # run punish-commands when a check reaches its punish-vl
+  enabled: false           # run punish-commands when a check reaches its punish-vl. Off by default: Relaxed AC
+                           # only flags (and undoes the cheated action). It never bans on its own; if you turn
+                           # this on, use it for kicks or staff notifications.
 
 performance:
   worker-threads: 2

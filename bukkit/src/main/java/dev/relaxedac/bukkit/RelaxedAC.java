@@ -69,6 +69,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private ClientGuardBridge clientGuard;
     private CortexEngine cortexEngine;
     private XrayService xray;
+    private dev.relaxedac.bukkit.gui.HistoryMenus historyMenus;
+    private dev.relaxedac.bukkit.gui.SettingsMenus settingsMenus;
     private ExecutorService io;
     private final Map<UUID, RacPlayer> players = new ConcurrentHashMap<>();
     private TaskScheduler.Cancellable ticker;
@@ -80,6 +82,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         long t0 = System.nanoTime();
         saveDefaultConfig();
         reloadConfig();
+        loadState();
         config = new RacConfig(getConfig());
         io = Executors.newFixedThreadPool(Math.max(1, config.workerThreads), r -> {
             Thread t = new Thread(r, "RelaxedAC-IO");
@@ -113,7 +116,10 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             }
         });
 
+        historyMenus = new dev.relaxedac.bukkit.gui.HistoryMenus(this);
+        settingsMenus = new dev.relaxedac.bukkit.gui.SettingsMenus(this);
         getServer().getPluginManager().registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(new dev.relaxedac.bukkit.gui.Menu.Listen(), this);
         PluginCommand cmd = getCommand("relaxedac");
         if (cmd != null) {
             RacCommand rc = new RacCommand(this);
@@ -185,23 +191,51 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     public ClientGuardBridge clientGuard() { return clientGuard; }
     public CortexEngine cortexEngine() { return cortexEngine; }
     public XrayService xray() { return xray; }
+    public dev.relaxedac.bukkit.gui.HistoryMenus historyMenus() { return historyMenus; }
+    public dev.relaxedac.bukkit.gui.SettingsMenus settingsMenus() { return settingsMenus; }
     public RacPlayer player(UUID uuid) { return players.get(uuid); }
     public Collection<RacPlayer> players() { return players.values(); }
+
+    private final java.util.Properties state = new java.util.Properties();
+
+    private void loadState() {
+        java.io.File f = new java.io.File(getDataFolder(), "state.properties");
+        if (!f.exists()) return;
+        try (var in = new java.io.FileInputStream(f)) {
+            state.load(in);
+        } catch (java.io.IOException e) {
+            getLogger().warning("Cannot read state.properties: " + e);
+        }
+    }
+
+    private void saveState() {
+        java.io.File f = new java.io.File(getDataFolder(), "state.properties");
+        try (var out = new java.io.FileOutputStream(f)) {
+            state.store(out, "Relaxed AC runtime state (not configuration)");
+        } catch (java.io.IOException e) {
+            getLogger().warning("Cannot write state.properties: " + e);
+        }
+    }
+
+    public long calibrationStarted() {
+        return Long.parseLong(state.getProperty("calibration-started", "0"));
+    }
 
     /** Heuristics stay silent until they have learned this server's normal behaviour. */
     public boolean calibrating() {
         if (!getConfig().getBoolean("cortex.calibration", true)) return false;
-        if (getConfig().getBoolean("cortex.calibrated", false)) return false;
+        if (Boolean.parseBoolean(state.getProperty("calibrated", "false"))) return false;
         long hours = getConfig().getLong("cortex.calibration-hours", 48);
-        long since = getConfig().getLong("cortex.calibration-started", 0);
+        long since = calibrationStarted();
         if (since == 0) {
             since = calibrationStart;
-            getConfig().set("cortex.calibration-started", since);
-            saveConfig();
+            state.setProperty("calibration-started", Long.toString(since));
+            saveState();
         }
         if (System.currentTimeMillis() - since < hours * 3_600_000L) return true;
-        getConfig().set("cortex.calibrated", true);
-        saveConfig();
+        state.setProperty("calibrated", "true");
+        saveState();
+        getLogger().info("Cortex calibration complete: heuristic findings now alert staff.");
         return false;
     }
 
@@ -228,7 +262,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private void inject(Player player, boolean reload) {
         if (players.containsKey(player.getUniqueId())) return;
         boolean bedrock = clients.isBedrock(player);
-        boolean strict = !bedrock && clients.isNative(player);
+        boolean forceStrict = getConfig().getBoolean("testing.force-strict", false);
+        boolean strict = !bedrock && (forceStrict || clients.isNative(player));
         PlayerCortex pc = null;
         if (config.cortexEnabled) {
             pc = cortexEngine.newPlayer(player.getUniqueId());
@@ -236,7 +271,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             pc.onJoin(System.currentTimeMillis());
         }
         RacPlayer rp = new RacPlayer(this, player, bedrock, strict, pc);
-        if (network.active()) rp.awaitProtocol(5000); // the proxy may be translating (ViaVersion on Velocity)
+        if (network.active() && !forceStrict) rp.awaitProtocol(5000); // the proxy may be translating (ViaVersion on Velocity)
         if (player.hasPermission("relaxedac.exempt")) rp.setExempt(true);
         if (config.exemptWorlds.contains(player.getWorld().getName())) rp.setExempt(true);
         Channel ch = Nms.channel(player);
@@ -276,7 +311,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     }
 
     public void applyProfile(RacPlayer rp, NetMessage.ProfileLoad load) {
-        if (load.protocolVersion() > 0) rp.setNativeProtocol(load.protocolVersion() == net.minecraft.SharedConstants.getProtocolVersion());
+        if (load.protocolVersion() > 0 && !getConfig().getBoolean("testing.force-strict", false)) rp.setNativeProtocol(load.protocolVersion() == net.minecraft.SharedConstants.getProtocolVersion());
         PlayerCortex pc = rp.cortex().cortex();
         if (pc != null) pc.importNetwork(load.suspicion(), load.checkVl(), load.xrayChiSquare(), load.xrayTrials(), load.combatScore());
     }

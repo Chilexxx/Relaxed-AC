@@ -289,7 +289,7 @@ public final class InventoryCheck extends Check {
     }
 
     private void violation(String type, String details) {
-        if (!active()) return;
+        if (!active() || !player.settled()) return;
         flag(type, 1.0, details);
     }
 }

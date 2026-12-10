@@ -23,7 +23,7 @@ import java.util.Locale;
 public final class RacCommand implements TabExecutor, TabCompleter {
     private static final String P = "§8[§b§lRelaxed§3§lAC§8] §7";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
-    private static final List<String> SUBS = List.of("alerts", "info", "history", "verdict", "exempt", "debug", "perf", "calibration", "reload");
+    private static final List<String> SUBS = List.of("alerts", "info", "history", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload");
     private final RelaxedAC plugin;
 
     public RacCommand(RelaxedAC plugin) {
@@ -69,6 +69,10 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 if (pc != null) s.sendMessage(String.format(Locale.ROOT, "§7 Cortex suspicion: §f%.0f%%", pc.suspicion() * 100));
             }
             case "history" -> history(s, a);
+            case "settings" -> {
+                if (s instanceof Player p) plugin.scheduler().runAtEntity(p, () -> plugin.settingsMenus().openMain(p));
+                else s.sendMessage(P + "Open this in game, or edit plugins/RelaxedAC/config.yml and /rac reload.");
+            }
             case "verdict" -> verdict(s, a);
             case "exempt" -> {
                 RacPlayer rp = target(s, a);
@@ -84,7 +88,7 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             case "perf" -> perf(s);
             case "calibration" -> {
                 boolean cal = plugin.calibrating();
-                long started = plugin.getConfig().getLong("cortex.calibration-started", System.currentTimeMillis());
+                long started = plugin.calibrationStarted() == 0 ? System.currentTimeMillis() : plugin.calibrationStarted();
                 long hours = plugin.getConfig().getLong("cortex.calibration-hours", 48);
                 double done = Math.min(1.0, (System.currentTimeMillis() - started) / (hours * 3_600_000.0));
                 s.sendMessage(P + (cal ? String.format(Locale.ROOT, "§eCalibrating§7: %.0f%% of %d h. Heuristic findings are logged only.", done * 100, hours)
@@ -124,6 +128,17 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             }
         }
         int d = days;
+        if (s instanceof Player viewer && (a.length == 1 || (a.length >= 2 && a[1].equalsIgnoreCase("gui")))) {
+            plugin.historyMenus().openPlayers(viewer, d, 0);
+            return;
+        }
+        if (s instanceof Player viewer && a.length >= 2 && !a[1].equalsIgnoreCase("all") && (a.length < 4 || !a[3].equalsIgnoreCase("chat"))) {
+            plugin.history().lookup(a[1]).thenAccept(uuid -> {
+                if (uuid == null) s.sendMessage(P + "§cNo flags stored for " + a[1] + ".");
+                else plugin.historyMenus().openPlayer(viewer, uuid, a[1], d);
+            });
+            return;
+        }
         if (a.length >= 2 && !a[1].equalsIgnoreCase("all")) {
             plugin.history().lookup(a[1]).thenCompose(uuid -> {
                 if (uuid == null) {

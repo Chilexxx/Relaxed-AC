@@ -186,7 +186,10 @@ public final class RacPlayer {
     public TimerCheck timer() { return checks.timer; }
     public CortexBridge cortex() { return cortex; }
     public TickData tickData() { return tick; }
-    public boolean clientLoaded() { return clientLoaded; }
+    private long loadDeadline = System.nanoTime() + 5_000_000_000L;
+
+    /** Client finished loading the level (or the vanilla 60-tick timeout would have passed). */
+    public boolean clientLoaded() { return clientLoaded || System.nanoTime() > loadDeadline; }
     public int vehicleId() { return vehicleId; }
     public boolean vehicleStable() { return vehicleChanges == 0; }
     public boolean vehicleConfirmedAbsent() { return vehicleId < 0 && vehicleChanges == 0; }
@@ -201,6 +204,11 @@ public final class RacPlayer {
     public int fireworkBoosts() { return movement.body.fallFlying ? fireworks.size() : 0; }
     public boolean fireworkUncertain() { return fireworkRemovalsPending > 0; }
     public boolean recentlyKnockedBack() { return clientTicks - lastKnockbackTick < 20; }
+    private long settledAfter = System.nanoTime() + 5_000_000_000L;
+
+    /** Past the join / respawn window, where the client still answers packets sent before we hooked in. */
+    public boolean settled() { return System.nanoTime() > settledAfter && clientLoaded(); }
+
     /** Entities sent before we injected are unknown for a few seconds after joining. */
     public boolean entitiesReliable() { return System.nanoTime() - joinedNanos > 5_000_000_000L; }
     /** A resource pack is loading (client may stall): lag-related checks hold back. */
@@ -1086,11 +1094,13 @@ public final class RacPlayer {
             movement.initialized = false;
             movement.graceTicks = 40;
             clientLoaded = false;
+            loadDeadline = System.nanoTime() + 5_000_000_000L;
             dead = false;
             vehicleId = -1;
             vehicles.reset();
             lastInput = Input.EMPTY;
             checks.badPackets.onNewPlayer();
+            settledAfter = System.nanoTime() + 3_000_000_000L;
             checks.inventory.reset();
             checks.timer.reset();
             PlayerEnv e = compensated.env();

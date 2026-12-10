@@ -40,11 +40,20 @@ public final class BadPacketsCheck extends Check {
     }
 
     private boolean strict() {
-        return active() && player.tickEndMode() && player.strictMovement();
+        return judged() && player.tickEndMode();
+    }
+
+    /**
+     * Packet-structure rules only hold for native 26.2 clients: protocol translators (ViaVersion /
+     * ViaBackwards, Geyser) synthesise packets a vanilla 26.2 client would never send. Right after
+     * joining or respawning the client may still answer packets sent before we hooked in.
+     */
+    private boolean judged() {
+        return active() && player.strictMovement() && player.settled();
     }
 
     private void violation(String type, String details) {
-        if (!active()) return;
+        if (!judged()) return;
         flag(type, 1.0, details);
     }
 
@@ -93,7 +102,10 @@ public final class BadPacketsCheck extends Check {
 
     /** START/STOP_SPRINTING: the client only sends a change of its last sent state. */
     public void onSprintCommand(boolean start) {
-        if (!active()) return;
+        if (!judged()) {
+            sprintSent = start;
+            return;
+        }
         if (player.tickEndMode() && ++sprints > 1) violation("DoubleSprint", "two sprint commands in one tick");
         if (start == sprintSent) violation("Sprint", (start ? "START" : "STOP") + "_SPRINTING repeated");
         sprintSent = start;
@@ -199,7 +211,7 @@ public final class BadPacketsCheck extends Check {
     /** Predicted block actions carry a strictly increasing sequence number (per client level). */
     public void sequence(int seq, String what) {
         if (seq <= 0) return; // ABORT and other unpredicted actions use 0
-        if (active() && seq <= lastSequence) violation("Sequence", what + " sequence " + seq + " after " + lastSequence);
+        if (judged() && seq <= lastSequence) violation("Sequence", what + " sequence " + seq + " after " + lastSequence);
         lastSequence = Math.max(lastSequence, seq);
     }
 
@@ -212,7 +224,7 @@ public final class BadPacketsCheck extends Check {
     public void invalidSlot(int slot) { violation("Slot", "hotbar slot " + slot); }
 
     public void inputMismatch(String reported, String actual) {
-        if (!active()) return;
+        if (!judged()) return;
         buffer += 1;
         if (buffer > 3) {
             flag("Input", 0.5, "reported " + reported + " but moved like " + actual);
@@ -223,7 +235,7 @@ public final class BadPacketsCheck extends Check {
     public void impossible(String type, String details) { violation(type, details); }
 
     public void missingTickEnd() {
-        if (!active()) return;
+        if (!judged()) return;
         buffer += 1;
         if (buffer > 5) {
             flag("TickEnd", 0.5, "tick packets without a tick end");

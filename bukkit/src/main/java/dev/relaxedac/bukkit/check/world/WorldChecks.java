@@ -63,9 +63,21 @@ public final class WorldChecks {
     private int distinctDigs;
     private long firstDigKey = Long.MIN_VALUE;
     private int placements;
+    /**
+     * Holding the use button repeats every four ticks ({@code Minecraft.rightClickDelay}); anything faster is
+     * one physical click per use. Exactly one use on every single tick, for this many ticks in a row, is a
+     * button held with the delay removed: real fast clicking leaves empty ticks and doubles.
+     */
+    private static final int FAST_USE_TICKS = 30;
+    private int usesThisTick, useOnThisTick, useStreak;
 
-    private record Target(String what, int x, int y, int z, Direction face, Vec3 location, boolean place) {
+    /** {@code unstable}: the client may have had a different block there when it clicked (decided before this click). */
+    private record Target(String what, int x, int y, int z, Direction face, Vec3 location, boolean place, boolean unstable) {
     }
+
+    /** Blocks the last crosshair ray passed whose state differs between "confirmed" and "everything in flight applied". */
+    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet rayDivergent = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+    private boolean rayUnstable;
 
     public WorldChecks(RacPlayer p, CheckManager m) {
         this.p = p;
@@ -210,7 +222,7 @@ public final class WorldChecks {
                     nuker.flag("Multi", 1.0, "started breaking two different blocks in one tick");
                     return false;
                 }
-                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false));
+                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, p.world().unstableForDig(x, y, z)));
                 if (creative) {
                     digging = false;
                     return true;
@@ -234,7 +246,7 @@ public final class WorldChecks {
                     d.abortPending = false;
                 }
                 if (!p.checks().inventory.action("mining")) return false;
-                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false));
+                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, p.world().unstableForDig(x, y, z)));
                 if (p.compensated().env().instabuild) return true;
                 if (d == null) {
                     if (!knowsDigs) return true; // we were not watching when it started (plugin reload)
@@ -321,6 +333,8 @@ public final class WorldChecks {
         BlockHitResult hit = use.getHitResult();
         BlockPos pos = hit.getBlockPos();
         p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM_ON");
+        if (use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND) useOnThisTick++;
+        if (fastUse()) return cancelPlace(use);
         if (!p.checks().inventory.action("placing/using a block")) return cancelPlace(use);
         if (impossibleWhileUsing("placing")) return cancelPlace(use);
         // Minecraft.startUseItem does nothing while gameMode.isDestroying()
@@ -336,11 +350,20 @@ public final class WorldChecks {
         }
         placements++;
         BlockPos placed = pos.relative(hit.getDirection());
+        // decided before this click marks the block itself: only an earlier, unanswered change makes it unknown
+        boolean unknown = p.world().unstableForDig(pos.getX(), pos.getY(), pos.getZ());
         p.world().clientPredictPlace(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
         p.world().clientPredictPlace(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
-        targets.add(new Target("place", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true));
+        targets.add(new Target("place", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
         p.cortex().onPlace(pos.getX(), pos.getY(), pos.getZ(), hit.getDirection().ordinal());
         return true;
+    }
+
+    /** True when this use continues a run that only a held button without its delay produces, and it should be dropped. */
+    private boolean fastUse() {
+        if (useStreak < FAST_USE_TICKS || !p.strictMovement() || place.allowed("FastUse")) return false;
+        if (useOnThisTick + usesThisTick > 1) return false; // one flag per tick
+        return place.flag("FastUse", 1.0, "used an item on " + (useStreak + 1) + " ticks in a row (a held button repeats every 4 ticks)");
     }
 
     private boolean cancelPlace(ServerboundUseItemOnPacket use) {
@@ -351,6 +374,8 @@ public final class WorldChecks {
 
     public boolean onUseItem(ServerboundUseItemPacket use, TickData tick) {
         p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM");
+        if (use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND) usesThisTick++;
+        if (fastUse()) return false;
         if (!p.checks().inventory.action("using an item")) return false;
         if (p.strictMovement() && !place.allowed("WhileBreaking") && certainlyDigging()) {
             place.flag("WhileBreaking", 1.0, "used an item while breaking a block");
@@ -362,7 +387,8 @@ public final class WorldChecks {
     }
 
     public void onPickBlock(BlockPos pos) {
-        targets.add(new Target("pick", pos.getX(), pos.getY(), pos.getZ(), null, null, false));
+        targets.add(new Target("pick", pos.getX(), pos.getY(), pos.getZ(), null, null, false,
+                p.world().unstableForDig(pos.getX(), pos.getY(), pos.getZ())));
     }
 
     public void onAck(int seq) {
@@ -371,6 +397,10 @@ public final class WorldChecks {
 
     /** End of tick: the rotation of the tick is known; verify every block target with the crosshair ray. */
     public void afterTick(TickData t) {
+        // one click is one use sequence: a block use, an item use, or both (the block passed it on)
+        int clicks = Math.max(useOnThisTick, usesThisTick);
+        useStreak = clicks == 1 ? useStreak + 1 : 0;
+        useOnThisTick = usesThisTick = 0;
         float yaw = p.movement().yaw, pitch = p.movement().pitch;
         if (t.hasUseRotation && p.strictMovement()) {
             if (Math.abs(t.useYaw - yaw) > 1.0E-4F || Math.abs(t.usePitch - pitch) > 1.0E-4F) {
@@ -396,9 +426,25 @@ public final class WorldChecks {
         boolean anyLoadedIssue = false;
         double bestDist = Double.MAX_VALUE;
         String mismatch = null;
+        // Two views: nothing in flight applied yet, and everything applied. A client is in one of the two
+        // unless the ray passes two or more changing blocks (it may be in between) or a block we cannot know.
+        var world = p.world();
+        var applied = world.optimisticView();
+        rayDivergent.clear();
+        rayUnstable = false;
+        dev.relaxedac.bukkit.engine.world.BlockView confirmed = (x, y, z) -> {
+            int now = world.confirmed(x, y, z);
+            noteRayBlock(x, y, z, now, applied.state(x, y, z));
+            return now;
+        };
+        dev.relaxedac.bukkit.engine.world.BlockView optimistic = (x, y, z) -> {
+            int then = applied.state(x, y, z);
+            noteRayBlock(x, y, z, world.confirmed(x, y, z), then);
+            return then;
+        };
         for (double ey : eyes) {
             for (int view = 0; view < 2; view++) {
-                VanillaData.Ray g = new VanillaData.Ray(view == 0 ? p.world() : p.world().optimisticView(), false);
+                VanillaData.Ray g = new VanillaData.Ray(view == 0 ? confirmed : optimistic, false);
                 BlockHitResult hit = VanillaData.clip(g, eyeX, ey, eyeZ,
                         eyeX + look.x * maxDist, ey + look.y * maxDist, eyeZ + look.z * maxDist);
                 if (g.touchedUnloaded) anyLoadedIssue = true;
@@ -428,11 +474,16 @@ public final class WorldChecks {
                 return; // a legitimate interpretation exists
             }
         }
-        if (anyLoadedIssue || p.world().unstable(tg.x, tg.y, tg.z)) return;
+        if (anyLoadedIssue || tg.unstable || rayUnstable || rayDivergent.size() >= 2) return;
         String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
         interact.buffered(1.0, p.strictMovement() ? 0.5 : 2.5, type, 1.0,
                 tg.what + " " + tg.x + "," + tg.y + "," + tg.z + ": " + mismatch);
         p.cortex().onHiddenInteraction(tg.x, tg.y, tg.z);
+    }
+
+    private void noteRayBlock(int x, int y, int z, int confirmed, int applied) {
+        if (p.world().unstableForDig(x, y, z)) rayUnstable = true;
+        else if (confirmed != applied) rayDivergent.add(BlockPos.asLong(x, y, z));
     }
 
     /** Eye heights to consider: the exact pose when predicted, otherwise every pose a client could be in. */

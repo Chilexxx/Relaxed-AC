@@ -147,7 +147,7 @@ public final class VehicleProcessor {
             if (offset >= immediate || advantage >= threshold) {
                 String type = classify(b, pos);
                 boolean sb = check.flag(type, Math.min(5.0, 1.0 + offset * 2.0), String.format(Locale.ROOT,
-                        "%s offset=%.5f", kind.registryPath(), offset));
+                        "%s moved %.2f blocks off vanilla physics", kind.registryPath().replace('_', ' '), offset));
                 advantage = Math.max(0, advantage - threshold * 0.5);
                 if (sb) {
                     body = b; // legit continuation

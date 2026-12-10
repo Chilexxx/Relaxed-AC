@@ -27,13 +27,31 @@ public final class SimulationCheck extends Check {
         double maxAdvantage = config().num("max-advantage", 1.0);
         advantage = Math.min(maxAdvantage, advantage + offset);
         if (offset >= immediate || advantage >= threshold) {
-            String details = String.format(Locale.ROOT, "offset=%.5f adv=%.4f via=%s", offset, advantage, candidate);
+            String details = describe(type, offset);
+            if (player.plugin().config().debug) {
+                details += String.format(Locale.ROOT, " [offset=%.5f adv=%.4f via=%s]", offset, advantage, candidate);
+            }
             double amount = Math.min(5.0, 1.0 + offset * 2.0);
             boolean sb = flag(type, amount, details);
             advantage = Math.max(0, advantage - threshold * 0.5);
             return sb;
         }
         return false;
+    }
+
+    /** Plain-language explanation for staff. */
+    static String describe(String type, double offset) {
+        String d = String.format(Locale.ROOT, "%.2f", offset);
+        return switch (type) {
+            case "Speed" -> "moved " + d + " blocks further than vanilla allows";
+            case "Fly" -> "rose or hovered " + d + " blocks more than gravity allows";
+            case "FastFall" -> "fell " + d + " blocks faster than vanilla";
+            case "Step" -> "stepped " + d + " blocks higher than vanilla";
+            case "NoSlow" -> "moved " + d + " blocks too fast while using an item";
+            case "Velocity" -> "ignored knockback by " + d + " blocks";
+            case "NoMove" -> "position " + d + " blocks off while claiming to stand still";
+            default -> "movement " + d + " blocks off vanilla physics";
+        };
     }
 
     public void afterTick() {

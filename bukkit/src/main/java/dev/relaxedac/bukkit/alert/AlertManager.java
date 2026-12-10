@@ -109,8 +109,9 @@ public final class AlertManager {
                 boolean show = f.config() == null || f.vl() >= f.config().alertVl();
                 if (show) {
                     if (plugin.config().consoleAlerts) Bukkit.getConsoleSender().sendMessage(line);
+                    net.md_5.bungee.api.chat.BaseComponent[] compact = compact(server, f, n);
                     for (Player staff : Bukkit.getOnlinePlayers()) {
-                        if (staff.hasPermission("relaxedac.alerts") && enabledFor(staff)) staff.sendMessage(line);
+                        if (staff.hasPermission("relaxedac.alerts") && enabledFor(staff)) staff.spigot().sendMessage(compact);
                     }
                     plugin.network().sendAlert(f, n);
                 }
@@ -119,6 +120,42 @@ public final class AlertManager {
         } catch (Throwable t) {
             plugin.getLogger().warning("Alert delivery failed: " + t);
         }
+    }
+
+    /**
+     * In-game alert: one short line (no wrapping in chat); hover for the details, click for /rac info.
+     */
+    @SuppressWarnings("deprecation")
+    private net.md_5.bungee.api.chat.BaseComponent[] compact(String server, Flag f, int count) {
+        String S = "\u00a7";
+        StringBuilder sb = new StringBuilder();
+        sb.append(S).append("8[").append(S).append("b").append(S).append("lR").append(S).append("3").append(S).append("lAC").append(S).append("8] ");
+        if (server != null && !server.isEmpty()) sb.append(S).append("7").append(server).append(S).append("8 \u25b8 ");
+        sb.append(S).append("f").append(f.name());
+        if (f.bedrock()) sb.append(' ').append(S).append("2[BE]");
+        sb.append(' ').append(S).append("8\u2716 ").append(AlertFormat.categoryColor(f.category())).append(cap(f.check()));
+        if (f.type() != null && !f.type().isEmpty()) sb.append(S).append("7 (").append(f.type()).append(')');
+        if (count > 1) sb.append(' ').append(S).append("8x").append(S).append("f").append(count);
+        sb.append(' ').append(AlertFormat.bar(f.vl(), f.maxVl() > 0 ? f.maxVl() : 20));
+        sb.append(' ').append(S).append("7VL ").append(S).append("f").append(String.format(java.util.Locale.ROOT, "%.0f", f.vl()));
+        if (f.punish()) sb.append(' ').append(S).append("4").append(S).append("l\u26a0");
+        StringBuilder hover = new StringBuilder();
+        hover.append(S).append("f").append(f.name()).append(S).append("7 \u00b7 ").append(cap(f.check())).append(" (").append(f.type()).append(")\n");
+        if (f.details() != null && !f.details().isEmpty()) hover.append(S).append("7").append(f.details()).append('\n');
+        hover.append(S).append("7VL ").append(S).append("f").append(String.format(java.util.Locale.ROOT, "%.1f", f.vl()));
+        hover.append(S).append("7  Ping ").append(AlertFormat.pingColor(f.ping())).append(f.ping()).append("ms\n");
+        if (f.client() != null && !f.client().isEmpty()) hover.append(S).append("7Client: ").append(S).append("3").append(f.client()).append('\n');
+        if (f.bedrock()) hover.append(S).append("2Bedrock player\n");
+        hover.append(S).append("eClick: /rac info ").append(f.name());
+        net.md_5.bungee.api.chat.BaseComponent[] parts = net.md_5.bungee.api.chat.TextComponent.fromLegacyText(sb.toString());
+        net.md_5.bungee.api.chat.HoverEvent he = new net.md_5.bungee.api.chat.HoverEvent(net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT,
+                new net.md_5.bungee.api.chat.hover.content.Text(net.md_5.bungee.api.chat.TextComponent.fromLegacyText(hover.toString())));
+        net.md_5.bungee.api.chat.ClickEvent ce = new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, "/rac info " + f.name());
+        for (net.md_5.bungee.api.chat.BaseComponent c : parts) {
+            c.setHoverEvent(he);
+            c.setClickEvent(ce);
+        }
+        return parts;
     }
 
     private void punish(Flag f) {

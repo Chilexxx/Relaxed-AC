@@ -192,9 +192,11 @@ public final class BadPacketsCheck extends Check {
         }
     }
 
-    /** After a teleport the client keeps its old xLast/yRotLast: the next packet always differs. */
+    /**
+     * After a teleport the client keeps its old xLast / yRotLast and its position reminder keeps
+     * counting (the echo PosRot is sent outside sendPosition), so nothing is reset here.
+     */
     public void onTeleportAccepted() {
-        reminder = 0;
     }
 
     /** New LocalPlayer (login / respawn): all "last sent" fields start from scratch. */

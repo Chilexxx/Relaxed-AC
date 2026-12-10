@@ -21,8 +21,9 @@ public final class SimulationCheck extends Check {
     /** Returns true if the player should be set back. */
     public boolean handle(double offset, String type, String candidate, boolean hasPos) {
         if (!active()) return false;
-        double immediate = config().num("immediate-offset", 0.03);
-        double threshold = config().num("advantage-threshold", 0.02);
+        boolean tolerant = !player.strictMovement();
+        double immediate = tolerant ? config().num("tolerant-immediate-offset", 0.25) : config().num("immediate-offset", 0.03);
+        double threshold = tolerant ? config().num("tolerant-advantage-threshold", 0.4) : config().num("advantage-threshold", 0.02);
         double maxAdvantage = config().num("max-advantage", 1.0);
         advantage = Math.min(maxAdvantage, advantage + offset);
         if (offset >= immediate || advantage >= threshold) {

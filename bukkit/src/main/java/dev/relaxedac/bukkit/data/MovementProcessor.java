@@ -32,8 +32,11 @@ public final class MovementProcessor {
     static final double EXACT = 1.0E-5;
     /** Offsets below this are accepted without counting towards the buffer. */
     static final double TOLERANCE = 1.0E-4;
-    /** Translated modern clients: protocol translation can round positions and reorder a few packets. */
-    static final double TOLERANT_OFFSET = 0.03;
+    /**
+     * Translated modern clients (1.21.2+ behind ViaVersion): the physics code is the same generation as
+     * 26.2 but not proven identical for every version, so only clear advantages count.
+     */
+    static final double TOLERANT_OFFSET = 0.1;
 
     private final RacPlayer p;
     private final PlayerSimulator sim;

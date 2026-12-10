@@ -69,7 +69,14 @@ public final class WorldChecks {
      * button held with the delay removed: real fast clicking leaves empty ticks and doubles.
      */
     private static final int FAST_USE_TICKS = 30;
-    private int usesThisTick, useOnThisTick, useStreak;
+    /**
+     * A use key bound to the keyboard clicks at the OS key-repeat rate, which can sit at 20 a second. That run
+     * always follows a press and the 4-tick repeats of the held key; one that starts from nothing does not, and
+     * neither does one that lasts ten seconds without a single tick of zero or two clicks.
+     */
+    private static final int FAST_USE_WARM_TICKS = 200;
+    private int usesThisTick, useOnThisTick, useStreak, ticksSinceUse = 100;
+    private boolean useStreakCold;
 
     /** {@code unstable}: the client may have had a different block there when it clicked (decided before this click). */
     private record Target(String what, int x, int y, int z, Direction face, Vec3 location, boolean place, boolean unstable) {
@@ -78,6 +85,11 @@ public final class WorldChecks {
     /** Blocks the last crosshair ray passed whose state differs between "confirmed" and "everything in flight applied". */
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet rayDivergent = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private boolean rayUnstable;
+    /** The pose of the eye is the simulated one (false after a tick that was not simulated or a teleport). */
+    private boolean poseExact;
+    private float prevYaw;
+    /** A plain item use that may have changed a block somewhere along the client's view; -1 = none. */
+    private int plainUseSeq = -1;
 
     public WorldChecks(RacPlayer p, CheckManager m) {
         this.p = p;
@@ -91,6 +103,15 @@ public final class WorldChecks {
 
     public boolean digging() { return digging; }
 
+    /** A teleport was accepted in this tick: the client picked its target from the new position. */
+    public void onTeleported() {
+        eyeKnown = p.movement().initialized;
+        eyeX = p.movement().lastX;
+        eyeZ = p.movement().lastZ;
+        eyeY = p.movement().lastY + eyePose.eye((float) p.compensated().env().scale);
+        poseExact = false;
+    }
+
     /** Start of a client tick: capture the crosshair origin and run one step of the destroy loop. */
     public void beforeTick() {
         PlayerBody b = p.movement().body;
@@ -100,6 +121,7 @@ public final class WorldChecks {
         eyeZ = p.movement().lastZ;
         eyePose = b.pose;
         eyeY = p.movement().lastY + eyePose.eye((float) env.scale);
+        poseExact = p.movement().graceTicks == 0;
         targets.clear();
         distinctDigs = 0;
         firstDigKey = Long.MIN_VALUE;
@@ -213,6 +235,7 @@ public final class WorldChecks {
                 // creative and instant breaks remove the block on the client right away
                 if (act.getSequence() > 0 && (creative || (state >= 0 && !VanillaData.isAir(state) && destroyStepAt(state) >= 1.0F))) {
                     p.world().predictBreak(x, y, z, act.getSequence());
+                    p.world().clientChangedAround(x, y, z, act.getSequence());
                 }
                 if (!p.checks().inventory.action("mining")) return false;
                 if (impossibleWhileUsing("mining")) return false;
@@ -222,7 +245,7 @@ public final class WorldChecks {
                     nuker.flag("Multi", 1.0, "started breaking two different blocks in one tick");
                     return false;
                 }
-                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, p.world().unstableForDig(x, y, z)));
+                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, unknownToUs(x, y, z)));
                 if (creative) {
                     digging = false;
                     return true;
@@ -237,7 +260,10 @@ public final class WorldChecks {
                 float progress = d == null ? 0.0F : d.progress;
                 int ticksTaken = d == null ? 0 : tickIndex() - d.sinceTick;
                 boolean uncertain = d != null && d.uncertain;
-                if (d != null && act.getSequence() > 0) p.world().predictBreak(x, y, z, act.getSequence());
+                if (d != null && act.getSequence() > 0) {
+                    p.world().predictBreak(x, y, z, act.getSequence());
+                    p.world().clientChangedAround(x, y, z, act.getSequence());
+                }
                 if (d != null) {
                     if (d == digs.get(0)) digging = false;
                     d.progress = 0.0F;
@@ -246,7 +272,7 @@ public final class WorldChecks {
                     d.abortPending = false;
                 }
                 if (!p.checks().inventory.action("mining")) return false;
-                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, p.world().unstableForDig(x, y, z)));
+                targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, unknownToUs(x, y, z)));
                 if (p.compensated().env().instabuild) return true;
                 if (d == null) {
                     if (!knowsDigs) return true; // we were not watching when it started (plugin reload)
@@ -351,9 +377,11 @@ public final class WorldChecks {
         placements++;
         BlockPos placed = pos.relative(hit.getDirection());
         // decided before this click marks the block itself: only an earlier, unanswered change makes it unknown
-        boolean unknown = p.world().unstableForDig(pos.getX(), pos.getY(), pos.getZ());
+        boolean unknown = unknownToUs(pos.getX(), pos.getY(), pos.getZ());
         p.world().clientPredictPlace(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
         p.world().clientPredictPlace(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
+        p.world().clientChangedAround(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
+        p.world().clientChangedAround(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
         targets.add(new Target("place", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
         p.cortex().onPlace(pos.getX(), pos.getY(), pos.getZ(), hit.getDirection().ordinal());
         return true;
@@ -361,7 +389,7 @@ public final class WorldChecks {
 
     /** True when this use continues a run that only a held button without its delay produces, and it should be dropped. */
     private boolean fastUse() {
-        if (useStreak < FAST_USE_TICKS || !p.strictMovement() || place.allowed("FastUse")) return false;
+        if (useStreak < (useStreakCold ? FAST_USE_TICKS : FAST_USE_WARM_TICKS) || !p.strictMovement() || place.allowed("FastUse")) return false;
         if (useOnThisTick + usesThisTick > 1) return false; // one flag per tick
         return place.flag("FastUse", 1.0, "used an item on " + (useStreak + 1) + " ticks in a row (a held button repeats every 4 ticks)");
     }
@@ -375,6 +403,8 @@ public final class WorldChecks {
     public boolean onUseItem(ServerboundUseItemPacket use, TickData tick) {
         p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM");
         if (use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND) usesThisTick++;
+        if (VanillaData.placesByPlainUse(p.snapshot().slot(use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND ? p.heldSlot() : 9))
+                || !p.snapshot().fresh()) plainUseSeq = Math.max(plainUseSeq, use.getSequence());
         if (fastUse()) return false;
         if (!p.checks().inventory.action("using an item")) return false;
         if (p.strictMovement() && !place.allowed("WhileBreaking") && certainlyDigging()) {
@@ -388,10 +418,11 @@ public final class WorldChecks {
 
     public void onPickBlock(BlockPos pos) {
         targets.add(new Target("pick", pos.getX(), pos.getY(), pos.getZ(), null, null, false,
-                p.world().unstableForDig(pos.getX(), pos.getY(), pos.getZ())));
+                unknownToUs(pos.getX(), pos.getY(), pos.getZ())));
     }
 
     public void onAck(int seq) {
+        if (seq >= plainUseSeq) plainUseSeq = -1;
         p.world().ackPredictions(seq);
     }
 
@@ -399,7 +430,13 @@ public final class WorldChecks {
     public void afterTick(TickData t) {
         // one click is one use sequence: a block use, an item use, or both (the block passed it on)
         int clicks = Math.max(useOnThisTick, usesThisTick);
-        useStreak = clicks == 1 ? useStreak + 1 : 0;
+        if (clicks == 1) {
+            if (useStreak == 0) useStreakCold = ticksSinceUse > 5;
+            useStreak++;
+        } else {
+            useStreak = 0;
+        }
+        ticksSinceUse = clicks > 0 ? 0 : Math.min(1000, ticksSinceUse + 1);
         useOnThisTick = usesThisTick = 0;
         float yaw = p.movement().yaw, pitch = p.movement().pitch;
         if (t.hasUseRotation && p.strictMovement()) {
@@ -408,6 +445,8 @@ public final class WorldChecks {
                         "item used facing %.2f/%.2f while looking %.2f/%.2f", t.useYaw, t.usePitch, yaw, pitch));
             }
         }
+        float headYaw = prevYaw;
+        prevYaw = yaw;
         if (targets.isEmpty() || !eyeKnown) return;
         PlayerEnv env = p.compensated().env();
         double blockRange = env.blockInteractionRange, entityRange = env.entityInteractionRange;
@@ -416,12 +455,22 @@ public final class WorldChecks {
             blockRange = Math.max(blockRange, maybe.blockInteractionRange);
             entityRange = Math.max(entityRange, maybe.entityInteractionRange);
         }
+        // The crosshair origin is only known for a player on their own feet whose position we follow:
+        // a rider reports no position (and a boat turns the view after the pick), a spectator looks from
+        // inside blocks or through another entity, and during a setback the client is somewhere else.
+        if (p.vehicleId() >= 0 || !p.vehicleSettled() || p.movement().pendingSetback || p.dead() || p.sleeping()
+                || env.spectator || (maybe != null && (maybe.spectator || maybe.scale != env.scale))) return;
+        // a plain use of a bucket or lily pad changed a block we cannot place: wait for its acknowledgement
+        if (plainUseSeq >= 0) return;
         double maxDist = Math.max(blockRange, entityRange);
         Vec3 look = lookVector(yaw, pitch);
-        for (Target tg : targets) verify(tg, look, maxDist, blockRange);
+        // a spear (attack range item) picks with the head yaw, which is the yaw of the tick before
+        VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
+        Vec3 headLook = (held.attackRange() != null || !p.snapshot().fresh()) && headYaw != yaw ? lookVector(headYaw, pitch) : null;
+        for (Target tg : targets) verify(tg, look, headLook, maxDist, blockRange);
     }
 
-    private void verify(Target tg, Vec3 look, double maxDist, double blockRange) {
+    private void verify(Target tg, Vec3 look, Vec3 headLook, double maxDist, double blockRange) {
         double[] eyes = candidateEyes();
         boolean anyLoadedIssue = false;
         double bestDist = Double.MAX_VALUE;
@@ -442,54 +491,84 @@ public final class WorldChecks {
             noteRayBlock(x, y, z, world.confirmed(x, y, z), then);
             return then;
         };
-        for (double ey : eyes) {
-            for (int view = 0; view < 2; view++) {
-                VanillaData.Ray g = new VanillaData.Ray(view == 0 ? confirmed : optimistic, false);
-                BlockHitResult hit = VanillaData.clip(g, eyeX, ey, eyeZ,
-                        eyeX + look.x * maxDist, ey + look.y * maxDist, eyeZ + look.z * maxDist);
-                if (g.touchedUnloaded) anyLoadedIssue = true;
-                if (hit == null) {
-                    if (mismatch == null) mismatch = "looked at nothing";
-                    continue;
+        // a shulker box outline follows its lid, which only the client animates: the block must match, not the point
+        boolean lid = VanillaData.isShulkerBox(world.confirmed(tg.x, tg.y, tg.z)) || VanillaData.isShulkerBox(applied.state(tg.x, tg.y, tg.z));
+        boolean contextual = false;
+        for (int holding = 0; holding < 2; holding++) {
+            if (holding == 1 && !contextual) break; // only scaffolding and light look different to their holder
+            for (int dir = 0; dir < 2; dir++) {
+                Vec3 l = dir == 0 ? look : headLook;
+                if (l == null) continue;
+                for (double ey : eyes) {
+                    for (int view = 0; view < 2; view++) {
+                        VanillaData.Ray g = new VanillaData.Ray(view == 0 ? confirmed : optimistic, false);
+                        g.holdingContext = holding == 1;
+                        BlockHitResult hit = VanillaData.clip(g, eyeX, ey, eyeZ,
+                                eyeX + l.x * maxDist, ey + l.y * maxDist, eyeZ + l.z * maxDist);
+                        if (g.touchedUnloaded) anyLoadedIssue = true;
+                        if (g.sawContextual) contextual = true;
+                        if (hit == null) {
+                            if (mismatch == null) mismatch = "looked at nothing";
+                            continue;
+                        }
+                        BlockPos hp = hit.getBlockPos();
+                        if (hp.getX() != tg.x || hp.getY() != tg.y || hp.getZ() != tg.z) {
+                            if (mismatch == null) mismatch = "looked at " + hp.getX() + "," + hp.getY() + "," + hp.getZ();
+                            continue;
+                        }
+                        double d = hit.getLocation().distanceTo(new Vec3(eyeX, ey, eyeZ));
+                        if (d >= blockRange) {
+                            bestDist = Math.min(bestDist, d);
+                            if (mismatch == null) mismatch = String.format(Locale.ROOT, "%.2f blocks away (max %.2f)", d, blockRange);
+                            continue;
+                        }
+                        if (lid) return;
+                        if (tg.face != null && tg.place && hit.getDirection() != tg.face) {
+                            if (mismatch == null) mismatch = "clicked face " + tg.face + " but the visible face is " + hit.getDirection();
+                            continue;
+                        }
+                        if (tg.location != null && hit.getLocation().distanceToSqr(tg.location) > 1.0E-4) {
+                            if (mismatch == null) mismatch = "clicked a point that is not on the block surface it looked at";
+                            continue;
+                        }
+                        return; // a legitimate interpretation exists
+                    }
                 }
-                BlockPos hp = hit.getBlockPos();
-                if (hp.getX() != tg.x || hp.getY() != tg.y || hp.getZ() != tg.z) {
-                    if (mismatch == null) mismatch = "looked at " + hp.getX() + "," + hp.getY() + "," + hp.getZ();
-                    continue;
-                }
-                double d = hit.getLocation().distanceTo(new Vec3(eyeX, ey, eyeZ));
-                if (d >= blockRange) {
-                    bestDist = Math.min(bestDist, d);
-                    if (mismatch == null) mismatch = String.format(Locale.ROOT, "%.2f blocks away (max %.2f)", d, blockRange);
-                    continue;
-                }
-                if (tg.face != null && tg.place && hit.getDirection() != tg.face) {
-                    if (mismatch == null) mismatch = "clicked face " + tg.face + " but the visible face is " + hit.getDirection();
-                    continue;
-                }
-                if (tg.location != null && hit.getLocation().distanceToSqr(tg.location) > 1.0E-4) {
-                    if (mismatch == null) mismatch = "clicked a point that is not on the block surface it looked at";
-                    continue;
-                }
-                return; // a legitimate interpretation exists
             }
         }
         if (anyLoadedIssue || tg.unstable || rayUnstable || rayDivergent.size() >= 2) return;
+        // a piston moves its blocks on the client a tick before the server's block updates are even sent
+        if (p.pistonNear(new dev.relaxedac.bukkit.engine.math.Box(Math.min(eyeX, tg.x) - 1, Math.min(eyeY, tg.y) - 2, Math.min(eyeZ, tg.z) - 1,
+                Math.max(eyeX, tg.x + 1) + 1, Math.max(eyeY, tg.y + 1) + 1, Math.max(eyeZ, tg.z + 1) + 1))) return;
         String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
-        interact.buffered(1.0, p.strictMovement() ? 0.5 : 2.5, type, 1.0,
+        // one unexplained click can still be the 0.0002 blocks of movement a client does not report: two in a row is not
+        interact.buffered(1.0, p.strictMovement() ? 1.0 : 2.5, type, 1.0,
                 tg.what + " " + tg.x + "," + tg.y + "," + tg.z + ": " + mismatch);
         p.cortex().onHiddenInteraction(tg.x, tg.y, tg.z);
     }
 
     private void noteRayBlock(int x, int y, int z, int confirmed, int applied) {
-        if (p.world().unstableForDig(x, y, z)) rayUnstable = true;
+        if (p.world().unstableForDig(x, y, z) || shapeMayDiffer(x, y, z, confirmed, applied)) rayUnstable = true;
         else if (confirmed != applied) rayDivergent.add(BlockPos.asLong(x, y, z));
+    }
+
+    /**
+     * The client reshaped this cell itself when it broke or placed the block next to it (plant halves, doors,
+     * beds, torches, fence arms). A plain full block keeps its outline whatever happens next to it.
+     */
+    private boolean shapeMayDiffer(int x, int y, int z, int confirmed, int applied) {
+        return p.world().nearOwnChange(x, y, z) && !(VanillaData.fullOutline(confirmed) && VanillaData.fullOutline(applied));
+    }
+
+    private boolean unknownToUs(int x, int y, int z) {
+        var w = p.world();
+        return w.unstableForDig(x, y, z) || shapeMayDiffer(x, y, z, w.confirmed(x, y, z), w.optimisticView().state(x, y, z));
     }
 
     /** Eye heights to consider: the exact pose when predicted, otherwise every pose a client could be in. */
     private double[] candidateEyes() {
         float scale = (float) p.compensated().env().scale;
-        if (p.strictMovement()) return new double[]{eyeY};
+        if (p.strictMovement() && poseExact) return new double[]{eyeY};
         double base = p.movement().lastY;
         return new double[]{base + Pose.STANDING.eye(scale), base + Pose.CROUCHING.eye(scale), base + Pose.SWIMMING.eye(scale)};
     }

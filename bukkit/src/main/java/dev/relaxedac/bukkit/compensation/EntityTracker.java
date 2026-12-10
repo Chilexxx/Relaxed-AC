@@ -32,6 +32,14 @@ public final class EntityTracker {
         public int lerpTicks;
         public int vehicleId = -1;
         public boolean removedPending;
+        /**
+         * The entity this one sits on. The server sends no positions for a passenger: the client carries it
+         * along with its vehicle, so it is somewhere on that vehicle, wherever that is.
+         */
+        public Tracked riding;
+        /** A mount or dismount the client has not confirmed yet: it is at its own place or on the vehicle. */
+        public boolean rideUncertain;
+        int rideChange;
         // vehicle-relevant synced state (NaN / false until the server sends it)
         public double movementSpeed = Double.NaN, jumpStrength = Double.NaN, stepHeight = Double.NaN, flyingSpeed = Double.NaN,
                 scale = Double.NaN;
@@ -77,8 +85,36 @@ public final class EntityTracker {
 
         /** Union of every hitbox the client could be targeting. */
         public Box possibleBox() {
+            if (riding == null) return ownBox();
+            Box seat = seatBox(0);
+            return rideUncertain ? ownBox().union(seat) : seat;
+        }
+
+        private Box ownBox() {
             double hw = width / 2.0;
             return new Box(minX - hw, minY, minZ - hw, maxX + hw, maxY + height, maxZ + hw);
+        }
+
+        /** Every place a seat on the vehicle can put this entity: centred within the vehicle, feet near its height. */
+        private Box seatBox(int depth) {
+            Tracked v = riding;
+            Box carrier = v.riding != null && depth < 4 ? v.seatBox(depth + 1) : v.ownBox();
+            double hw = width / 2.0;
+            return new Box(carrier.minX() - hw, carrier.minY() - 0.5, carrier.minZ() - hw,
+                    carrier.maxX() + hw, carrier.maxY() + 0.5 + height, carrier.maxZ() + hw);
+        }
+
+        /** Left its vehicle (or the vehicle is gone): it stays where the seat was until the server sends its position. */
+        void leaveSeat() {
+            if (riding == null) return;
+            Box seat = seatBox(0);
+            double hw = width / 2.0;
+            minX = seat.minX() + hw; maxX = seat.maxX() - hw;
+            minZ = seat.minZ() + hw; maxZ = seat.maxZ() - hw;
+            minY = seat.minY(); maxY = seat.maxY() - height;
+            riding = null;
+            rideUncertain = false;
+            lerpTicks = LERP_STEPS + 1; // unknown until the next position packet is confirmed
         }
 
         public Box currentBox() {
@@ -136,7 +172,39 @@ public final class EntityTracker {
         t.removedPending = true;
         latency.onAnswer(postPing, () -> {
             if (entities.get(id) == t) entities.remove(id);
+            for (Tracked r : entities.values()) if (r.riding == t) r.leaveSeat();
         });
+    }
+
+    /**
+     * The passenger list of a vehicle changed. Passengers get no position packets while they ride, so from
+     * here on they are tracked as "on that vehicle"; the ones no longer listed got off.
+     */
+    public void setPassengers(int vehicle, int[] passengers, int postPing) {
+        Tracked v = entities.get(vehicle);
+        if (v == null) return;
+        for (Tracked t : entities.values()) {
+            if (t.riding != v) continue;
+            boolean still = false;
+            for (int id : passengers) if (id == t.id) { still = true; break; }
+            if (still) continue;
+            int change = ++t.rideChange;
+            t.rideUncertain = true;
+            latency.onAnswer(postPing, () -> {
+                if (t.rideChange == change) t.leaveSeat();
+            });
+        }
+        for (int id : passengers) {
+            Tracked t = entities.get(id);
+            if (t == null || t == v || t.riding == v) continue;
+            if (t.riding != null) t.leaveSeat(); // changed vehicle: covered by both until confirmed
+            int change = ++t.rideChange;
+            t.riding = v;
+            t.rideUncertain = true;
+            latency.onAnswer(postPing, () -> {
+                if (t.rideChange == change && t.riding == v) t.rideUncertain = false;
+            });
+        }
     }
 
     /** Called once per client tick: interpolation progresses. */
@@ -160,6 +228,7 @@ public final class EntityTracker {
             if (!t.collidable || t.id == selfVehicle || t.id == exclude) continue;
             Box b = t.possibleBox();
             if (!b.intersects(area.inflate(2.0))) continue;
+            if (t.riding != null) continue; // somewhere on its vehicle: an uncertain collider, see below
             if (out == null) out = new ArrayList<>(2);
             // only certain positions collide deterministically; uncertain ones are handled as an exemption
             out.add(t.currentBox());
@@ -176,7 +245,7 @@ public final class EntityTracker {
     public boolean uncertainColliderNear(Box area, int exclude) {
         for (Tracked t : entities.values()) {
             if (t.id == exclude) continue;
-            if (t.collidable && t.lerpTicks > 0 && t.possibleBox().intersects(area.inflate(1.0))) return true;
+            if (t.collidable && (t.lerpTicks > 0 || t.riding != null) && t.possibleBox().intersects(area.inflate(1.0))) return true;
         }
         return false;
     }

@@ -58,6 +58,14 @@ public final class CombatChecks {
         cancelAttacks = false;
     }
 
+    /** A teleport was accepted in this tick: the client attacks from the new position. */
+    public void onTeleported() {
+        eyeKnown = p.movement().initialized;
+        eyeX = p.movement().lastX;
+        eyeZ = p.movement().lastZ;
+        eyeY = p.movement().lastY + p.movement().body.pose.eye((float) p.compensated().env().scale);
+    }
+
     /** Returns false to drop the attack packet. */
     public boolean onAttack(int id, TickData tick) {
         lastAttackMillis = System.currentTimeMillis();

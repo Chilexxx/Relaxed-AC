@@ -319,6 +319,25 @@ public final class VanillaData {
         return speed / hardness / (correct ? 30 : 100);
     }
 
+    /** The crosshair outline of this block is the whole cell, whatever its neighbours are. */
+    public static boolean fullOutline(int stateId) {
+        if (stateId < 0) return false;
+        BlockState st = state(stateId);
+        return !st.isAir() && Block.isShapeFullBlock(st.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
+    }
+
+    /** Shulker boxes: the outline follows the lid (block entity), which the replica does not animate. */
+    public static boolean isShulkerBox(int stateId) {
+        return stateId >= 0 && state(stateId).getBlock() instanceof net.minecraft.world.level.block.ShulkerBoxBlock;
+    }
+
+    /** Items whose plain use (no block clicked) changes a block on the client: buckets, lily pads, frogspawn. */
+    public static boolean placesByPlainUse(ItemInfo info) {
+        if (info == null || info.empty() || info.stack() == null) return false;
+        net.minecraft.world.item.Item item = info.stack().getItem();
+        return item instanceof net.minecraft.world.item.BucketItem || item instanceof net.minecraft.world.item.PlaceOnWaterBlockItem;
+    }
+
     public static boolean isAir(int stateId) {
         return state(stateId).isAir();
     }
@@ -339,6 +358,12 @@ public final class VanillaData {
      */
     public static final class Ray {
         public boolean touchedUnloaded;
+        /**
+         * Scaffolding and light blocks have a full-cube outline only for a client holding that item. Set to
+         * cast the ray as such a client; {@link #sawContextual} tells whether it made a difference at all.
+         */
+        public boolean holdingContext;
+        public boolean sawContextual;
         private final BlockView view;
         private final boolean visual;
 
@@ -403,6 +428,11 @@ public final class VanillaData {
             BlockPos fixed = pos.immutable();
             VoxelShape shape = visual ? state.getVisualShape(EmptyBlockGetter.INSTANCE, fixed, CollisionContext.empty())
                     : state.getShape(EmptyBlockGetter.INSTANCE, fixed);
+            if (!visual && (state.getBlock() instanceof net.minecraft.world.level.block.ScaffoldingBlock
+                    || state.getBlock() instanceof net.minecraft.world.level.block.LightBlock)) {
+                sawContextual = true;
+                if (holdingContext) shape = net.minecraft.world.phys.shapes.Shapes.block();
+            }
             BlockHitResult result = shape.clip(from, to, fixed);
             if (result != null && !visual) {
                 BlockHitResult override = state.getInteractionShape(EmptyBlockGetter.INSTANCE, fixed).clip(from, to, fixed);

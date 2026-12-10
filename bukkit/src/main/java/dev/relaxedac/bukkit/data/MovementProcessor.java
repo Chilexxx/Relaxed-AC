@@ -130,6 +130,38 @@ public final class MovementProcessor {
 
     public int ticksSinceTeleport() { return p.clientTicks() - lastTeleportTick; }
 
+    /**
+     * The server turned the player's view (/rotate, a plugin's setRotation). A vanilla client answers each such
+     * packet with one extra rotation-only move packet (never on ground) in between its ticks.
+     */
+    public int rotationEchoes;
+    public int rotationEchoExpiry = Integer.MAX_VALUE;
+
+    public void onServerRotation() {
+        if (rotationEchoes < 20) rotationEchoes++;
+        rotationEchoExpiry = Integer.MAX_VALUE;
+    }
+
+    /** The client has the rotation packet: its answer is in this tick or the next few, or it never comes. */
+    public void onServerRotationConfirmed() {
+        rotationEchoExpiry = p.clientTicks() + 5;
+    }
+
+    public boolean consumeRotationEcho(boolean rotationOnly, boolean onGround, boolean horizontalCollision, float yRot, float xRot) {
+        if (rotationEchoes <= 0) return false;
+        if (p.clientTicks() > rotationEchoExpiry) {
+            rotationEchoes = 0;
+            return false;
+        }
+        if (!rotationOnly || onGround || horizontalCollision) return false;
+        rotationEchoes--;
+        yaw = yRot;
+        pitch = xRot;
+        body.yRot = yRot;
+        body.xRot = xRot;
+        return true;
+    }
+
     /** Consumes the PosRot the client sends right after accepting a teleport. */
     public boolean consumeEcho() {
         if (!expectEcho) return false;

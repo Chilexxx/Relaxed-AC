@@ -28,6 +28,12 @@ public final class ReplicaWorld implements BlockView {
     private final Long2IntOpenHashMap clientPredicted = new Long2IntOpenHashMap();
     /** The subset of {@link #clientPredicted} that came from placing / using an item on a block. */
     private final Long2IntOpenHashMap clientPlaced = new Long2IntOpenHashMap();
+    /**
+     * Cells next to a block the client broke or placed itself: the client updates their shape at once (the other
+     * half of a plant, door or bed, a torch on the broken block, fence arms), the replica only with the server's
+     * update. Position -> action sequence, forgotten with the acknowledgement.
+     */
+    private final Long2IntOpenHashMap clientNear = new Long2IntOpenHashMap();
     /** Set when a lookup hit a position with several in-flight changes (tick becomes uncertain). */
     public boolean unstableTouched;
     private int minSectionY;
@@ -50,6 +56,7 @@ public final class ReplicaWorld implements BlockView {
         unstableCount = 0;
         clientPredicted.clear();
         clientPlaced.clear();
+        clientNear.clear();
         this.minSectionY = minY >> 4;
         this.sectionCount = Math.max(1, height >> 4);
     }
@@ -142,9 +149,23 @@ public final class ReplicaWorld implements BlockView {
                 }
             }
         }
+        if (!clientNear.isEmpty()) clientNear.values().removeIf(seq -> seq <= sequence);
         if (clientPredicted.isEmpty()) return;
         clientPredicted.values().removeIf(seq -> seq <= sequence);
         if (!clientPlaced.isEmpty()) clientPlaced.values().removeIf(seq -> seq <= sequence);
+    }
+
+    /** The client changed the block at this position itself: its neighbours may have changed with it. */
+    public void clientChangedAround(int x, int y, int z, int sequence) {
+        clientNear.put(posKey(x + 1, y, z), sequence);
+        clientNear.put(posKey(x - 1, y, z), sequence);
+        clientNear.put(posKey(x, y, z + 1), sequence);
+        clientNear.put(posKey(x, y, z - 1), sequence);
+        for (int dy = -2; dy <= 2; dy++) if (dy != 0) clientNear.put(posKey(x, y + dy, z), sequence);
+    }
+
+    public boolean nearOwnChange(int x, int y, int z) {
+        return !clientNear.isEmpty() && clientNear.containsKey(posKey(x, y, z));
     }
 
     public boolean predictedByClient(int x, int y, int z) {

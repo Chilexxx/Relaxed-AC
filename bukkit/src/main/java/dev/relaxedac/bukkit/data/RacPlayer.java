@@ -502,6 +502,11 @@ public final class RacPlayer {
                         }
                         continue;
                     }
+                    if (movement.consumeRotationEcho(m.hasRotation() && !m.hasPosition(), m.isOnGround(), m.horizontalCollision(),
+                            m.getYRot(movement.yaw), m.getXRot(movement.pitch))) {
+                        cortex.onForcedRotation();
+                        continue;
+                    }
                     checks.badPackets.phase(BadPacketsCheck.PHASE_MOVE, "movement", passenger);
                     if (move != null) checks.badPackets.duplicateMove();
                     move = m;
@@ -650,7 +655,11 @@ public final class RacPlayer {
         }
         if (pk instanceof ServerboundAcceptTeleportationPacket acc) {
             if (!movement.onAcceptTeleport(acc.getId())) bad.unknownTeleport(acc.getId());
-            else bad.onTeleportAccepted();
+            else {
+                bad.onTeleportAccepted();
+                checks.world.onTeleported();
+                checks.combat.onTeleported();
+            }
             cortex.onForcedRotation();
             return pk;
         }
@@ -1123,8 +1132,21 @@ public final class RacPlayer {
             });
             return;
         }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket) {
+            movement.onServerRotation();
+            latency.onAnswer(post(ctx), () -> {
+                movement.onServerRotationConfirmed();
+                cortex.onForcedRotation();
+            });
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundPlayerLookAtPacket) {
+            latency.onAnswer(post(ctx), cortex::onForcedRotation);
+            return;
+        }
         if (pk instanceof ClientboundSetPassengersPacket pass) {
             int vehicle = pass.getVehicle();
+            entities.setPassengers(vehicle, pass.getPassengers(), post(ctx));
             boolean riding = false;
             for (int id : pass.getPassengers()) {
                 if (id == entityId) {

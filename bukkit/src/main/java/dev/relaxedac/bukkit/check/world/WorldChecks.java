@@ -111,6 +111,7 @@ public final class WorldChecks {
         BlockPos pos = act.getPos();
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
         p.checks().badPackets.sequence(act.getSequence(), act.getAction().name());
+        if (act.getSequence() > 0) p.world().clientPredict(x, y, z, act.getSequence());
         switch (act.getAction()) {
             case START_DESTROY_BLOCK -> {
                 tick.digPackets++;
@@ -245,6 +246,9 @@ public final class WorldChecks {
             }
         }
         placements++;
+        BlockPos placed = pos.relative(hit.getDirection());
+        p.world().clientPredict(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
+        p.world().clientPredict(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
         targets.add(new Target("place", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true));
         p.cortex().onPlace(pos.getX(), pos.getY(), pos.getZ(), hit.getDirection().ordinal());
         return true;
@@ -274,6 +278,7 @@ public final class WorldChecks {
     }
 
     public void onAck(int seq) {
+        p.world().ackPredictions(seq);
     }
 
     /** End of tick: the rotation of the tick is known; verify every block target with the crosshair ray. */

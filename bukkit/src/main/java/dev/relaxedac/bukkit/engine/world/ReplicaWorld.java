@@ -22,6 +22,8 @@ public final class ReplicaWorld implements BlockView {
     /** In-flight change count per position; two or more means the client may be in any of several states. */
     private final Long2IntOpenHashMap inflight = new Long2IntOpenHashMap();
     private int unstableCount;
+    /** Blocks the client changed on its own (placing, breaking, using doors): position -> action sequence. */
+    private final Long2IntOpenHashMap clientPredicted = new Long2IntOpenHashMap();
     /** Set when a lookup hit a position with several in-flight changes (tick becomes uncertain). */
     public boolean unstableTouched;
     private int minSectionY;
@@ -41,6 +43,7 @@ public final class ReplicaWorld implements BlockView {
         predicted.clear();
         inflight.clear();
         unstableCount = 0;
+        clientPredicted.clear();
         this.minSectionY = minY >> 4;
         this.sectionCount = Math.max(1, height >> 4);
     }
@@ -102,11 +105,30 @@ public final class ReplicaWorld implements BlockView {
     @Override
     public int state(int x, int y, int z) {
         if (unstableCount > 0 && inflight.get(posKey(x, y, z)) >= 2) unstableTouched = true;
+        if (!clientPredicted.isEmpty() && clientPredicted.containsKey(posKey(x, y, z))) unstableTouched = true;
         return confirmed(x, y, z);
     }
 
+    /**
+     * The client changed this block itself (prediction with {@code sequence}); until the server's
+     * acknowledgement for that sequence is confirmed, the block may be in either state on the client.
+     */
+    public void clientPredict(int x, int y, int z, int sequence) {
+        clientPredicted.put(posKey(x, y, z), sequence);
+    }
+
+    /** ClientboundBlockChangedAck(sequence) confirmed: predictions up to it are resolved. */
+    public void ackPredictions(int sequence) {
+        if (clientPredicted.isEmpty()) return;
+        clientPredicted.values().removeIf(seq -> seq <= sequence);
+    }
+
+    public boolean predictedByClient(int x, int y, int z) {
+        return !clientPredicted.isEmpty() && clientPredicted.containsKey(posKey(x, y, z));
+    }
+
     public boolean unstable(int x, int y, int z) {
-        return unstableCount > 0 && inflight.get(posKey(x, y, z)) >= 2;
+        return (unstableCount > 0 && inflight.get(posKey(x, y, z)) >= 2) || predictedByClient(x, y, z);
     }
 
     // ---- pending (server → client, unconfirmed) ----
@@ -143,6 +165,7 @@ public final class ReplicaWorld implements BlockView {
         return (x, y, z) -> {
             long k = posKey(x, y, z);
             if (unstableCount > 0 && inflight.get(k) >= 2) unstableTouched = true;
+            if (!clientPredicted.isEmpty() && clientPredicted.containsKey(k)) unstableTouched = true;
             int p = predicted.get(k);
             if (p >= 0) return p;
             int q = pending.get(k);

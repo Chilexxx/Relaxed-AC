@@ -26,6 +26,7 @@ public final class Latency {
     private long rttNanos = 100_000_000L;
     private long rttVarNanos = 50_000_000L;
     private long lastAnswerNanos = System.nanoTime();
+    private long lastAnsweredSentNanos = System.nanoTime();
     private int outOfOrder;
 
     public int allocate() {
@@ -75,6 +76,7 @@ public final class Latency {
             long[] p = inflight.pollFirst();
             int pid = (int) p[0];
             if (pid == id) {
+                lastAnsweredSentNanos = p[1];
                 long sample = now - p[1];
                 long err = sample - rttNanos;
                 rttNanos += err / 8;
@@ -90,6 +92,8 @@ public final class Latency {
     }
 
     public int lastAnsweredId() { return lastAnsweredId; }
+    /** When the most recently answered ping was written (server clock). */
+    public long lastAnsweredSentNanos() { return lastAnsweredSentNanos; }
     public long rttMillis() { return rttNanos / 1_000_000L; }
     public long jitterMillis() { return rttVarNanos / 1_000_000L; }
     public int pending() { return inflight.size(); }

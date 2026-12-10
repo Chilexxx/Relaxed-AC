@@ -19,6 +19,10 @@ public final class PlayerEnv implements Cloneable {
     public double entityInteractionRange = 3.0;
     public double blockInteractionRange = 4.5;
     public double safeFallDistance = 3.0;
+    public double blockBreakSpeed = 1.0;
+    public double miningEfficiency = 0.0;
+    public double submergedMiningSpeed = 0.2;
+    public double attackSpeed = 4.0;
 
     // effects (-1 = absent, otherwise amplifier)
     public int jumpBoost = -1;
@@ -26,6 +30,9 @@ public final class PlayerEnv implements Cloneable {
     public boolean slowFalling;
     public boolean dolphinsGrace;
     public boolean weaving;
+    public int haste = -1;
+    public int conduitPower = -1;
+    public int miningFatigue = -1;
 
     // abilities
     public boolean mayfly;

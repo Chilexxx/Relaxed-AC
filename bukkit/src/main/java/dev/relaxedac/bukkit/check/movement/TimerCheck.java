@@ -1,0 +1,123 @@
+package dev.relaxedac.bukkit.check.movement;
+
+import dev.relaxedac.bukkit.check.Check;
+import dev.relaxedac.bukkit.data.RacPlayer;
+
+import java.util.Locale;
+
+/**
+ * Timer (tick speed) and selective blink, measured with our own transactions as the clock so network
+ * lag can never cause a flag.
+ * <p>
+ * A pong for a ping we wrote at server time {@code S} proves that every tick after it in the stream was
+ * produced by the client <em>after</em> it received that ping, i.e. after {@code S}. Those ticks
+ * reached us by now, so there can be at most {@code (now - S) / 50ms} of them, plus the at most ten
+ * catch-up ticks a vanilla client runs in one frame after a freeze. Network delay only makes the count
+ * smaller, never larger: lag, jitter and burst delivery are all safe by construction.
+ */
+public final class TimerCheck extends Check {
+    private static final int SAMPLES = 128;
+    private static final double CATCH_UP_SLACK = 11.0;
+
+    private final long[] sampleTick = new long[SAMPLES];
+    private final long[] sampleSent = new long[SAMPLES];
+    private int head, size;
+    private long ticks;
+    private long lastSampleSent = Long.MIN_VALUE;
+    private double msPerTick = 50.0;
+    private long lastTickNanos = System.nanoTime();
+    private long firstPongAfterTick = -1;
+    private double worstExcess;
+
+    public TimerCheck(RacPlayer p) {
+        super(p, "timer", "movement");
+    }
+
+    /** Called for every pong of ours, in stream order, with the time we wrote that ping. */
+    public void onPong(long sentNanos) {
+        if (lastSampleSent == Long.MIN_VALUE || sentNanos - lastSampleSent >= 200_000_000L) {
+            int i = (head + size) % SAMPLES;
+            if (size == SAMPLES) head = (head + 1) % SAMPLES;
+            else size++;
+            sampleTick[i] = ticks;
+            sampleSent[i] = sentNanos;
+            lastSampleSent = sentNanos;
+        }
+        blinkCheck();
+    }
+
+    /** One client tick (tick end received). */
+    public void onTick(boolean tickEnd) {
+        long now = System.nanoTime();
+        lastTickNanos = now;
+        firstPongAfterTick = -1;
+        if (!tickEnd) return;
+        ticks++;
+        // forget samples older than 60 s
+        while (size > 0 && now - sampleSent[head] > 60_000_000_000L) {
+            head = (head + 1) % SAMPLES;
+            size--;
+        }
+        if (!active() || size == 0) return;
+        double worst = 0;
+        int worstIdx = -1;
+        for (int k = 0; k < size; k++) {
+            int i = (head + k) % SAMPLES;
+            double allowed = (now - sampleSent[i]) / 1_000_000.0 / msPerTick + CATCH_UP_SLACK;
+            double excess = (ticks - sampleTick[i]) - allowed;
+            if (excess > worst) {
+                worst = excess;
+                worstIdx = i;
+            }
+        }
+        worstExcess = worst;
+        if (worst >= config().num("min-excess-ticks", 1.0)) {
+            double secs = (now - sampleSent[worstIdx]) / 1.0E9;
+            long n = ticks - sampleTick[worstIdx];
+            double speed = n / Math.max(0.05, secs * (1000.0 / msPerTick));
+            boolean sb = flag("Speed", Math.min(5.0, worst), String.format(Locale.ROOT,
+                    "%d ticks in %.2fs (max %.0f) ~%.2fx", n, secs, secs * (1000.0 / msPerTick) + CATCH_UP_SLACK, speed));
+            // consume the excess so one burst is one flag
+            for (int k = 0; k < size; k++) sampleTick[(head + k) % SAMPLES] += (long) Math.ceil(worst);
+            if (sb) player.movement().requestSetback();
+        }
+    }
+
+    /** The server changed the client's tick rate (/tick rate): restart the measurement. */
+    public void setTickRate(float tickRate) {
+        msPerTick = tickRate <= 0 ? 50.0 : 1000.0 / tickRate;
+        size = 0;
+        head = 0;
+        lastSampleSent = Long.MIN_VALUE;
+    }
+
+    /** Respawn / world change: the client may pause for loading screens. */
+    public void reset() {
+        size = 0;
+        head = 0;
+        lastSampleSent = Long.MIN_VALUE;
+    }
+
+    public long millisSinceTick() { return (System.nanoTime() - lastTickNanos) / 1_000_000L; }
+
+    public double worstExcess() { return worstExcess; }
+
+    /**
+     * Selective blink: a vanilla client answers pings on its main thread between ticks, so if it keeps
+     * answering at a normal pace for seconds it must also be ticking. A frozen client answers nothing,
+     * then everything at once followed by its ticks; a lagging connection delays both equally.
+     */
+    private void blinkCheck() {
+        if (!active() || !player.tickEndMode() || !player.clientLoaded() || player.dead() || player.packGrace()) return;
+        long now = System.nanoTime();
+        if (firstPongAfterTick < 0) {
+            firstPongAfterTick = now;
+            return;
+        }
+        long span = (now - firstPongAfterTick) / 1_000_000L;
+        if (span > config().num("blink-ms", 2500)) {
+            flag("Blink", 1.0, "answered transactions for " + span + "ms without ticking");
+            firstPongAfterTick = now;
+        }
+    }
+}

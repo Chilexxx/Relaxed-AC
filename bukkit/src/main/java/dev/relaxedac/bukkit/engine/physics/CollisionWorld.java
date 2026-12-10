@@ -27,6 +27,9 @@ public final class CollisionWorld {
     private static final double[] POWDER_FALLING = {0, 0, 0, 1, 0.9F, 1};
     private static final double[] POWDER_FALLING_Y = {0, 0.9F};
     private static final double[] FULL_Y = {0, 1};
+    /** Strider {@code getLiquidCollisionShape()}: {@code Block.column(16, 0, 8)}. */
+    private static final double[] LIQUID_STABLE = {0, 0, 0, 1, 0.5, 1};
+    private static final double[] LIQUID_STABLE_Y = {0, 0.5};
 
     private final BlockView view;
     private final BlockTable table;
@@ -37,6 +40,8 @@ public final class CollisionWorld {
     private boolean descending;
     private boolean canWalkOnPowderSnow;
     private double fallDistance;
+    /** {@code LivingEntity.canStandOnFluid(lava)} (striders). Off by default: players never stand on fluids. */
+    private boolean standOnLava;
 
     /** Set when the query touched an unloaded chunk or a block with an uncertain shape. */
     public boolean touchedUncertain;
@@ -56,6 +61,16 @@ public final class CollisionWorld {
         this.descending = descending;
         this.canWalkOnPowderSnow = canWalkOnPowderSnow;
         this.fallDistance = fallDistance;
+        return this;
+    }
+
+    /**
+     * Enables the {@code LiquidBlock.getCollisionShape} branch for entities that can stand on lava
+     * (striders): a lava source block collides as its lower half when the entity is above it and no
+     * lava is directly above. Defaults to false; the player simulator never enables it.
+     */
+    public CollisionWorld standOnLava(boolean standOnLava) {
+        this.standOnLava = standOnLava;
         return this;
     }
 
@@ -87,6 +102,12 @@ public final class CollisionWorld {
             if (canWalkOnPowderSnow && isAbove(1.0, y) && !descending) return BlockTable.FULL;
             return BlockTable.empty();
         }
+        if (standOnLava) {
+            int lavaSource = BlockTable.F_LIQUID_BLOCK | BlockTable.F_LAVA | BlockTable.F_FLUID_SOURCE;
+            if ((f & lavaSource) == lavaSource && isAbove(0.5, y) && !table.has(state(x, y + 1, z), BlockTable.F_LAVA)) {
+                return LIQUID_STABLE;
+            }
+        }
         if ((f & BlockTable.F_UNCERTAIN_SHAPE) != 0) touchedUncertain = true;
         double[] boxes = table.boxes(state);
         if ((f & BlockTable.F_OFFSET_SHAPE) != 0 && boxes.length > 0) {
@@ -107,6 +128,7 @@ public final class CollisionWorld {
         if (shape == SCAFFOLD_STABLE) return SCAFFOLD_STABLE_Y;
         if (shape == SCAFFOLD_UNSTABLE_BOTTOM) return SCAFFOLD_UNSTABLE_Y;
         if (shape == POWDER_FALLING) return POWDER_FALLING_Y;
+        if (shape == LIQUID_STABLE) return LIQUID_STABLE_Y;
         if (shape == BlockTable.FULL && table.has(state, BlockTable.F_POWDER_SNOW)) return FULL_Y;
         return table.yCoords(state);
     }

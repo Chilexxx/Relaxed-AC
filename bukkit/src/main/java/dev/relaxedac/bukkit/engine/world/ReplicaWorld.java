@@ -19,6 +19,11 @@ public final class ReplicaWorld implements BlockView {
     private final Long2ObjectOpenHashMap<Section[]> columns = new Long2ObjectOpenHashMap<>();
     private final Long2IntOpenHashMap pending = new Long2IntOpenHashMap();
     private final Long2IntOpenHashMap predicted = new Long2IntOpenHashMap();
+    /** In-flight change count per position; two or more means the client may be in any of several states. */
+    private final Long2IntOpenHashMap inflight = new Long2IntOpenHashMap();
+    private int unstableCount;
+    /** Set when a lookup hit a position with several in-flight changes (tick becomes uncertain). */
+    public boolean unstableTouched;
     private int minSectionY;
     private int sectionCount;
     private int airId;
@@ -34,6 +39,8 @@ public final class ReplicaWorld implements BlockView {
         columns.clear();
         pending.clear();
         predicted.clear();
+        inflight.clear();
+        unstableCount = 0;
         this.minSectionY = minY >> 4;
         this.sectionCount = Math.max(1, height >> 4);
     }
@@ -94,15 +101,31 @@ public final class ReplicaWorld implements BlockView {
 
     @Override
     public int state(int x, int y, int z) {
+        if (unstableCount > 0 && inflight.get(posKey(x, y, z)) >= 2) unstableTouched = true;
         return confirmed(x, y, z);
+    }
+
+    public boolean unstable(int x, int y, int z) {
+        return unstableCount > 0 && inflight.get(posKey(x, y, z)) >= 2;
     }
 
     // ---- pending (server → client, unconfirmed) ----
 
-    public void addPending(int x, int y, int z, int state) { pending.put(posKey(x, y, z), state); }
+    public void addPending(int x, int y, int z, int state) {
+        long k = posKey(x, y, z);
+        pending.put(k, state);
+        if (inflight.addTo(k, 1) == 1) unstableCount++;
+    }
+
     public void confirmPending(int x, int y, int z, int state) {
         long k = posKey(x, y, z);
-        if (pending.get(k) == state) pending.remove(k);
+        int before = inflight.addTo(k, -1);
+        if (before <= 1) {
+            inflight.remove(k);
+            if (pending.get(k) == state) pending.remove(k);
+        } else if (before == 2) {
+            unstableCount--;
+        }
         setConfirmed(x, y, z, state);
     }
     public boolean hasPending() { return !pending.isEmpty() || !predicted.isEmpty(); }
@@ -119,6 +142,7 @@ public final class ReplicaWorld implements BlockView {
     public BlockView optimisticView() {
         return (x, y, z) -> {
             long k = posKey(x, y, z);
+            if (unstableCount > 0 && inflight.get(k) >= 2) unstableTouched = true;
             int p = predicted.get(k);
             if (p >= 0) return p;
             int q = pending.get(k);

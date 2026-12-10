@@ -21,6 +21,13 @@ public final class TickData {
     public int placePackets;
     public int clicks;
     public boolean inventoryClick;
+    /** Rotation carried by a UseItem packet (must equal the player's rotation). */
+    public boolean hasUseRotation;
+    public float useYaw, usePitch;
+    /** Entities attacked this tick, in order. */
+    public final it.unimi.dsi.fastutil.ints.IntArrayList attacked = new it.unimi.dsi.fastutil.ints.IntArrayList(2);
+    public int interacted = -1;
+    public net.minecraft.world.phys.Vec3 interactLocation;
 
     public void reset() {
         hasMove = hasPos = hasRot = false;
@@ -30,5 +37,9 @@ public final class TickData {
         usedItem = releasedItem = slotChanged = swung = false;
         digPackets = placePackets = clicks = 0;
         inventoryClick = false;
+        hasUseRotation = false;
+        attacked.clear();
+        interacted = -1;
+        interactLocation = null;
     }
 }

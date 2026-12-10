@@ -1,0 +1,295 @@
+package dev.relaxedac.bukkit.check.player;
+
+import dev.relaxedac.bukkit.check.Check;
+import dev.relaxedac.bukkit.data.RacPlayer;
+import dev.relaxedac.bukkit.data.TickData;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import net.minecraft.network.HashedStack;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
+import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.inventory.ContainerInput;
+
+/**
+ * Screens (inventory, containers, sign editors) and everything a vanilla client cannot do while one is
+ * open. When a screen opens the client releases every key ({@code KeyMapping.releaseAll}) and stops
+ * running {@code handleKeybinds}, so with a screen open it cannot walk, jump, sprint, attack, mine,
+ * place, use items, change hotbar slot, drop, swap hands or type chat/commands.
+ * <p>
+ * Screen state:
+ * <ul>
+ *   <li>server-opened containers and sign editors: open once the client confirmed it received the
+ *   open packet (transaction), closed when the client sends a close or confirms the server's close;</li>
+ *   <li>the player's own inventory sends nothing when opened, so a click in container 0 proves it is
+ *   open; only a close packet (or a server close) ends it. Acting without that close is X-Carry or
+ *   InventoryMove.</li>
+ * </ul>
+ * Compatible with ClientGuard's sign probe (editor opened and closed in one bundle) and every plugin
+ * that opens or closes menus: the model follows what the client was actually sent.
+ */
+public final class InventoryCheck extends Check {
+    public enum Screen { NONE, PLAYER_INVENTORY, CONTAINER, SIGN }
+
+    private Screen screen = Screen.NONE;
+    private int containerId;
+    private int openedAtTick;
+    private boolean serverOpened;
+    /** Container ids the server sent an open for (not yet answered, or still open). */
+    private final IntOpenHashSet knownContainers = new IntOpenHashSet();
+    /** Sign editors sent to the client that it has not answered yet. */
+    private int signGrants;
+    // what the client's player inventory holds outside the 36 storage slots (X-Carry)
+    private final boolean[] craftGrid = new boolean[5];
+    private boolean cursor;
+    private boolean forceCloseRequested;
+
+    private Input lastInput = Input.EMPTY;
+    private int clicksThisTick;
+    private int clicksThisSecond;
+
+    public InventoryCheck(RacPlayer p) {
+        super(p, "inventory", "player");
+    }
+
+    public Screen screen() { return screen; }
+    public boolean open() { return screen != Screen.NONE; }
+
+    /** True once the open screen is certain on the client and its key release reached us. */
+    private boolean settled() {
+        if (screen == Screen.NONE) return false;
+        if (!serverOpened) return true; // inferred from the client's own click: it was already open
+        return player.clientTicks() - openedAtTick >= 2;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // server side (called when the client confirmed the packet)
+    // ------------------------------------------------------------------------------------------
+
+    public void onServerOpenSent(int id) { knownContainers.add(id); }
+
+    public void onServerOpenConfirmed(int id) {
+        screen = Screen.CONTAINER;
+        containerId = id;
+        serverOpened = true;
+        openedAtTick = player.clientTicks();
+    }
+
+    public void onServerSignSent() { signGrants++; }
+
+    public void onServerSignConfirmed() {
+        screen = Screen.SIGN;
+        serverOpened = true;
+        openedAtTick = player.clientTicks();
+    }
+
+    /** ClientboundContainerClosePacket closes whatever screen the client has (any id). */
+    public void onServerCloseConfirmed() {
+        closeAll();
+    }
+
+    /** Death, respawn, world change. */
+    public void reset() {
+        closeAll();
+        knownContainers.clear();
+        signGrants = 0;
+    }
+
+    private void closeAll() {
+        if (screen == Screen.CONTAINER) knownContainers.remove(containerId);
+        screen = Screen.NONE;
+        serverOpened = false;
+        cursor = false;
+        java.util.Arrays.fill(craftGrid, false);
+        forceCloseRequested = false;
+    }
+
+    /** Server-side view of the player inventory's crafting grid / cursor (container 0). */
+    public void onServerSlot(int container, int slot, boolean empty) {
+        if (container == 0 && slot >= 1 && slot <= 4) craftGrid[slot] = !empty;
+    }
+
+    public void onServerCursor(boolean empty) { cursor = !empty; }
+
+    // ------------------------------------------------------------------------------------------
+    // client packets
+    // ------------------------------------------------------------------------------------------
+
+    public void onClientClose(int id) {
+        closeAll();
+    }
+
+    /** Returns false to drop the packet. */
+    public boolean onClick(ServerboundContainerClickPacket click, TickData tick) {
+        int id = click.containerId();
+        clicksThisTick++;
+        clicksThisSecond++;
+        boolean allow = true;
+        if (screen == Screen.NONE) {
+            if (id == 0) {
+                screen = Screen.PLAYER_INVENTORY;
+                containerId = 0;
+                serverOpened = false;
+                openedAtTick = player.clientTicks();
+            } else if (!knownContainers.contains(id)) {
+                violation("ClosedContainer", "clicked container " + id + " that is not open");
+                allow = false;
+            }
+        } else if (screen == Screen.CONTAINER && id != containerId && knownContainers.contains(containerId)) {
+            if (!knownContainers.contains(id)) {
+                violation("WrongContainer", "clicked container " + id + " while " + containerId + " is open");
+                allow = false;
+            }
+        } else if (screen == Screen.SIGN) {
+            violation("SignClick", "clicked a container while editing a sign");
+        }
+        validateClick(click);
+        // keys are released when a screen opens; holding them while clicking is InventoryMove
+        if (settled() && player.strictMovement()) {
+            String held = heldMovementKeys(lastInput);
+            if (held != null) violation("Move", "clicked with " + held + " held");
+            if (player.movement().sprinting) violation("Sprint", "clicked while sprinting");
+        }
+        // track the crafting grid and cursor as the client predicts them
+        if (id == 0) {
+            click.changedSlots().forEach((slot, stack) -> {
+                if (slot >= 1 && slot <= 4) craftGrid[slot] = stack != HashedStack.EMPTY;
+            });
+        }
+        cursor = click.carriedItem() != HashedStack.EMPTY;
+        if (clicksThisTick > config().num("max-clicks-per-tick", 12)) {
+            violation("ClickSpeed", clicksThisTick + " inventory clicks in one tick");
+        }
+        return allow;
+    }
+
+    private void validateClick(ServerboundContainerClickPacket c) {
+        ContainerInput type = c.containerInput();
+        int b = c.buttonNum();
+        boolean ok = switch (type) {
+            case PICKUP, QUICK_MOVE, THROW -> b == 0 || b == 1;
+            case SWAP -> (b >= 0 && b <= 8) || b == 40;
+            case CLONE -> b == 2 && player.compensated().env().instabuild;
+            case PICKUP_ALL -> b == 0;
+            case QUICK_CRAFT -> {
+                int stage = b & 3, kind = (b >> 2) & 3;
+                yield stage <= 2 && (kind == 0 || kind == 1 || (kind == 2 && player.compensated().env().instabuild));
+            }
+        };
+        if (!ok) violation("ClickType", type + " with button " + b);
+        if (c.slotNum() < -999 || (c.slotNum() < -1 && c.slotNum() != -999)) violation("ClickSlot", "slot " + c.slotNum());
+    }
+
+    public void onPlaceRecipe(int id) {
+        if (screen == Screen.NONE && id == 0) {
+            screen = Screen.PLAYER_INVENTORY;
+            containerId = 0;
+            serverOpened = false;
+            openedAtTick = player.clientTicks();
+        }
+    }
+
+    /** A sign edit can only answer a sign editor the server opened. Returns false to drop. */
+    public boolean onSignUpdate() {
+        if (signGrants <= 0) {
+            violation("Sign", "sign text sent without a sign editor");
+            return false;
+        }
+        signGrants--;
+        if (screen == Screen.SIGN) closeAll();
+        return true;
+    }
+
+    public void onInput(Input in) {
+        if (settled() && player.strictMovement()) {
+            String pressed = newlyPressed(lastInput, in);
+            if (pressed != null) violation("Move", "pressed " + pressed + " with a screen open");
+        }
+        lastInput = in;
+    }
+
+    /** An action that needs {@code handleKeybinds} (no screen open). Returns false to cancel it. */
+    public boolean action(String what) {
+        if (!settled()) return true;
+        boolean xcarry = screen == Screen.PLAYER_INVENTORY && hasCarriedItems() && !player.compensated().env().instabuild;
+        violation(xcarry ? "X-Carry" : "Action", what + " with " + describe() + " open");
+        if (xcarry && !forceCloseRequested) {
+            forceCloseRequested = true;
+            player.forceCloseInventory(); // the server closes the inventory: crafting grid items go back
+        }
+        return false;
+    }
+
+    /** Chat or a command typed while a container / sign editor is open. */
+    public boolean chat(boolean command) {
+        if (!settled()) return true;
+        violation(command ? "Command" : "Chat", (command ? "command" : "chat message") + " sent with " + describe() + " open");
+        return true; // never block chat: flag only
+    }
+
+    public void sprintStarted() {
+        if (settled() && player.strictMovement()) violation("Sprint", "started sprinting with " + describe() + " open");
+    }
+
+    /** Movement continued long after a screen opened (clients without input packets, e.g. via translators). */
+    public void afterTick(TickData t) {
+        clicksThisTick = 0;
+        if (!settled() || player.strictMovement() || !t.hasPos) return;
+        if (player.clientTicks() - openedAtTick > 10) {
+            double h = Math.hypot(t.x - player.movement().lastX, t.z - player.movement().lastZ);
+            if (h > 0.15) {
+                buffer += 1;
+                if (buffer > 10) {
+                    violation("Move", String.format(java.util.Locale.ROOT, "moving %.2f b/t with %s open", h, describe()));
+                    buffer = 5;
+                }
+            }
+        }
+    }
+
+    public void everySecond() {
+        if (clicksThisSecond > config().num("max-clicks-per-second", 60)) {
+            violation("ClickSpeed", clicksThisSecond + " inventory clicks in one second");
+        }
+        clicksThisSecond = 0;
+        buffer = Math.max(0, buffer - 1);
+    }
+
+    private boolean hasCarriedItems() {
+        if (cursor) return true;
+        for (int i = 1; i <= 4; i++) if (craftGrid[i]) return true;
+        return false;
+    }
+
+    private String describe() {
+        return switch (screen) {
+            case PLAYER_INVENTORY -> "inventory";
+            case CONTAINER -> "container " + containerId;
+            case SIGN -> "sign editor";
+            default -> "nothing";
+        };
+    }
+
+    private static String heldMovementKeys(Input in) {
+        StringBuilder sb = new StringBuilder();
+        if (in.forward()) sb.append("W");
+        if (in.left()) sb.append("A");
+        if (in.backward()) sb.append("S");
+        if (in.right()) sb.append("D");
+        if (in.jump()) sb.append(" jump");
+        return sb.isEmpty() ? null : sb.toString().trim();
+    }
+
+    private static String newlyPressed(Input a, Input b) {
+        StringBuilder sb = new StringBuilder();
+        if (b.forward() && !a.forward()) sb.append("W");
+        if (b.left() && !a.left()) sb.append("A");
+        if (b.backward() && !a.backward()) sb.append("S");
+        if (b.right() && !a.right()) sb.append("D");
+        if (b.jump() && !a.jump()) sb.append(" jump");
+        return sb.isEmpty() ? null : sb.toString().trim();
+    }
+
+    private void violation(String type, String details) {
+        if (!active()) return;
+        flag(type, 1.0, details);
+    }
+}

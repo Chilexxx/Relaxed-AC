@@ -248,9 +248,10 @@ public final class MovementProcessor {
         CollisionWorld w = (mask & 8) != 0 ? p.optimisticCollisionWorld() : p.collisionWorld();
         w.touchedUncertain = false;
         w.touchedUnloaded = false;
+        p.world().unstableTouched = false;
         sim.tick(b, in, e, w);
         double off = offset(b, d);
-        boolean unc = sim.pushedOut || w.touchedUncertain || w.touchedUnloaded;
+        boolean unc = sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched;
         return new Candidate(b, label(mask), off, unc, mask, e, in);
     }
 
@@ -278,11 +279,12 @@ public final class MovementProcessor {
                             CollisionWorld w = (ref.mask & 8) != 0 ? p.optimisticCollisionWorld() : p.collisionWorld();
                             w.touchedUncertain = false;
                             w.touchedUnloaded = false;
+                            p.world().unstableTouched = false;
                             sim.tick(b, in, e, w);
                             double off = offset(b, d);
                             if (best == null || off < best.offset) {
                                 best = new Candidate(b, "bruteforce:" + in.describe(), off,
-                                        sim.pushedOut || w.touchedUncertain || w.touchedUnloaded, ref.mask, e, in);
+                                        sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched, ref.mask, e, in);
                                 if (off < EXACT) return best;
                             }
                         }

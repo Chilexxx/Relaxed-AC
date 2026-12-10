@@ -55,9 +55,13 @@ dependencies {
     implementation(project(":common"))
     compileOnly("org.spigotmc:spigot-api:$mcVersion-R0.1-SNAPSHOT")
     compileOnly(fileTree(vanillaDir.map { it.dir("jars") }) { include("*.jar") }.builtBy(prepareVanilla))
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.compileJava { dependsOn(prepareVanilla) }
+
+tasks.test { useJUnitPlatform() }
 
 tasks.processResources {
     val props = mapOf("version" to project.version, "mcVersion" to mcVersion)

@@ -1,0 +1,424 @@
+package dev.relaxedac.common.cortex;
+
+import dev.relaxedac.common.util.StatMath;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Cortex for one player. <b>Not thread-safe:</b> the platform must serialise all calls for a player
+ * (e.g. run them on that player's Netty/event thread or a per-player serial executor). Different players
+ * may run on different threads; shared state lives in {@link CortexEngine} and is thread-safe.
+ *
+ * <p>Units: client ticks for {@link #onRotation}, {@link #onSwing}, {@link #onAttack}; {@link System#nanoTime()}
+ * for everything else; angles in degrees; distances in blocks. See {@code common/CORTEX.md}.
+ */
+public final class PlayerCortex {
+    /** {@link #onRotation} flag: server-forced rotation (teleport, look-at, respawn) — never evidence. */
+    public static final int FORCED = 1;
+    /** {@link #onRotation} flag: the player is digging a block this tick (START_DESTROY until STOP/ABORT). */
+    public static final int DIGGING = 2;
+    /** {@link #onRotation} flag: the player is riding a vehicle. */
+    public static final int VEHICLE = 4;
+
+    private final CortexEngine engine;
+    private final PlayerProfile profile;
+    private final RotationTracker rotation;
+    private final XrayAnalyzer xray;
+    private final ClickAnalyzer clicks;
+    private final AimAnalyzer aim;
+    private final FishAnalyzer fish;
+    private final BotAnalyzer bot;
+    private final EdgeJumpAnalyzer edge;
+    private final FreecamAnalyzer freecam;
+    private final Analyzer[] analyzers = new Analyzer[Detector.COUNT];
+    private final double[] pCache = new double[Detector.COUNT];
+    private final String[] detailCache = new String[Detector.COUNT];
+    private final List<Finding> findings = new ArrayList<>();
+    private boolean bedrock;
+    private int ticksSinceActivity;
+
+    PlayerCortex(CortexEngine engine, PlayerProfile profile) {
+        this.engine = engine;
+        this.profile = profile;
+        if (profile.createdMillis == 0) profile.createdMillis = engine.wallMillis();
+        CortexConfig cfg = engine.config();
+        this.rotation = new RotationTracker(cfg.aimGridSamples);
+        this.xray = new XrayAnalyzer(this);
+        this.clicks = new ClickAnalyzer(this);
+        this.aim = new AimAnalyzer(this, rotation);
+        this.fish = new FishAnalyzer(this);
+        this.bot = new BotAnalyzer(this, rotation);
+        this.edge = new EdgeJumpAnalyzer(this);
+        this.freecam = new FreecamAnalyzer(this);
+        for (Analyzer a : List.of(xray, clicks, aim, fish, bot, edge, freecam)) analyzers[a.detector().ordinal()] = a;
+        Arrays.fill(pCache, 1.0);
+        refreshAll();
+    }
+
+    // ================================================================== events
+
+    /** Bedrock (Geyser) players: input-device dependent detectors (clicks, aim, bot rotations, edge) are off. */
+    public void setBedrock(boolean bedrock) {
+        this.bedrock = bedrock;
+    }
+
+    /** Call when the player joins (wall clock millis); used for activity patterns. */
+    public void onJoin(long wallMillis) {
+        profile.markActive(wallMillis);
+    }
+
+    /** Call when the player leaves: closes the mining session (its plan may still be probed/evaluated). */
+    public void onQuit() {
+        xray.closeSession();
+        fish.flushStillness();
+        bot.flushStillness();
+        contributePopulationRates();
+        profile.updatedMillis = engine.wallMillis();
+    }
+
+    /** One call per client tick without a combat target. See the full overload. */
+    public void onRotation(long clientTick, float yaw, float pitch, int flags) {
+        onRotation(clientTick, yaw, pitch, flags, -1, Float.NaN, Float.NaN, Float.NaN);
+    }
+
+    /**
+     * One call per client tick (movement packet / tick-end), with the rotation the client sent.
+     *
+     * @param clientTick   monotonically increasing client tick counter (count of tick-end packets)
+     * @param yaw          raw yaw as sent (unwrapped float, degrees)
+     * @param pitch        pitch as sent (degrees)
+     * @param flags        {@link #FORCED} | {@link #DIGGING} | {@link #VEHICLE}
+     * @param targetId     entity id of the current combat target, or -1 (last attacked entity within 6 blocks
+     *                     for 3 s, else the entity nearest the crosshair within 4.5 blocks and 30°)
+     * @param yawError     wrapped target-centre yaw minus player yaw (degrees), NaN without target
+     * @param pitchError   target-centre pitch minus player pitch (degrees), NaN without target
+     * @param hitboxRadius angular radius of the target hitbox (degrees, ≈ atan(0.3 / distance)), NaN if unknown
+     */
+    public void onRotation(long clientTick, float yaw, float pitch, int flags, int targetId, float yawError,
+                           float pitchError, float hitboxRadius) {
+        CortexConfig cfg = engine.config();
+        if (!cfg.enabled) return;
+        boolean learnGrid = targetId < 0 && (flags & (DIGGING | VEHICLE)) == 0;
+        rotation.update(clientTick, yaw, pitch, (flags & FORCED) != 0, learnGrid, cfg);
+        fish.onRotationTick(rotation.magnitude());
+        if (!bedrock) {
+            if (cfg.aimEnabled) aim.onTick(clientTick, flags, targetId, yawError, pitchError, hitboxRadius);
+            if (cfg.botEnabled) bot.onTick(flags, targetId >= 0);
+        }
+        if (++ticksSinceActivity >= 1200) {
+            ticksSinceActivity = 0;
+            profile.markActive(engine.wallMillis());
+        }
+    }
+
+    /** An arm swing that is a click (not one of the repeated swings while digging a block). */
+    public void onSwing(long clientTick) {
+        CortexConfig cfg = engine.config();
+        if (!cfg.enabled || !cfg.autoClickerEnabled || bedrock) return;
+        clicks.onSwing(clientTick);
+    }
+
+    /**
+     * An entity attack.
+     *
+     * @param yawError   target-centre yaw minus player yaw at the attack (degrees), NaN if unknown
+     * @param pitchError target-centre pitch minus player pitch (degrees), NaN if unknown
+     * @param reach      eye→hitbox distance (blocks); informational
+     * @param hitboxHit  the ray from the sent rotation intersects the (lag-compensated, expanded) hitbox
+     */
+    public void onAttack(long clientTick, int targetId, float yawError, float pitchError, double reach,
+                         boolean hitboxHit) {
+        CortexConfig cfg = engine.config();
+        if (!cfg.enabled || bedrock || !cfg.aimEnabled) return;
+        aim.onAttack(clientTick, targetId, yawError, pitchError, hitboxHit);
+    }
+
+    public void onBlockBreak(BlockBreak b) {
+        CortexConfig cfg = engine.config();
+        if (!cfg.enabled) return;
+        profile.markActive(engine.wallMillis());
+        if (cfg.xrayEnabled) xray.onBreak(b);
+        if (cfg.botEnabled && !bedrock) bot.onBreak(b);
+    }
+
+    public void onFishCast(long nanoTime) {
+        if (enabled(Detector.AUTO_FISH)) fish.onCast(nanoTime);
+    }
+
+    /** Server-side bite: the moment the fish is hooked (bobber pulled under). */
+    public void onFishBite(long nanoTime) {
+        if (enabled(Detector.AUTO_FISH)) fish.onBite(nanoTime);
+    }
+
+    /** Reel-in packet received. {@code rttMillis}: latest measured round-trip time, or -1. */
+    public void onFishReel(long nanoTime, int rttMillis) {
+        if (!enabled(Detector.AUTO_FISH)) return;
+        profile.markActive(engine.wallMillis());
+        fish.onReel(nanoTime, rttMillis);
+    }
+
+    public void onJump(JumpSample j) {
+        if (enabled(Detector.EDGE_JUMP) && !bedrock) edge.onJump(j);
+    }
+
+    public void onInteraction(Interaction i) {
+        if (enabled(Detector.FREECAM)) freecam.onInteraction(i);
+    }
+
+    private boolean enabled(Detector d) {
+        return engine.config().enabled(d);
+    }
+
+    // ================================================================== x-ray plans
+
+    /** Next probe plan for a closed mining session, or null. Call on the player's thread. */
+    public XrayTrialPlan pollXrayPlan() {
+        return xray.poll();
+    }
+
+    /**
+     * Like {@link #pollXrayPlan()}, but first closes the current mining session if the player has not broken a
+     * block for {@link CortexConfig#xraySessionGapMillis} — call this periodically (e.g. every few seconds).
+     */
+    public XrayTrialPlan pollXrayPlan(long nanoNow) {
+        xray.closeIfStale(nanoNow);
+        return xray.poll();
+    }
+
+    public int pendingXrayPlans() {
+        return xray.pendingCount();
+    }
+
+    /** Force-closes the current mining session (world change, quit, long idle). */
+    public void endMiningSession() {
+        xray.closeSession();
+    }
+
+    /** Evaluates a fully filled plan. Call on the player's thread. */
+    public XrayResult evaluateXray(XrayTrialPlan plan) {
+        return xray.evaluatePlan(plan);
+    }
+
+    public XrayResult lastXrayResult() {
+        return xray.lastResult();
+    }
+
+    // ================================================================== outputs
+
+    /** Findings since the last call (oldest first). */
+    public List<Finding> drainFindings() {
+        if (findings.isEmpty()) return List.of();
+        List<Finding> out = List.copyOf(findings);
+        findings.clear();
+        return out;
+    }
+
+    /** Combiner probability that the player cheats (0..1), at least the imported network suspicion. */
+    public double suspicion() {
+        return Math.max(engine.model().predict(features()), profile.externalSuspicion);
+    }
+
+    /** Current p-value (or p-equivalent) of a detector; 1 when there is no evidence. */
+    public double pValue(Detector d) {
+        return pCache[d.ordinal()];
+    }
+
+    public String explain(Detector d) {
+        String s = detailCache[d.ordinal()];
+        return s == null ? "no data" : s;
+    }
+
+    /** Multi-line staff report. */
+    public String report() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Cortex ").append(profile.player()).append(" suspicion ").append(CortexStats.f2(suspicion()))
+                .append(profile.confirmedCheater ? " [confirmed]" : "").append('\n');
+        for (Detector d : Detector.values()) {
+            sb.append("  ").append(d.type).append(": p=").append(CortexStats.fmtP(pCache[d.ordinal()]))
+                    .append(" vl=").append(CortexStats.f1(profile.vl[d.ordinal()])).append(" — ")
+                    .append(explain(d)).append('\n');
+        }
+        return sb.toString();
+    }
+
+    public UUID id() {
+        return profile.player;
+    }
+
+    /** Detached deep copy, safe to hand to an async thread for saving. */
+    public PlayerProfile exportProfile() {
+        profile.updatedMillis = engine.wallMillis();
+        return profile.copy();
+    }
+
+    /**
+     * Imports the Cortex-relevant fields of a {@code NetMessage.ProfileLoad}. The x-ray Fisher statistic is
+     * adopted when the network has seen more sessions than this profile (it is cumulative across zones).
+     * Imported values alone never satisfy the x-ray flag gates (those need locally verified sessions).
+     */
+    public void importNetwork(double suspicion, Map<String, Double> checkVl, double xrayChiSquare, int xrayTrials,
+                              double combatScore) {
+        if (xrayTrials > profile.xrayTrials && Double.isFinite(xrayChiSquare) && xrayChiSquare >= 0) {
+            profile.xrayFisherSum = xrayChiSquare;
+            profile.xrayTrials = xrayTrials;
+        }
+        if (checkVl != null) {
+            for (Detector d : Detector.values()) {
+                Double v = checkVl.get(d.vlKey());
+                if (v != null && Double.isFinite(v)) profile.vl[d.ordinal()] = Math.max(profile.vl[d.ordinal()], v);
+            }
+        }
+        if (Double.isFinite(suspicion)) profile.externalSuspicion = StatMath.clamp(suspicion, 0, 1);
+        if (Double.isFinite(combatScore)) profile.externalCombatScore = Math.max(0, combatScore);
+        refresh(xray);
+    }
+
+    /** Values for {@code NetMessage.ProfileSync} (cumulative). */
+    public NetProfile networkSnapshot() {
+        Map<String, Double> vls = new LinkedHashMap<>();
+        for (Detector d : Detector.values()) {
+            double v = profile.vl[d.ordinal()];
+            if (v > 0) vls.put(d.vlKey(), v);
+        }
+        double combatP = Math.min(1, 2 * Math.min(pCache[Detector.AUTO_CLICKER.ordinal()], pCache[Detector.AIM.ordinal()]));
+        double combat = Math.max(CortexStats.evidence(combatP, 30), profile.externalCombatScore);
+        return new NetProfile(suspicion(), vls, profile.xrayFisherSum, profile.xrayTrials, combat);
+    }
+
+    /**
+     * Staff verdict. Trains the combiner (bounded step) on this player's current evidence. {@code true} marks
+     * the player confirmed (never feeds baselines again); {@code false} clears accumulated evidence.
+     */
+    public void verdict(boolean cheating) {
+        refreshAll();
+        engine.model().train(features(), cheating, engine.config());
+        if (cheating) {
+            profile.confirmedCheater = true;
+        } else {
+            profile.confirmedCheater = false;
+            profile.clears++;
+            profile.clearEvidence();
+            Arrays.fill(pCache, 1.0);
+            refreshAll();
+        }
+    }
+
+    // ================================================================== internals used by analyzers
+
+    CortexEngine engine() {
+        return engine;
+    }
+
+    CortexConfig cfg() {
+        return engine.config();
+    }
+
+    PlayerProfile profile() {
+        return profile;
+    }
+
+    /** Model input vector (see {@link CortexModel#FEATURES}). */
+    double[] features() {
+        double[] x = new double[CortexModel.SIZE];
+        x[0] = 1;
+        for (int i = 0; i < Detector.COUNT; i++) x[CortexModel.EV_OFFSET + i] = CortexStats.evidence(pCache[i], 12) / 6;
+        x[8] = clampOrZero(profile.featureMean("xray.rateZ") / 4, -1, 1);
+        x[9] = profile.xrayTrials > 0 ? clampOrZero(profile.featureMean("xray.regularity"), 0, 1) : 0;
+        x[10] = clampOrZero(profile.featureMean("xray.beeline"), -1, 1);
+        x[11] = StatMath.clamp((profile.maxActiveHours24(engine.wallMillis()) - 16) / 8.0, 0, 1);
+        x[12] = clampOrZero(profile.featureMean("aim.constVelZ") / 4, -1, 1);
+        BernoulliEvidence hb = profile.bernoulli(AimAnalyzer.HITBOX);
+        x[13] = hb != null && hb.trials() >= 20 ? hb.rate() : 0;
+        return x;
+    }
+
+    private static double clampOrZero(double v, double lo, double hi) {
+        return Double.isNaN(v) ? 0 : StatMath.clamp(v, lo, hi);
+    }
+
+    boolean suspected() {
+        if (profile.confirmedCheater) return true;
+        for (double p : pCache) if (p <= engine.config().suspectedP) return true;
+        return suspicion() >= engine.config().suspectedThreshold;
+    }
+
+    /** Per-player aggregate + population baseline (population only while not suspected). */
+    void observeFeature(String key, double value) {
+        if (!Double.isFinite(value)) return;
+        profile.feature(key).add(value);
+        if (!suspected()) engine.baselines().observe(key, value);
+    }
+
+    void observePlayer(String key, double value) {
+        if (Double.isFinite(value)) profile.feature(key).add(value);
+    }
+
+    void observePopulation(String key, double value) {
+        if (Double.isFinite(value) && !suspected()) engine.baselines().observe(key, value);
+    }
+
+    Analyzer.SubTest bernTest(String key, double prior, long minTrials, long minHits) {
+        CortexConfig cfg = engine.config();
+        BernoulliEvidence b = profile.bernoulli(key);
+        double r0 = engine.baselines().adaptiveNullRate(key, prior, cfg.populationMinPlayers, cfg.populationSdMult);
+        if (b == null) return new Analyzer.SubTest(key, 1, 0, 0, r0);
+        return new Analyzer.SubTest(key, b.p(r0, minTrials, minHits), b.hits(), b.trials(), r0);
+    }
+
+    Analyzer.SubTest diffTest(String key, double floor, long minBaseline, long minExposed, long minHits) {
+        DiffEvidence d = profile.differential(key);
+        if (d == null) return new Analyzer.SubTest(key, 1, 0, 0, floor);
+        String k = key + " (baseline " + d.baselineHits() + "/" + d.baselineTrials() + ")";
+        return new Analyzer.SubTest(k, d.p(floor, minBaseline, minExposed, minHits), d.exposedHits(),
+                d.exposedTrials(), d.nullRate(floor));
+    }
+
+    private void refresh(Analyzer a) {
+        Analyzer.Evaluation ev = a.evaluate();
+        int i = a.detector().ordinal();
+        pCache[i] = ev.p();
+        detailCache[i] = ev.details();
+    }
+
+    private void refreshAll() {
+        for (Analyzer a : analyzers) refresh(a);
+    }
+
+    /** Re-evaluates a detector and emits a finding if every gate passes. */
+    void check(Analyzer a) {
+        Analyzer.Evaluation ev = a.evaluate();
+        Detector d = a.detector();
+        int i = d.ordinal();
+        pCache[i] = ev.p();
+        detailCache[i] = ev.details();
+        CortexConfig cfg = engine.config();
+        if (!cfg.enabled(d) || !ev.eligible() || !(ev.p() <= cfg.flagP(d))) return;
+        double confidence = engine.model().predict(features());
+        if (confidence < cfg.minConfidence) return;
+        long now = engine.wallMillis();
+        if (profile.lastFlagMillis[i] > 0) {
+            if (now - profile.lastFlagMillis[i] < cfg.findingCooldownMillis) return;
+            if (ev.p() > profile.lastFlagP[i] * cfg.reflagFactor) return;
+        }
+        double vl = cfg.vl(d) * confidence;
+        profile.vl[i] += vl;
+        profile.lastFlagMillis[i] = now;
+        profile.lastFlagP[i] = ev.p();
+        profile.updatedMillis = now;
+        String details = "p=" + CortexStats.fmtP(ev.p()) + " conf=" + CortexStats.f2(confidence) + " | " + ev.details();
+        findings.add(new Finding("Cortex", d.type, "cortex", d, confidence, vl, ev.p(), details, now));
+    }
+
+    /** Per-player long-run hit rates feed the population null-rate adaptation (only raises null rates). */
+    private void contributePopulationRates() {
+        if (suspected()) return;
+        for (Map.Entry<String, BernoulliEvidence> e : profile.bernoulli.entrySet()) {
+            if (e.getValue().trials() >= 30) engine.baselines().observe("rate." + e.getKey(), e.getValue().rate());
+        }
+    }
+}

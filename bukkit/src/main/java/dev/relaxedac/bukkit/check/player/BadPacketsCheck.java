@@ -171,7 +171,8 @@ public final class BadPacketsCheck extends Check {
 
     /** End of a tick: the 20-tick position reminder must have fired. */
     public void afterTick(TickData t) {
-        if (!strict() || player.vehicleId() >= 0 || !sentKnown) return;
+        // LocalPlayer#tick (and its position reminder) only runs once the client has loaded the level
+        if (!strict() || player.vehicleId() >= 0 || !sentKnown || !player.clientLoaded()) return;
         if (!t.hasPos) {
             reminder++;
             if (reminder >= 20) {

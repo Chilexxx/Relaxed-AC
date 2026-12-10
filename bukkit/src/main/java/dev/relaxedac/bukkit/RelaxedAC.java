@@ -311,7 +311,9 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     }
 
     public void applyProfile(RacPlayer rp, NetMessage.ProfileLoad load) {
-        if (load.protocolVersion() > 0 && !getConfig().getBoolean("testing.force-strict", false)) rp.setNativeProtocol(load.protocolVersion() == net.minecraft.SharedConstants.getProtocolVersion());
+        if (load.protocolVersion() > 0 && !getConfig().getBoolean("testing.force-strict", false)) {
+            rp.setClientProtocol(load.protocolVersion(), load.protocolVersion() == net.minecraft.SharedConstants.getProtocolVersion());
+        }
         PlayerCortex pc = rp.cortex().cortex();
         if (pc != null) pc.importNetwork(load.suspicion(), load.checkVl(), load.xrayChiSquare(), load.xrayTrials(), load.combatScore());
     }

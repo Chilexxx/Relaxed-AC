@@ -32,6 +32,8 @@ public final class MovementProcessor {
     static final double EXACT = 1.0E-5;
     /** Offsets below this are accepted without counting towards the buffer. */
     static final double TOLERANCE = 1.0E-4;
+    /** Translated modern clients: protocol translation can round positions and reorder a few packets. */
+    static final double TOLERANT_OFFSET = 0.03;
 
     private final RacPlayer p;
     private final PlayerSimulator sim;
@@ -105,6 +107,7 @@ public final class MovementProcessor {
             lastX = body.x;
             lastY = body.y;
             lastZ = body.z;
+            lastTeleportTick = p.clientTicks();
             expectEcho = true;
             pendingSetback = false;
             ticksWithoutPos = 0;
@@ -115,6 +118,10 @@ public final class MovementProcessor {
     }
 
     public boolean hasPendingTeleport() { return !teleports.isEmpty(); }
+
+    private int lastTeleportTick = -1000;
+
+    public int ticksSinceTeleport() { return p.clientTicks() - lastTeleportTick; }
 
     /** Consumes the PosRot the client sends right after accepting a teleport. */
     public boolean consumeEcho() {
@@ -154,7 +161,7 @@ public final class MovementProcessor {
         }
 
         boolean skip = !initialized || !p.clientLoaded() || p.vehicleId() >= 0 || p.dead() || p.sleeping()
-                || p.compensated().env().spectator || p.exempt() || !p.strictMovement();
+                || p.compensated().env().spectator || p.exempt() || !p.predicts();
         if (skip) {
             resync(d);
             return out;
@@ -208,7 +215,8 @@ public final class MovementProcessor {
         if (graceTicks > 0) graceTicks--;
 
         double offset = best.offset;
-        if (offset <= TOLERANCE || uncertainTick) {
+        double tolerance = p.strictMovement() ? TOLERANCE : TOLERANT_OFFSET;
+        if (offset <= tolerance || uncertainTick) {
             accept(best.body, d);
         } else {
             String type = classify(best.body, d, best.mask);
@@ -455,6 +463,15 @@ public final class MovementProcessor {
         return String.format(Locale.ROOT, "offset=%.6f cand=%s ground=%s pose=%s v=%s avg=%.1fus",
                 lastOffset, lastCandidate, body.onGround, body.pose, body.delta,
                 simCount == 0 ? 0.0 : simNanos / 1000.0 / simCount);
+    }
+
+    /** Setback to an explicit safe position (envelope checks for clients without 1:1 prediction). */
+    public void requestSetbackTo(double x, double y, double z) {
+        if (!initialized || pendingSetback || !allowSetback()) return;
+        PlayerBody b = body.clone();
+        b.setPos(x, y, z);
+        b.delta = Vec3d.ZERO;
+        setback(b);
     }
 
     /** A check asked for a setback (timer, envelope): send the player back to the last legit state. */

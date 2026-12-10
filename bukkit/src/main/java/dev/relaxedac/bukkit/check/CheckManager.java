@@ -68,7 +68,7 @@ public final class CheckManager {
     public void afterTick(TickData t) {
         simulation.afterTick();
         groundSpoof.afterTick();
-        if (!player.strictMovement()) lenient.onTick(t);
+        if (!player.predicts()) lenient.onTick(t);
         world.afterTick(t);
         combat.afterTick(t);
         inventory.afterTick(t);

@@ -165,10 +165,30 @@ public final class RacPlayer {
         return strict && !bedrock;
     }
 
-    /** The proxy reported the client's real protocol: translated clients get the lenient checks. */
-    public void setNativeProtocol(boolean isNative) {
+    /** Protocol 768 = Java 1.21.2: from here on movement physics, input and tick-end packets match 26.2. */
+    public static final int MODERN_PROTOCOL = 768;
+    private volatile int clientProtocol = -1;
+
+    /** The proxy reported the client's real protocol (ViaVersion on the proxy). */
+    public void setClientProtocol(int protocol, boolean isNative) {
+        clientProtocol = protocol;
         strict = strict && isNative;
         strictPendingUntil = 0;
+    }
+
+    /**
+     * Movement is predicted with the physics engine: exactly for native clients, and with a small
+     * tolerance for modern Java clients behind a translator (1.21.2+ share 26.2's movement code).
+     * Bedrock and older clients get envelope checks only.
+     */
+    public boolean predicts() {
+        if (strictMovement()) return true;
+        return tolerant();
+    }
+
+    /** Modern Java client behind a translator: predicted with tolerance, no packet-structure rules. */
+    public boolean tolerant() {
+        return !bedrock && !strictMovement() && strictPendingUntil == 0 && clientProtocol >= MODERN_PROTOCOL && tickEndMode;
     }
 
     public void awaitProtocol(long millis) {
@@ -188,8 +208,15 @@ public final class RacPlayer {
     public TickData tickData() { return tick; }
     private long loadDeadline = System.nanoTime() + 5_000_000_000L;
 
-    /** Client finished loading the level (or the vanilla 60-tick timeout would have passed). */
-    public boolean clientLoaded() { return clientLoaded || System.nanoTime() > loadDeadline; }
+    /**
+     * The client finished loading the level ({@code ServerboundPlayerLoadedPacket}). Until then a vanilla
+     * client does not tick its player at all (no physics, no movement packets). Clients that never send
+     * it (translators, bots) are treated as loaded after a timeout; they only get lenient checks anyway.
+     */
+    public boolean clientLoaded() {
+        if (clientLoaded) return true;
+        return !strictMovement() && System.nanoTime() > loadDeadline;
+    }
     public int vehicleId() { return vehicleId; }
     public boolean vehicleStable() { return vehicleChanges == 0; }
     public boolean vehicleConfirmedAbsent() { return vehicleId < 0 && vehicleChanges == 0; }
@@ -406,6 +433,9 @@ public final class RacPlayer {
                     }
                 }
                 checks.afterTick(tick);
+                if (!predicts() && checks.lenient.groundOverride == 0 && moveIndex >= 0 && out[moveIndex] != null && move != null) {
+                    out[moveIndex] = withGround(move, false);
+                }
                 if (checks.combat.cancelAttacks) {
                     for (int i = 0; i < out.length; i++) if (out[i] instanceof ServerboundAttackPacket) out[i] = null;
                 }

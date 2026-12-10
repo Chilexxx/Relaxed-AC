@@ -74,7 +74,17 @@ public final class TimerCheck extends Check {
         if (worst >= config().num("min-excess-ticks", 1.0)) {
             double secs = (now - sampleSent[worstIdx]) / 1.0E9;
             long n = ticks - sampleTick[worstIdx];
-            double speed = n / Math.max(0.05, secs * (1000.0 / msPerTick));
+            // report the current speed (window of ~2 s), not the average since the window started
+            int recent = worstIdx;
+            for (int k = size - 1; k >= 0; k--) {
+                int i = (head + k) % SAMPLES;
+                if (now - sampleSent[i] >= 2_000_000_000L) {
+                    recent = i;
+                    break;
+                }
+            }
+            double rSecs = Math.max(0.05, (now - sampleSent[recent]) / 1.0E9);
+            double speed = (ticks - sampleTick[recent]) / (rSecs * (1000.0 / msPerTick));
             boolean sb = flag("Speed", Math.min(5.0, worst), String.format(Locale.ROOT,
                     "%d ticks in %.2fs (max %.0f) ~%.2fx", n, secs, secs * (1000.0 / msPerTick) + CATCH_UP_SLACK, speed));
             // consume the excess so one burst is one flag

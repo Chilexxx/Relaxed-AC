@@ -163,6 +163,7 @@ public final class MovementProcessor {
         long t0 = System.nanoTime();
         Compensated comp = p.compensated();
         comp.applyCertain(body);
+        PlayerBody before = body.clone();
         List<Compensated.Change> uncertain = comp.uncertain();
         PlayerEnv env = comp.env();
         PlayerEnv envMaybe = comp.maybeEnv(uncertain);
@@ -220,6 +221,15 @@ public final class MovementProcessor {
             accept(best.body, d);
         }
 
+        if (!d.hasMove && !uncertainTick) {
+            p.checks().badPackets.missingStatus(best.body.onGround, best.body.horizontalCollision);
+        }
+        if (before.onGround) groundTicks++;
+        else groundTicks = 0;
+        if (before.onGround && best.input.jump && !best.body.onGround && best.body.delta.y() > 0 && !uncertainTick) {
+            reportJump(before, best);
+        }
+
         // Ground spoof: the server trusts onGround for fall damage; rewrite it to the simulated value.
         if (d.hasMove && d.onGround != best.body.onGround && !uncertainTick) {
             if (p.checks().groundSpoof.handle(d.onGround, best.body.onGround, best.body.fallDistance)) {
@@ -253,6 +263,27 @@ public final class MovementProcessor {
         double off = offset(b, d);
         boolean unc = sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched;
         return new Candidate(b, label(mask), off, unc, mask, e, in);
+    }
+
+    private int groundTicks;
+
+    /** Auto-parkour evidence: how many ticks later the player would have walked off the edge without jumping. */
+    private void reportJump(PlayerBody before, Candidate best) {
+        int walkOff = 3;
+        PlayerBody b = before.clone();
+        TickInput in = best.input.clone();
+        in.jump = false;
+        for (int i = 0; i < 3; i++) {
+            CollisionWorld w = p.collisionWorld();
+            sim.tick(b, in, best.env, w);
+            in.wasJumping = false;
+            if (!b.onGround) {
+                walkOff = i;
+                break;
+            }
+        }
+        double speed = Math.hypot(best.body.delta.x(), best.body.delta.z());
+        p.cortex().onJump(walkOff, groundTicks, Double.NaN, speed, best.input.shift);
     }
 
     private Candidate bruteForce(TickData d, TickInput base, Candidate ref, PlayerEnv env, PlayerEnv envMaybe,
@@ -424,6 +455,11 @@ public final class MovementProcessor {
         return String.format(Locale.ROOT, "offset=%.6f cand=%s ground=%s pose=%s v=%s avg=%.1fus",
                 lastOffset, lastCandidate, body.onGround, body.pose, body.delta,
                 simCount == 0 ? 0.0 : simNanos / 1000.0 / simCount);
+    }
+
+    /** A check asked for a setback (timer, envelope): send the player back to the last legit state. */
+    public void requestSetback() {
+        if (initialized && !pendingSetback && allowSetback()) setback(body);
     }
 
     public Box box() {

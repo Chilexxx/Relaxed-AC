@@ -32,6 +32,11 @@ public final class EntityTracker {
         public int lerpTicks;
         public int vehicleId = -1;
         public boolean removedPending;
+        // vehicle-relevant synced state (NaN / false until the server sends it)
+        public double movementSpeed = Double.NaN, jumpStrength = Double.NaN, stepHeight = Double.NaN, flyingSpeed = Double.NaN,
+                scale = Double.NaN;
+        public boolean saddled, harnessed, baby, noGravity;
+        public boolean firework;
 
         Tracked(int id, String type, float width, float height, double x, double y, double z) {
             this.id = id;
@@ -133,9 +138,14 @@ public final class EntityTracker {
 
     /** Collidable entity boxes near an area (boats, shulkers, happy ghasts) for the physics engine. */
     public List<Box> collidersNear(Box area, int selfVehicle) {
+        return collidersNear(area, selfVehicle, Integer.MIN_VALUE);
+    }
+
+    /** Collidable entity boxes near an area, excluding the player's vehicle and one more entity. */
+    public List<Box> collidersNear(Box area, int selfVehicle, int exclude) {
         List<Box> out = null;
         for (Tracked t : entities.values()) {
-            if (!t.collidable || t.id == selfVehicle) continue;
+            if (!t.collidable || t.id == selfVehicle || t.id == exclude) continue;
             Box b = t.possibleBox();
             if (!b.intersects(area.inflate(2.0))) continue;
             if (out == null) out = new ArrayList<>(2);

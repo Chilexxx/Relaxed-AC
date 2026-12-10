@@ -1,0 +1,246 @@
+package dev.relaxedac.bukkit.data;
+
+import dev.relaxedac.bukkit.check.world.WorldChecks;
+import dev.relaxedac.bukkit.compensation.EntityTracker;
+import dev.relaxedac.bukkit.engine.math.Box;
+import dev.relaxedac.bukkit.engine.player.PlayerBody;
+import dev.relaxedac.bukkit.nms.VanillaData;
+import dev.relaxedac.common.cortex.BlockBreak;
+import dev.relaxedac.common.cortex.Finding;
+import dev.relaxedac.common.cortex.Interaction;
+import dev.relaxedac.common.cortex.JumpSample;
+import dev.relaxedac.common.cortex.PlayerCortex;
+import dev.relaxedac.common.cortex.XrayTrialPlan;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Feeds the per-player Cortex model from the Netty thread (Cortex is single-threaded per player) and
+ * turns its findings into flags. All angles are computed from the exact crosshair origin and rotation
+ * of the tick, the same values the client used.
+ */
+public final class CortexBridge {
+    private final RacPlayer p;
+    private final PlayerCortex pc;
+
+    private boolean digging;
+    private long digStartNanos = -1;
+    private float digCenterError = Float.NaN;
+    private int lastTarget = -1;
+    private long lastTargetTick = -1000;
+    private int stationaryTicks;
+    private double sx, sy, sz;
+    private boolean forcedRotation;
+
+    public CortexBridge(RacPlayer p, PlayerCortex pc) {
+        this.p = p;
+        this.pc = pc;
+    }
+
+    public PlayerCortex cortex() { return pc; }
+
+    private boolean on() { return pc != null; }
+
+    private long tick() { return p.clientTicks(); }
+
+    // ------------------------------------------------------------------------------------------
+    // events from checks (Netty thread)
+    // ------------------------------------------------------------------------------------------
+
+    public void onDigStart(int x, int y, int z, int state) {
+        if (!on()) return;
+        digging = true;
+        digStartNanos = System.nanoTime();
+        digCenterError = (float) angleTo(x + 0.5, y + 0.5, z + 0.5);
+        interaction(Interaction.Kind.BLOCK_BREAK_START, x, y, z);
+    }
+
+    public void onDigFinish(int x, int y, int z, int state, int ticks, boolean legit) {
+        digging = false;
+    }
+
+    public void onPlace(int x, int y, int z, int face) {
+        if (!on()) return;
+        interaction(Interaction.Kind.BLOCK_PLACE, x, y, z);
+    }
+
+    public void onHiddenInteraction(int x, int y, int z) {
+    }
+
+    public void onContainerOpen(int x, int y, int z) {
+        if (!on()) return;
+        interaction(Interaction.Kind.CONTAINER_OPEN, x, y, z);
+    }
+
+    public void onAttack(int id) {
+        if (!on()) return;
+        EntityTracker.Tracked t = p.entities().get(id);
+        if (t == null) return;
+        Box b = t.possibleBox();
+        double[] err = errorsTo(b.centerX(), b.centerY(), b.centerZ());
+        double reach = Math.sqrt(b.distanceToSqr(eyeX(), eyeY(), eyeZ()));
+        boolean hit = rayHits(b);
+        pc.onAttack(tick(), id, err[0], err[1], reach, hit);
+        lastTarget = id;
+        lastTargetTick = tick();
+        Vec3 c = new Vec3(b.centerX(), b.centerY(), b.centerZ());
+        boolean los = visible(b);
+        pc.onInteraction(new Interaction(System.nanoTime(), Interaction.Kind.ENTITY_ATTACK, los, angleTo(c.x, c.y, c.z),
+                c.distanceTo(new Vec3(eyeX(), eyeY(), eyeZ())), stationaryTicks >= 20, false));
+    }
+
+    public void onSwing() {
+        if (!on() || digging) return; // the client swings every tick while digging
+        pc.onSwing(tick());
+    }
+
+    public void onAimMiss(int id, double distance) {
+    }
+
+    public void onForcedRotation() { forcedRotation = true; }
+
+    public void onJump(int walkOffTicks, int groundTicks, double edgeDistance, double speed, boolean sneaking) {
+        if (!on()) return;
+        pc.onJump(new JumpSample(System.nanoTime(), walkOffTicks, groundTicks, edgeDistance, speed, sneaking));
+    }
+
+    public void onBlockBreak(BlockBreak b) {
+        if (!on()) return;
+        pc.onBlockBreak(new BlockBreak(b.nanoTime(), b.world(), b.dimension(), b.x(), b.y(), b.z(), b.blockClass(), b.faces(),
+                digStartNanos, digCenterError));
+    }
+
+    public void onFishCast() { if (on()) pc.onFishCast(System.nanoTime()); }
+
+    public void onFishBite() { if (on()) pc.onFishBite(System.nanoTime()); }
+
+    public void onFishReel() { if (on()) pc.onFishReel(System.nanoTime(), p.ping()); }
+
+    /** End of every client tick. */
+    public void afterTick(TickData t) {
+        if (!on()) return;
+        MovementProcessor m = p.movement();
+        if (Math.abs(m.lastX - sx) + Math.abs(m.lastY - sy) + Math.abs(m.lastZ - sz) < 1.0E-6) stationaryTicks++;
+        else stationaryTicks = 0;
+        sx = m.lastX;
+        sy = m.lastY;
+        sz = m.lastZ;
+        int flags = 0;
+        if (forcedRotation) flags |= PlayerCortex.FORCED;
+        if (digging) flags |= PlayerCortex.DIGGING;
+        if (p.vehicleId() >= 0) flags |= PlayerCortex.VEHICLE;
+        forcedRotation = false;
+        EntityTracker.Tracked target = selectTarget();
+        if (target == null) {
+            pc.onRotation(tick(), m.yaw, m.pitch, flags);
+        } else {
+            Box b = target.possibleBox();
+            double[] err = errorsTo(b.centerX(), b.centerY(), b.centerZ());
+            double dist = Math.max(0.3, Math.sqrt(b.distanceToSqr(eyeX(), eyeY(), eyeZ())));
+            double radius = Math.toDegrees(Math.atan(target.width / 2.0 / dist));
+            pc.onRotation(tick(), m.yaw, m.pitch, flags, target.id, err[0], err[1], radius);
+        }
+    }
+
+    /** Last attacked within 6 blocks in the last 3 s, else nearest to the crosshair within 4.5 blocks and 30 degrees. */
+    private EntityTracker.Tracked selectTarget() {
+        if (lastTarget >= 0 && tick() - lastTargetTick <= 60) {
+            EntityTracker.Tracked t = p.entities().get(lastTarget);
+            if (t != null && t.possibleBox().distanceToSqr(eyeX(), eyeY(), eyeZ()) <= 36.0) return t;
+        }
+        EntityTracker.Tracked best = null;
+        double bestAngle = 30.0;
+        for (EntityTracker.Tracked t : p.entities().all()) {
+            if (!t.living || t.id == p.entityId()) continue;
+            Box b = t.possibleBox();
+            if (b.distanceToSqr(eyeX(), eyeY(), eyeZ()) > 4.5 * 4.5) continue;
+            double a = angleTo(b.centerX(), b.centerY(), b.centerZ());
+            if (a < bestAngle) {
+                bestAngle = a;
+                best = t;
+            }
+        }
+        return best;
+    }
+
+    /** Drains findings into the alert pipeline; also advances x-ray plans. Called once per second. */
+    public void everySecond() {
+        if (!on()) return;
+        for (Finding f : pc.drainFindings()) p.checks().cortex.onFinding(f);
+        XrayTrialPlan plan = pc.pollXrayPlan(System.nanoTime());
+        if (plan != null) p.plugin().xray().fill(p, plan);
+    }
+
+    public void evaluate(XrayTrialPlan plan) {
+        if (on()) pc.evaluateXray(plan);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // geometry
+    // ------------------------------------------------------------------------------------------
+
+    private double eyeX() { return p.movement().lastX; }
+
+    private double eyeZ() { return p.movement().lastZ; }
+
+    private double eyeY() {
+        PlayerBody b = p.movement().body;
+        return p.movement().lastY + b.pose.eye((float) p.compensated().env().scale);
+    }
+
+    private double angleTo(double x, double y, double z) {
+        Vec3 look = WorldChecks.lookVector(p.movement().yaw, p.movement().pitch);
+        double dx = x - eyeX(), dy = y - eyeY(), dz = z - eyeZ();
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1.0E-6) return 0;
+        double dot = (look.x * dx + look.y * dy + look.z * dz) / len;
+        return Math.toDegrees(Math.acos(Math.max(-1.0, Math.min(1.0, dot))));
+    }
+
+    /** {wrapped yaw error, pitch error} from the player's rotation to the point. */
+    private double[] errorsTo(double x, double y, double z) {
+        double dx = x - eyeX(), dy = y - eyeY(), dz = z - eyeZ();
+        double yaw = Math.toDegrees(Math.atan2(dz, dx)) - 90.0;
+        double pitch = -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)));
+        double yawErr = MovementProcessor.wrap(yaw - p.movement().yaw);
+        return new double[]{yawErr, pitch - p.movement().pitch};
+    }
+
+    private boolean rayHits(Box b) {
+        Vec3 look = WorldChecks.lookVector(p.movement().yaw, p.movement().pitch);
+        return b.inflate(0.1).rayIntersect(eyeX(), eyeY(), eyeZ(), look.x, look.y, look.z, 8.0) >= 0;
+    }
+
+    private void interaction(Interaction.Kind kind, int x, int y, int z) {
+        Box box = new Box(x, y, z, x + 1, y + 1, z + 1);
+        boolean los = visibleBlock(x, y, z);
+        double cx = x + 0.5, cy = y + 0.5, cz = z + 0.5;
+        double dist = Math.sqrt((cx - eyeX()) * (cx - eyeX()) + (cy - eyeY()) * (cy - eyeY()) + (cz - eyeZ()) * (cz - eyeZ()));
+        pc.onInteraction(new Interaction(System.nanoTime(), kind, los, angleTo(cx, cy, cz), dist, stationaryTicks >= 20, false));
+    }
+
+    /** Generous line of sight: any of centre, face centres or corners visible, ignoring see-through blocks. */
+    private boolean visibleBlock(int x, int y, int z) {
+        double[][] pts = samplePoints(x + 0.02, y + 0.02, z + 0.02, x + 0.98, y + 0.98, z + 0.98);
+        for (double[] pt : pts) {
+            if (VanillaData.visible(p.world(), p.world().minY(), p.world().maxY(), eyeX(), eyeY(), eyeZ(), pt[0], pt[1], pt[2], x, y, z)) return true;
+        }
+        return false;
+    }
+
+    private boolean visible(Box b) {
+        double[][] pts = samplePoints(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
+        for (double[] pt : pts) {
+            if (VanillaData.visible(p.world(), p.world().minY(), p.world().maxY(), eyeX(), eyeY(), eyeZ(), pt[0], pt[1], pt[2],
+                    Integer.MIN_VALUE, 0, 0)) return true;
+        }
+        return false;
+    }
+
+    private static double[][] samplePoints(double x0, double y0, double z0, double x1, double y1, double z1) {
+        double cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+        return new double[][]{
+                {cx, cy, cz},
+                {x0, cy, cz}, {x1, cy, cz}, {cx, y0, cz}, {cx, y1, cz}, {cx, cy, z0}, {cx, cy, z1},
+                {x0, y0, z0}, {x1, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x0, y0, z1}, {x1, y0, z1}, {x0, y1, z1}, {x1, y1, z1}};
+    }
+}

@@ -29,6 +29,7 @@ public final class CheckManager {
     public final WorldChecks world;
     public final CombatChecks combat;
     public final VehicleCheck vehicle;
+    public final CortexCheck cortex;
 
     public CheckManager(RacPlayer p) {
         this.player = p;
@@ -39,6 +40,7 @@ public final class CheckManager {
         badPackets = add(new BadPacketsCheck(p));
         inventory = add(new InventoryCheck(p));
         vehicle = add(new VehicleCheck(p));
+        cortex = add(new CortexCheck(p));
         world = new WorldChecks(p, this);
         combat = new CombatChecks(p, this);
     }
@@ -57,7 +59,9 @@ public final class CheckManager {
 
     /** Called right before the tick's packets are handled (client handleKeybinds happens first). */
     public void beforeTick() {
+        badPackets.beginTick();
         world.beforeTick();
+        combat.beforeTick();
     }
 
     /** Called after movement of the tick was processed (rotation and position of the tick are known). */
@@ -69,12 +73,15 @@ public final class CheckManager {
         combat.afterTick(t);
         inventory.afterTick(t);
         badPackets.afterTick(t);
+        player.cortex().afterTick(t);
     }
 
     public void everySecond() {
         for (Check c : all) c.decay();
         combat.everySecond();
         world.everySecond();
+        inventory.everySecond();
+        player.cortex().everySecond();
     }
 
     public double totalVl() {

@@ -57,6 +57,8 @@ public final class VanillaData {
     public static final int LIVING_FLAGS_ID;
     public static final int HEALTH_ID;
     public static final int FIREWORK_ATTACHED_ID;
+    public static final int BABY_ID;
+    public static final int NO_GRAVITY_ID;
     private static final Field MOVE_ENTITY_ID;
     public static final Identifier SPRINT_MODIFIER = Identifier.withDefaultNamespace("sprinting");
 
@@ -66,6 +68,8 @@ public final class VanillaData {
         LIVING_FLAGS_ID = accessorId(LivingEntity.class, "DATA_LIVING_ENTITY_FLAGS");
         HEALTH_ID = accessorId(LivingEntity.class, "DATA_HEALTH_ID");
         FIREWORK_ATTACHED_ID = accessorId(FireworkRocketEntity.class, "DATA_ATTACHED_TO_TARGET");
+        BABY_ID = accessorId(net.minecraft.world.entity.AgeableMob.class, "DATA_BABY_ID");
+        NO_GRAVITY_ID = accessorId(Entity.class, "DATA_NO_GRAVITY");
         try {
             MOVE_ENTITY_ID = ClientboundMoveEntityPacket.class.getDeclaredField("entityId");
             MOVE_ENTITY_ID.setAccessible(true);
@@ -196,12 +200,17 @@ public final class VanillaData {
 
     /** Item properties that matter to checks, per hotbar slot (0-8) and offhand (9). */
     public record ItemInfo(boolean empty, String id, float useSpeed, boolean useCanSprint, float riptide,
-                           Tool tool, AttackRange attackRange, boolean food, boolean usable, ItemStack stack) {
-        public static final ItemInfo EMPTY = new ItemInfo(true, "minecraft:air", 0.2F, false, 0, null, null, false, false, ItemStack.EMPTY);
+                           Tool tool, AttackRange attackRange, boolean food, boolean usable, boolean piercing, ItemStack stack) {
+        public static final ItemInfo EMPTY = new ItemInfo(true, "minecraft:air", 0.2F, false, 0, null, null, false, false, false, ItemStack.EMPTY);
     }
 
     public record Snapshot(ItemInfo[] hand, boolean canGlide, boolean leatherBoots, int food, long time) {
+        public static final Snapshot EMPTY = new Snapshot(new ItemInfo[0], false, false, 20, 0L);
+
         public ItemInfo slot(int i) { return i >= 0 && i < hand.length ? hand[i] : ItemInfo.EMPTY; }
+
+        /** Taken within the last 250 ms (safe to judge item-dependent impossibilities on). */
+        public boolean fresh() { return System.nanoTime() - time < 250_000_000L && hand.length > 0; }
     }
 
     public static Snapshot snapshot(ServerPlayer sp) {
@@ -229,7 +238,8 @@ public final class VanillaData {
         }
         boolean usable = s.getUseDuration(sp) > 0;
         return new ItemInfo(false, BuiltInRegistries.ITEM.getKey(s.getItem()).toString(), ue.speedMultiplier(), ue.canSprint(),
-                riptide, s.get(DataComponents.TOOL), s.get(DataComponents.ATTACK_RANGE), s.has(DataComponents.FOOD), usable, s);
+                riptide, s.get(DataComponents.TOOL), s.get(DataComponents.ATTACK_RANGE), s.has(DataComponents.FOOD), usable,
+                s.has(DataComponents.PIERCING_WEAPON), s);
     }
 
     public static InteractionHand otherHand(InteractionHand h) {
@@ -324,6 +334,21 @@ public final class VanillaData {
         BlockHitResult r = level.clip(new ClipContext(new Vec3(fx, fy, fz), new Vec3(tx, ty, tz), ClipContext.Block.OUTLINE,
                 ClipContext.Fluid.NONE, CollisionContext.empty()));
         return r.getType() == HitResult.Type.MISS ? null : r;
+    }
+
+    /**
+     * Generous line of sight from an eye to a point: blocked only by blocks with a visual shape (glass,
+     * leaves and other see-through blocks do not block). The target block itself never blocks.
+     */
+    public static boolean visible(BlockView view, int minY, int maxY, double fx, double fy, double fz,
+                                  double tx, double ty, double tz, int bx, int by, int bz) {
+        ReplicaGetter g = new ReplicaGetter(view, minY, maxY - minY);
+        BlockHitResult r = g.clip(new ClipContext(new Vec3(fx, fy, fz), new Vec3(tx, ty, tz), ClipContext.Block.VISUAL,
+                ClipContext.Fluid.NONE, CollisionContext.empty()));
+        if (g.touchedUnloaded) return true;
+        if (r.getType() == HitResult.Type.MISS) return true;
+        BlockPos hp = r.getBlockPos();
+        return hp.getX() == bx && hp.getY() == by && hp.getZ() == bz;
     }
 
     // ------------------------------------------------------------------------------------------

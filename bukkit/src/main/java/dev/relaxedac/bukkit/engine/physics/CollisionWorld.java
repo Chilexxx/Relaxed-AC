@@ -33,7 +33,7 @@ public final class CollisionWorld {
 
     private final BlockView view;
     private final BlockTable table;
-    private final List<Box> entityBoxes;
+    private List<Box> entityBoxes;
 
     // collision context (EntityCollisionContext)
     private double entityBottom;
@@ -54,6 +54,12 @@ public final class CollisionWorld {
     }
 
     public BlockView view() { return view; }
+
+    /** Replaces the entity collision boxes (boats, shulkers, happy ghasts) used by this world. */
+    public CollisionWorld withEntities(List<Box> boxes) {
+        this.entityBoxes = boxes == null ? List.of() : boxes;
+        return this;
+    }
     public BlockTable table() { return table; }
 
     public CollisionWorld context(double entityBottom, boolean descending, boolean canWalkOnPowderSnow, double fallDistance) {

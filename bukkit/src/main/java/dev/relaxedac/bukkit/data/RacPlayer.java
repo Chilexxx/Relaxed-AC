@@ -2,6 +2,8 @@ package dev.relaxedac.bukkit.data;
 
 import dev.relaxedac.bukkit.RelaxedAC;
 import dev.relaxedac.bukkit.check.CheckManager;
+import dev.relaxedac.bukkit.check.movement.TimerCheck;
+import dev.relaxedac.bukkit.check.player.BadPacketsCheck;
 import dev.relaxedac.bukkit.compensation.Compensated;
 import dev.relaxedac.bukkit.compensation.EntityTracker;
 import dev.relaxedac.bukkit.compensation.Latency;
@@ -14,25 +16,38 @@ import dev.relaxedac.bukkit.engine.world.ReplicaWorld;
 import dev.relaxedac.bukkit.engine.world.Section;
 import dev.relaxedac.bukkit.nms.Nms;
 import dev.relaxedac.bukkit.nms.VanillaData;
+import dev.relaxedac.common.cortex.PlayerCortex;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
-import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ClientboundPingPacket;
+import net.minecraft.network.protocol.common.ClientboundResourcePackPushPacket;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundPongPacket;
+import net.minecraft.network.protocol.common.ServerboundResourcePackPacket;
+import net.minecraft.network.protocol.common.custom.BrandPayload;
 import net.minecraft.network.protocol.game.*;
 import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -40,6 +55,11 @@ import java.util.concurrent.TimeUnit;
  * Everything Relaxed AC knows about one connected player. All mutable state is confined to the
  * player's Netty event loop: inbound and outbound packets are both handled there, so the engine runs
  * lock-free and never touches the server thread.
+ * <p>
+ * Inbound packets of one client tick are held until its tick end, checked as a whole (the vanilla
+ * client always sends them together), then forwarded in their original order. Packets the client sends
+ * between ticks (clicks, chat, pongs...) pass straight through unless a tick is being held, in which case
+ * they queue behind it so the server always sees the exact order the client sent.
  */
 public final class RacPlayer {
     private final RelaxedAC plugin;
@@ -48,7 +68,7 @@ public final class RacPlayer {
     public final String name;
     private final boolean bedrock;
     private final boolean strict;
-    private ChannelHandlerContext ctx;
+    private volatile ChannelHandlerContext ctx;
 
     private final Latency latency = new Latency();
     private final Compensated compensated = new Compensated(latency);
@@ -57,36 +77,52 @@ public final class RacPlayer {
     private final CollisionWorld collision;
     private final CollisionWorld optimisticCollision;
     private final MovementProcessor movement;
+    private final VehicleProcessor vehicles;
     private final CheckManager checks;
+    private final CortexBridge cortex;
     private final TickData tick = new TickData();
     private final MovementProcessor.Result tickResult = new MovementProcessor.Result();
 
     // inbound tick buffering
     private final List<Packet<?>> buffered = new ArrayList<>(16);
     private boolean tickEndMode;
-    private int movesWithoutTickEnd;
     private long bufferStartNanos;
-    private boolean timeoutScheduled;
+    private boolean flushScheduled;
+    private final TickData frame = new TickData(); // scratch for packets sent between ticks
 
     // outbound transaction coalescing
     private int deferredPing = Integer.MIN_VALUE;
+    // ordering markers: a client reply that proves earlier pings were processed
+    private final Int2IntOpenHashMap teleportMarkers = new Int2IntOpenHashMap();
+    private final ArrayDeque<Integer> signMarkers = new ArrayDeque<>();
 
     // misc client state
-    private int entityId = -1;
-    private int vehicleId = -1;
+    private int entityId;
+    private volatile int vehicleId = -1;
+    private int vehicleChanges; // in-flight SetPassengers involving us
     private boolean clientLoaded;
-    private boolean dead;
+    private volatile boolean dead;
     private boolean sleeping;
     private volatile boolean exempt;
     private int lastKnockbackTick = -1000;
     private int clientTicks;
     private int heldSlot;
-    private final IntOpenHashSet fireworks = new IntOpenHashSet();
-    private int blockSequenceAcked = -1;
+    private final IntArrayList fireworks = new IntArrayList();
+    private int fireworkRemovalsPending;
+    private final long joinedNanos = System.nanoTime();
+    private long packGraceUntil;
+    private int packsPending;
+    private volatile VanillaData.Snapshot snapshot = VanillaData.Snapshot.EMPTY;
     private long lastSecondTick = System.nanoTime();
-    public String brand = "unknown";
+    private Input lastInput = Input.EMPTY;
+    private boolean abilitiesFlying;
+    private boolean fishing;
+    public volatile String brand = "unknown";
+    /** Client label from ClientGuard (or the brand), refreshed every few seconds. */
+    public volatile String clientLabel = "";
+    public volatile int clientGuardScore = -1;
 
-    public RacPlayer(RelaxedAC plugin, Player player, boolean bedrock, boolean strict) {
+    public RacPlayer(RelaxedAC plugin, Player player, boolean bedrock, boolean strict, PlayerCortex pc) {
         this.plugin = plugin;
         this.bukkit = player;
         this.uuid = player.getUniqueId();
@@ -96,16 +132,20 @@ public final class RacPlayer {
         int minY = player.getWorld().getMinHeight();
         int height = player.getWorld().getMaxHeight() - minY;
         this.world = new ReplicaWorld(minY, height, plugin.blockTable().airId());
-        this.collision = new CollisionWorld(world, plugin.blockTable(), null) {
-        };
+        this.collision = new CollisionWorld(world, plugin.blockTable(), null);
         this.optimisticCollision = new CollisionWorld(world.optimisticView(), plugin.blockTable(), null);
         this.movement = new MovementProcessor(this);
+        this.vehicles = new VehicleProcessor(this);
         this.checks = new CheckManager(this);
+        this.cortex = new CortexBridge(this, pc);
         this.entityId = player.getEntityId();
         this.heldSlot = player.getInventory().getHeldItemSlot();
+        teleportMarkers.defaultReturnValue(Integer.MIN_VALUE);
         VanillaData.initEnv(Nms.handle(player), compensated.env());
-        movement.flyingClient = compensated.env().serverFlying;
+        abilitiesFlying = compensated.env().serverFlying;
+        movement.flyingClient = abilitiesFlying;
         movement.sprinting = player.isSprinting();
+        compensated.env().worldMinY = minY;
     }
 
     // ------------------------------------------------------------------------------------------
@@ -122,24 +162,74 @@ public final class RacPlayer {
     public Compensated compensated() { return compensated; }
     public EntityTracker entities() { return entities; }
     public ReplicaWorld world() { return world; }
-    public CollisionWorld collisionWorld() { return collision.withEntities(entities.collidersNear(movement.box(), vehicleId)); }
-    public CollisionWorld optimisticCollisionWorld() { return optimisticCollision.withEntities(entities.collidersNear(movement.box(), vehicleId)); }
     public MovementProcessor movement() { return movement; }
+    public VehicleProcessor vehicles() { return vehicles; }
     public CheckManager checks() { return checks; }
+    public TimerCheck timer() { return checks.timer; }
+    public CortexBridge cortex() { return cortex; }
+    public TickData tickData() { return tick; }
     public boolean clientLoaded() { return clientLoaded; }
     public int vehicleId() { return vehicleId; }
+    public boolean vehicleStable() { return vehicleChanges == 0; }
+    public boolean vehicleConfirmedAbsent() { return vehicleId < 0 && vehicleChanges == 0; }
     public boolean dead() { return dead; }
     public boolean sleeping() { return sleeping; }
     public int clientTicks() { return clientTicks; }
     public int entityId() { return entityId; }
     public int heldSlot() { return heldSlot; }
     public int ping() { return (int) latency.rttMillis(); }
-    public int fireworkBoosts() { return movement.body.fallFlying ? fireworks.size() : 0; }
-    public boolean recentlyKnockedBack() { return clientTicks - lastKnockbackTick < 20; }
     public boolean tickEndMode() { return tickEndMode; }
+    public VanillaData.Snapshot snapshot() { return snapshot; }
+    public int fireworkBoosts() { return movement.body.fallFlying ? fireworks.size() : 0; }
+    public boolean fireworkUncertain() { return fireworkRemovalsPending > 0; }
+    public boolean recentlyKnockedBack() { return clientTicks - lastKnockbackTick < 20; }
+    /** Entities sent before we injected are unknown for a few seconds after joining. */
+    public boolean entitiesReliable() { return System.nanoTime() - joinedNanos > 5_000_000_000L; }
+    /** A resource pack is loading (client may stall): lag-related checks hold back. */
+    public boolean packGrace() { return System.nanoTime() < packGraceUntil; }
 
-    public void attach(ChannelHandlerContext ctx) {
-        this.ctx = ctx;
+    public CollisionWorld collisionWorld() {
+        return collision.withEntities(entities.collidersNear(movement.box(), vehicleId));
+    }
+
+    public CollisionWorld optimisticCollisionWorld() {
+        return optimisticCollision.withEntities(entities.collidersNear(movement.box(), vehicleId));
+    }
+
+    /** Collision world for a vehicle (excludes the vehicle itself). */
+    public CollisionWorld collisionWorldExcluding(int vehicle) {
+        Box area = movement.box().inflate(4.0);
+        return collision.withEntities(entities.collidersNear(area, vehicle, entityId));
+    }
+
+    public void attach(ChannelHandlerContext ctx) { this.ctx = ctx; }
+
+    public ChannelHandlerContext context() { return ctx; }
+
+    /** Runs a task on this player's Netty thread (where all state lives). */
+    public void execute(Runnable r) {
+        ChannelHandlerContext c = ctx;
+        if (c == null) return;
+        if (c.executor().inEventLoop()) safe(r);
+        else c.executor().execute(() -> safe(r));
+    }
+
+    private void safe(Runnable r) {
+        try {
+            r.run();
+        } catch (Throwable t) {
+            plugin.debugError(name, t);
+        }
+    }
+
+    public void updateSnapshot(VanillaData.Snapshot s) {
+        snapshot = s;
+        execute(() -> {
+            PlayerEnv e = compensated.env();
+            e.canGlide = s.canGlide();
+            e.leatherBoots = s.leatherBoots();
+            e.hasEnoughFood = s.food() > 6 || e.mayfly;
+        });
     }
 
     // ------------------------------------------------------------------------------------------
@@ -152,38 +242,63 @@ public final class RacPlayer {
             return;
         }
         if (packet instanceof ServerboundPongPacket pong && latency.isOurs(pong.getId())) {
-            if (!latency.answer(pong.getId())) checks.badPackets.transactionOrder(pong.getId());
+            boolean inOrder = latency.answer(pong.getId());
+            if (!inOrder) checks.badPackets.transactionOrder(pong.getId());
+            else checks.timer.onPong(latency.lastAnsweredSentNanos());
             return; // ours: never forwarded
         }
-        if (!isTickPacket(packet)) {
-            ctx.fireChannelRead(msg);
-            return;
+        // Replies the client sends while processing our packets on its main thread prove that every ping
+        // written before the triggering packet was processed (and answered) first.
+        if (packet instanceof ServerboundAcceptTeleportationPacket acc) {
+            marker(teleportMarkers.remove(acc.getId()), "teleport accept");
+        } else if (packet instanceof ServerboundSignUpdatePacket) {
+            Integer pre = signMarkers.pollFirst();
+            if (pre != null) marker(pre, "sign text");
         }
-        if (packet instanceof ServerboundClientTickEndPacket) {
-            tickEndMode = true;
-            buffered.add(packet);
-            processTick(ctx);
-            return;
-        }
-        if (!tickEndMode) {
-            // Clients without tick-end packets (older protocol via a translator, Bedrock via Geyser):
-            // each movement packet is a tick boundary and only envelope checks apply.
-            buffered.add(packet);
-            if (packet instanceof ServerboundMovePlayerPacket && ++movesWithoutTickEnd >= 1) processTick(ctx);
-            else if (buffered.size() > 64) processTick(ctx);
+        if (buffered.isEmpty() && !isTickPacket(packet)) {
+            boolean allow;
+            try {
+                frame.reset();
+                allow = observe(packet, frame);
+            } catch (Throwable t) {
+                plugin.debugError(name, t);
+                allow = true;
+            }
+            if (allow) ctx.fireChannelRead(packet);
             return;
         }
         if (buffered.isEmpty()) bufferStartNanos = System.nanoTime();
         buffered.add(packet);
-        if (!timeoutScheduled) {
-            timeoutScheduled = true;
+        if (packet instanceof ServerboundClientTickEndPacket) {
+            tickEndMode = true;
+            processTick(ctx);
+            return;
+        }
+        if (!tickEndMode) {
+            // Clients without tick ends (older protocol via a translator, Bedrock via Geyser): every
+            // movement packet closes a tick and only envelope checks apply.
+            if (packet instanceof ServerboundMovePlayerPacket || buffered.size() > 64) processTick(ctx);
+            return;
+        }
+        if (buffered.size() > 512) {
+            checks.badPackets.impossible("TickEnd", "512 packets without a tick end");
+            processTick(ctx);
+            return;
+        }
+        if (!flushScheduled) {
+            // Safety valve only (never flags): a stuck tick is forwarded after a second.
+            flushScheduled = true;
             ctx.executor().schedule(() -> {
-                timeoutScheduled = false;
-                if (!buffered.isEmpty() && System.nanoTime() - bufferStartNanos > 150_000_000L) {
-                    checks.badPackets.missingTickEnd();
-                    processTick(ctx);
-                }
-            }, 200, TimeUnit.MILLISECONDS);
+                flushScheduled = false;
+                if (!buffered.isEmpty() && System.nanoTime() - bufferStartNanos > 1_000_000_000L) processTick(ctx);
+            }, 1100, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void marker(int pre, String what) {
+        if (pre == Integer.MIN_VALUE || !strictMovement()) return;
+        if (!latency.answered(pre)) {
+            checks.badPackets.impossible("Reorder", what + " arrived before the answer to an earlier transaction (held pongs)");
         }
     }
 
@@ -193,13 +308,13 @@ public final class RacPlayer {
                 || p instanceof ServerboundAttackPacket || p instanceof ServerboundInteractPacket
                 || p instanceof ServerboundSwingPacket || p instanceof ServerboundUseItemPacket
                 || p instanceof ServerboundUseItemOnPacket || p instanceof ServerboundPlayerActionPacket
-                || p instanceof ServerboundSetCarriedItemPacket || p instanceof ServerboundContainerClickPacket
-                || p instanceof ServerboundAcceptTeleportationPacket || p instanceof ServerboundClientTickEndPacket
-                || p instanceof ServerboundMoveVehiclePacket || p instanceof ServerboundPaddleBoatPacket
-                || p instanceof ServerboundPlayerLoadedPacket;
+                || p instanceof ServerboundSetCarriedItemPacket || p instanceof ServerboundAcceptTeleportationPacket
+                || p instanceof ServerboundClientTickEndPacket || p instanceof ServerboundMoveVehiclePacket
+                || p instanceof ServerboundPaddleBoatPacket || p instanceof ServerboundPlayerLoadedPacket
+                || p instanceof ServerboundPickItemFromBlockPacket || p instanceof ServerboundPickItemFromEntityPacket;
     }
 
-    /** Processes one buffered client tick, runs every check, then forwards what survives. */
+    /** Processes one buffered client tick, runs every check, then forwards what survives in order. */
     private void processTick(ChannelHandlerContext ctx) {
         tick.reset();
         boolean hasTickEnd = false;
@@ -207,10 +322,18 @@ public final class RacPlayer {
         ServerboundMovePlayerPacket move = null;
         Packet<?>[] out = buffered.toArray(new Packet<?>[0]);
         buffered.clear();
+        try {
+            checks.beforeTick();
+        } catch (Throwable t) {
+            plugin.debugError(name, t);
+        }
+        boolean passenger = vehicleId >= 0;
         for (int i = 0; i < out.length; i++) {
             Packet<?> pk = out[i];
             try {
-                if (pk instanceof ServerboundMovePlayerPacket m) {
+                if (!isTickPacket(pk)) {
+                    if (!observe(pk, tick)) out[i] = null;
+                } else if (pk instanceof ServerboundMovePlayerPacket m) {
                     if (movement.consumeEcho()) {
                         if (m.hasPosition()) {
                             movement.lastX = m.getX(0);
@@ -219,6 +342,7 @@ public final class RacPlayer {
                         }
                         continue;
                     }
+                    checks.badPackets.phase(BadPacketsCheck.PHASE_MOVE, "movement", passenger);
                     if (move != null) checks.badPackets.duplicateMove();
                     move = m;
                     moveIndex = i;
@@ -235,8 +359,8 @@ public final class RacPlayer {
                     if (!checks.badPackets.checkMove(tick)) out[i] = null;
                 } else if (pk instanceof ServerboundClientTickEndPacket) {
                     hasTickEnd = true;
-                } else if (!handleTickPacket(pk)) {
-                    out[i] = null;
+                } else {
+                    out[i] = handleTickPacket(pk, passenger);
                 }
             } catch (Throwable t) {
                 plugin.debugError(name, t);
@@ -245,27 +369,31 @@ public final class RacPlayer {
 
         if (hasTickEnd || !tickEndMode) {
             clientTicks++;
-            entities.tick();
-            checks.timer.onTick(hasTickEnd);
             try {
+                entities.tick();
+                checks.timer.onTick(hasTickEnd);
                 if (tickEndMode || move != null) {
                     movement.tick(tick, tickResult);
-                    if (moveIndex >= 0 && out[moveIndex] != null) {
-                        if (tickResult.dropMove) {
-                            out[moveIndex] = null;
-                        } else if (tickResult.groundOverride >= 0 && move != null) {
-                            out[moveIndex] = withGround(move, tickResult.groundOverride == 1);
-                        }
+                    if (moveIndex >= 0 && out[moveIndex] != null && move != null) {
+                        if (tickResult.dropMove) out[moveIndex] = null;
+                        else if (tickResult.groundOverride >= 0) out[moveIndex] = withGround(move, tickResult.groundOverride == 1);
                     }
                 }
                 checks.afterTick(tick);
+                if (checks.combat.cancelAttacks) {
+                    for (int i = 0; i < out.length; i++) if (out[i] instanceof ServerboundAttackPacket) out[i] = null;
+                }
             } catch (Throwable t) {
                 plugin.debugError(name, t);
             }
             long now = System.nanoTime();
             if (now - lastSecondTick > 1_000_000_000L) {
                 lastSecondTick = now;
-                checks.everySecond();
+                try {
+                    checks.everySecond();
+                } catch (Throwable t) {
+                    plugin.debugError(name, t);
+                }
             }
         }
         for (Packet<?> pk : out) if (pk != null) ctx.fireChannelRead(pk);
@@ -282,10 +410,14 @@ public final class RacPlayer {
         return new ServerboundMovePlayerPacket.StatusOnly(ground, m.horizontalCollision());
     }
 
-    /** Handles one non-movement tick packet. Returns false to drop it. */
-    private boolean handleTickPacket(Packet<?> pk) {
+    /** Handles one tick packet. Returns the packet to forward (possibly rewritten) or null to drop it. */
+    private Packet<?> handleTickPacket(Packet<?> pk, boolean passenger) {
+        BadPacketsCheck bad = checks.badPackets;
         if (pk instanceof ServerboundPlayerInputPacket ip) {
+            bad.phase(BadPacketsCheck.PHASE_INPUT, "input", passenger);
             Input in = ip.input();
+            bad.onInputPacket(in.equals(lastInput) && clientTicks > 0);
+            lastInput = in;
             movement.kForward = in.forward();
             movement.kBackward = in.backward();
             movement.kLeft = in.left();
@@ -294,89 +426,223 @@ public final class RacPlayer {
             movement.kShift = in.shift();
             movement.kSprint = in.sprint();
             checks.inventory.onInput(in);
-            return true;
+            return pk;
         }
         if (pk instanceof ServerboundPlayerCommandPacket cmd) {
             switch (cmd.getAction()) {
                 case START_SPRINTING -> {
-                    if (movement.sprinting) checks.badPackets.duplicateSprint();
+                    bad.phase(BadPacketsCheck.PHASE_SPRINT, "sprint", passenger);
+                    bad.onSprintCommand(true);
                     movement.sprinting = true;
+                    checks.inventory.sprintStarted();
                 }
-                case STOP_SPRINTING -> movement.sprinting = false;
-                case START_FALL_FLYING -> tick.startFallFlying = true;
+                case STOP_SPRINTING -> {
+                    bad.phase(BadPacketsCheck.PHASE_SPRINT, "sprint", passenger);
+                    bad.onSprintCommand(false);
+                    movement.sprinting = false;
+                }
+                case START_FALL_FLYING -> {
+                    bad.phase(BadPacketsCheck.PHASE_AISTEP, "elytra start", passenger);
+                    tick.startFallFlying = true;
+                    validateFallFlyingStart();
+                }
+                case START_RIDING_JUMP -> {
+                    bad.phase(BadPacketsCheck.PHASE_AISTEP, "riding jump", passenger);
+                    if (vehicleConfirmedAbsent()) bad.impossible("Riding", "riding jump while not riding");
+                    vehicles.onRidingJump(cmd.getData());
+                }
+                case STOP_RIDING_JUMP -> bad.phase(BadPacketsCheck.PHASE_AISTEP, "riding jump", passenger);
+                case OPEN_INVENTORY -> {
+                    bad.phase(BadPacketsCheck.PHASE_ACTION, "open inventory", passenger);
+                    if (vehicleConfirmedAbsent()) bad.impossible("Inventory", "opened a mount inventory while not riding");
+                }
                 case STOP_SLEEPING -> sleeping = false;
                 default -> {
                 }
             }
-            return true;
+            return pk;
         }
         if (pk instanceof ServerboundPlayerAbilitiesPacket ab) {
+            bad.phase(BadPacketsCheck.PHASE_AISTEP, "abilities", passenger);
+            boolean certain = compensated.uncertain().isEmpty();
             if (ab.isFlying() && !compensated.env().mayfly) {
-                checks.badPackets.illegalFly();
-                return false;
+                PlayerEnv maybe = compensated.maybeEnv(compensated.uncertain());
+                if (maybe == null || !maybe.mayfly) {
+                    bad.illegalFly();
+                    return null;
+                }
             }
+            bad.onAbilitiesPacket(ab.isFlying(), abilitiesFlying, certain);
+            abilitiesFlying = ab.isFlying();
             tick.flyingToggle = ab.isFlying() ? 1 : 0;
             movement.flyingClient = ab.isFlying();
-            return true;
+            return pk;
         }
         if (pk instanceof ServerboundAcceptTeleportationPacket acc) {
-            if (!movement.onAcceptTeleport(acc.getId())) checks.badPackets.unknownTeleport(acc.getId());
-            return true;
+            if (!movement.onAcceptTeleport(acc.getId())) bad.unknownTeleport(acc.getId());
+            else bad.onTeleportAccepted();
+            cortex.onForcedRotation();
+            return pk;
         }
         if (pk instanceof ServerboundPlayerLoadedPacket) {
             clientLoaded = true;
-            return true;
+            return pk;
         }
         if (pk instanceof ServerboundSetCarriedItemPacket slot) {
-            if (slot.getSlot() == heldSlot) checks.badPackets.sameSlot();
-            heldSlot = slot.getSlot();
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "slot change", passenger);
+            int s = slot.getSlot();
+            if (s < 0 || s > 8) {
+                bad.invalidSlot(s);
+                return null;
+            }
+            if (s == heldSlot) bad.sameSlot();
+            if (!checks.inventory.action("changing hotbar slot")) return null;
+            heldSlot = s;
             tick.slotChanged = true;
             if (movement.usingItem) {
                 movement.usingItem = false;
-                movement.useUncertainTicks = 2;
+                movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 2);
             }
-            return true;
+            return pk;
         }
         if (pk instanceof ServerboundPlayerActionPacket act) {
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "block action", passenger);
             if (act.getAction() == ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM) {
                 tick.releasedItem = true;
                 movement.usingItem = false;
-                movement.useUncertainTicks = 1;
+                movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
+                VanillaData.ItemInfo held = snapshot.slot(heldSlot);
+                if (held.riptide() > 0) compensated.env().riptideStrength = held.riptide();
+                return pk;
             }
-            return checks.world.onAction(act, tick);
+            boolean allow = checks.world.onAction(act, tick);
+            if (allow) return pk;
+            if (act.getAction() == ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK) {
+                // the server aborts and acknowledges: the client's predicted break is rolled back
+                return new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK,
+                        act.getPos(), act.getDirection(), act.getSequence());
+            }
+            if (act.getSequence() > 0) resyncBlocks(act.getSequence(), act.getPos());
+            return null;
         }
         if (pk instanceof ServerboundUseItemPacket use) {
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "use item", passenger);
             tick.usedItem = true;
-            VanillaData.UseInfo info = VanillaData.useInfo(Nms.handle(bukkit), use.getHand());
+            VanillaData.ItemInfo info = snapshot.slot(use.getHand() == InteractionHand.MAIN_HAND ? heldSlot : 9);
             if (info.usable()) {
-                movement.usingItem = true;
-                movement.useSpeed = info.speed();
-                movement.useUncertainTicks = 3;
+                movement.useSpeed = info.useSpeed();
+                movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 3 + (int) (latency.rttMillis() / 50));
             }
-            return checks.world.onUseItem(use, tick);
+            if (info.id().equals("minecraft:fishing_rod")) {
+                if (fishing) cortex.onFishReel();
+                else cortex.onFishCast();
+                fishing = !fishing;
+            }
+            return checks.world.onUseItem(use, tick) ? pk : null;
         }
         if (pk instanceof ServerboundUseItemOnPacket useOn) {
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "use item on", passenger);
             tick.placePackets++;
-            return checks.world.onUseItemOn(useOn, tick);
+            return checks.world.onUseItemOn(useOn, tick) ? pk : null;
         }
         if (pk instanceof ServerboundAttackPacket atk) {
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "attack", passenger);
             tick.attacks++;
-            return checks.combat.onAttack(atk.entityId(), tick);
+            return checks.combat.onAttack(atk.entityId(), tick) ? pk : null;
         }
         if (pk instanceof ServerboundInteractPacket it) {
-            return checks.combat.onInteract(it, tick);
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "interact", passenger);
+            return checks.combat.onInteract(it, tick) ? pk : null;
         }
         if (pk instanceof ServerboundSwingPacket) {
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "swing", passenger);
             tick.swung = true;
             checks.combat.onSwing();
-            return true;
+            return pk;
         }
-        if (pk instanceof ServerboundContainerClickPacket click) {
-            tick.inventoryClick = true;
-            return checks.inventory.onClick(click, tick);
+        if (pk instanceof ServerboundPickItemFromBlockPacket pick) {
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "pick block", passenger);
+            if (!checks.inventory.action("picking a block")) return null;
+            checks.world.onPickBlock(pick.pos());
+            return pk;
+        }
+        if (pk instanceof ServerboundPickItemFromEntityPacket) {
+            bad.phase(BadPacketsCheck.PHASE_ACTION, "pick entity", passenger);
+            return checks.inventory.action("picking an entity") ? pk : null;
         }
         if (pk instanceof ServerboundMoveVehiclePacket mv) {
-            return checks.vehicle.onMoveVehicle(mv);
+            return checks.vehicle.onMoveVehicle(mv) ? pk : null;
+        }
+        if (pk instanceof ServerboundPaddleBoatPacket) {
+            if (vehicleConfirmedAbsent()) {
+                bad.impossible("Riding", "paddled while not in a boat");
+                return null;
+            }
+            return pk;
+        }
+        return pk;
+    }
+
+    /** START_FALL_FLYING is only sent on a fresh jump press, in the air, not gliding, not in water, not flying. */
+    private void validateFallFlyingStart() {
+        if (!strictMovement() || !movement.initialized || movement.graceTicks > 0) return;
+        var b = movement.body;
+        String why = null;
+        if (!movement.kJump || movement.pJump) why = "without pressing jump";
+        else if (b.onGround) why = "on the ground";
+        else if (b.fallFlying) why = "while already gliding";
+        else if (b.wasTouchingWater) why = "in water";
+        else if (movement.flyingClient) why = "while creative-flying";
+        else if (snapshot.fresh() && !snapshot.canGlide()) why = "without an elytra";
+        if (why != null) checks.badPackets.impossible("Elytra", "started gliding " + why);
+    }
+
+    /** Packets the client sends between ticks. Returns false to drop. */
+    private boolean observe(Packet<?> pk, TickData t) {
+        if (pk instanceof ServerboundContainerClickPacket click) {
+            t.inventoryClick = true;
+            return checks.inventory.onClick(click, t);
+        }
+        if (pk instanceof ServerboundContainerClosePacket close) {
+            checks.inventory.onClientClose(close.getContainerId());
+            return true;
+        }
+        if (pk instanceof ServerboundPlaceRecipePacket recipe) {
+            checks.inventory.onPlaceRecipe(recipe.containerId());
+            return true;
+        }
+        if (pk instanceof ServerboundSignUpdatePacket) {
+            return checks.inventory.onSignUpdate();
+        }
+        if (pk instanceof ServerboundChatPacket) {
+            return checks.inventory.chat(false);
+        }
+        if (pk instanceof ServerboundChatCommandPacket || pk instanceof ServerboundChatCommandSignedPacket) {
+            return checks.inventory.chat(true);
+        }
+        if (pk instanceof ServerboundClientCommandPacket cc) {
+            if (cc.getAction() == ServerboundClientCommandPacket.Action.PERFORM_RESPAWN && !dead && clientLoaded) {
+                checks.badPackets.impossible("Respawn", "respawn request while alive");
+            }
+            return true;
+        }
+        if (pk instanceof ServerboundSetCreativeModeSlotPacket) {
+            if (!compensated.env().creative && compensated.uncertain().isEmpty()) {
+                checks.badPackets.impossible("Creative", "creative inventory action outside creative mode");
+                return false;
+            }
+            return true;
+        }
+        if (pk instanceof ServerboundResourcePackPacket rp) {
+            if (rp.action().isTerminal()) {
+                packsPending = Math.max(0, packsPending - 1);
+                if (packsPending == 0) packGraceUntil = Math.max(packGraceUntil, System.nanoTime() + 5_000_000_000L);
+            }
+            return true;
+        }
+        if (pk instanceof ServerboundCustomPayloadPacket cp && cp.payload() instanceof BrandPayload b) {
+            brand = b.brand();
+            return true;
         }
         return true;
     }
@@ -410,14 +676,37 @@ public final class RacPlayer {
 
     private int pre() { return latency.lastWrittenId(); }
 
-    /** Sends a standalone transaction (keeps RTT and interpolation timing fresh while idle). */
+    /** Keeps RTT, interpolation timing and timeout checks fresh while nothing else is sent. */
     public void heartbeat() {
         ChannelHandlerContext c = ctx;
         if (c == null) return;
         c.executor().execute(() -> {
-            if (deferredPing == Integer.MIN_VALUE && latency.oldestPendingMillis() < 50) post(c);
+            if (deferredPing == Integer.MIN_VALUE) post(c);
             checks.badPackets.checkTransactionTimeout();
         });
+    }
+
+    /** Sends a packet to the client (any thread). */
+    public void send(Packet<?> packet) {
+        ChannelHandlerContext c = ctx;
+        if (c != null) c.channel().writeAndFlush(packet);
+    }
+
+    /** Puts blocks back to what the server has and acknowledges the action, undoing a client prediction. */
+    public void resyncBlocks(int sequence, BlockPos... positions) {
+        ChannelHandlerContext c = ctx;
+        if (c == null) return;
+        for (BlockPos pos : positions) {
+            int state = world.confirmed(pos.getX(), pos.getY(), pos.getZ());
+            if (state < 0) continue;
+            c.channel().write(new ClientboundBlockUpdatePacket(pos, Block.stateById(state)));
+        }
+        c.channel().writeAndFlush(new ClientboundBlockChangedAckPacket(sequence));
+    }
+
+    /** Server-side close of the player's inventory (X-Carry): crafting grid items return to the inventory. */
+    public void forceCloseInventory() {
+        plugin.scheduler().runAtEntity(bukkit, bukkit::closeInventory);
     }
 
     private void track(ChannelHandlerContext ctx, Packet<?> pk) {
@@ -429,11 +718,11 @@ public final class RacPlayer {
     }
 
     private void trackUnsafe(ChannelHandlerContext ctx, Packet<?> pk) {
+        if (pk instanceof ClientboundPingPacket) return;
         if (pk instanceof ClientboundLevelChunkWithLightPacket chunk) {
             FriendlyByteBuf buf = chunk.getChunkData().getReadBuffer();
-            byte[] arr = buf.array();
             int off = buf.arrayOffset() + buf.readerIndex();
-            Section[] sections = ChunkParser.parse(arr, off, off + buf.readableBytes(), world.sectionCount(), plugin.sectionCache());
+            Section[] sections = ChunkParser.parse(buf.array(), off, off + buf.readableBytes(), world.sectionCount(), plugin.sectionCache());
             world.putColumn(chunk.getX(), chunk.getZ(), sections);
             return;
         }
@@ -444,8 +733,7 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundBlockUpdatePacket bu) {
             BlockPos pos = bu.getPos();
-            int state = Nms.stateId(bu.getBlockState());
-            blockChange(ctx, pos.getX(), pos.getY(), pos.getZ(), state);
+            blockChange(ctx, pos.getX(), pos.getY(), pos.getZ(), Nms.stateId(bu.getBlockState()));
             return;
         }
         if (pk instanceof ClientboundSectionBlocksUpdatePacket sbu) {
@@ -454,19 +742,17 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundBlockChangedAckPacket ack) {
             int seq = ack.sequence();
-            latency.onAnswer(post(ctx), () -> {
-                blockSequenceAcked = Math.max(blockSequenceAcked, seq);
-                checks.world.onAck(seq);
-            });
+            latency.onAnswer(post(ctx), () -> checks.world.onAck(seq));
             return;
         }
         if (pk instanceof ClientboundSetEntityMotionPacket motion) {
+            Vec3 v = motion.movement();
+            Vec3d dv = new Vec3d(v.x, v.y, v.z);
             if (motion.id() == entityId) {
-                Vec3 v = motion.movement();
-                Vec3d dv = new Vec3d(v.x, v.y, v.z);
                 compensated.add(pre(), post(ctx), null, b -> b.delta = dv, "velocity");
                 lastKnockbackTick = clientTicks;
-                checks.velocity.onVelocity(dv);
+            } else if (motion.id() == vehicleId) {
+                latency.onAnswer(post(ctx), () -> vehicles.onVelocity(dv));
             }
             return;
         }
@@ -479,8 +765,14 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundPlayerPositionPacket pos) {
+            teleportMarkers.put(pos.id(), pre());
             movement.onOutboundTeleport(pos.id(), pos.change(), pos.relatives());
             post(ctx);
+            return;
+        }
+        if (pk instanceof ClientboundMoveVehiclePacket mv) {
+            Vec3 v = mv.position();
+            latency.onAnswer(post(ctx), () -> vehicles.onServerMove(v.x, v.y, v.z));
             return;
         }
         if (pk instanceof ClientboundPlayerAbilitiesPacket ab) {
@@ -492,21 +784,22 @@ public final class RacPlayer {
                 e.instabuild = insta;
                 e.flySpeed = speed;
             }, b -> b.flying = flying, "abilities");
-            latency.onAnswer(post(ctx), () -> movement.flyingClient = flying);
-            return;
-        }
-        if (pk instanceof ClientboundUpdateAttributesPacket attr && attr.getEntityId() == entityId) {
-            var values = VanillaData.attributes(attr);
-            compensated.add(pre(), post(ctx), e -> VanillaData.applyAttributes(e, values), null, "attributes");
+            latency.onAnswer(post(ctx), () -> {
+                movement.flyingClient = flying;
+                abilitiesFlying = flying;
+            });
             return;
         }
         if (pk instanceof ClientboundUpdateAttributesPacket attr) {
-            Double scale = VanillaData.scaleOf(attr);
-            EntityTracker.Tracked t = entities.get(attr.getEntityId());
-            if (scale != null && t != null) {
-                float base = VanillaData.baseWidth(t.type), baseH = VanillaData.baseHeight(t.type);
-                t.width = (float) (base * scale);
-                t.height = (float) (baseH * scale);
+            if (attr.getEntityId() == entityId) {
+                Map<String, Double> values = VanillaData.attributes(attr);
+                compensated.add(pre(), post(ctx), e -> VanillaData.applyAttributes(e, values), null, "attributes");
+            } else {
+                EntityTracker.Tracked t = entities.get(attr.getEntityId());
+                if (t != null) {
+                    Map<String, Double> values = VanillaData.attributes(attr);
+                    latency.onAnswer(post(ctx), () -> applyEntityAttributes(t, values));
+                }
             }
             return;
         }
@@ -529,19 +822,106 @@ public final class RacPlayer {
             }, null, "gamemode");
             return;
         }
+        if (pk instanceof ClientboundTickingStatePacket ts) {
+            float rate = ts.tickRate();
+            latency.onAnswer(post(ctx), () -> checks.timer.setTickRate(rate));
+            return;
+        }
+        if (pk instanceof ClientboundResourcePackPushPacket) {
+            packsPending++;
+            packGraceUntil = Math.max(packGraceUntil, System.nanoTime() + 60_000_000_000L);
+            return;
+        }
+        // ---- screens (inventory / containers / sign editors) ----
+        if (pk instanceof ClientboundOpenScreenPacket os) {
+            int id = os.getContainerId();
+            checks.inventory.onServerOpenSent(id);
+            latency.onAnswer(post(ctx), () -> checks.inventory.onServerOpenConfirmed(id));
+            return;
+        }
+        if (pk instanceof ClientboundMountScreenOpenPacket ms) {
+            int id = ms.getContainerId();
+            checks.inventory.onServerOpenSent(id);
+            latency.onAnswer(post(ctx), () -> checks.inventory.onServerOpenConfirmed(id));
+            return;
+        }
+        if (pk instanceof ClientboundOpenSignEditorPacket) {
+            signMarkers.addLast(pre());
+            checks.inventory.onServerSignSent();
+            latency.onAnswer(post(ctx), checks.inventory::onServerSignConfirmed);
+            return;
+        }
+        if (pk instanceof ClientboundContainerClosePacket) {
+            latency.onAnswer(post(ctx), checks.inventory::onServerCloseConfirmed);
+            return;
+        }
+        if (pk instanceof ClientboundContainerSetSlotPacket ss) {
+            int c = ss.getContainerId(), slot = ss.getSlot();
+            boolean empty = ss.getItem().isEmpty();
+            if (c == 0) latency.onAnswer(post(ctx), () -> checks.inventory.onServerSlot(c, slot, empty));
+            return;
+        }
+        if (pk instanceof ClientboundContainerSetContentPacket sc && sc.containerId() == 0) {
+            List<ItemStack> items = sc.items();
+            boolean[] grid = new boolean[5];
+            for (int i = 1; i <= 4 && i < items.size(); i++) grid[i] = !items.get(i).isEmpty();
+            boolean cursorEmpty = sc.carriedItem().isEmpty();
+            latency.onAnswer(post(ctx), () -> {
+                for (int i = 1; i <= 4; i++) checks.inventory.onServerSlot(0, i, !grid[i]);
+                checks.inventory.onServerCursor(cursorEmpty);
+            });
+            return;
+        }
+        if (pk instanceof ClientboundSetCursorItemPacket cur) {
+            boolean empty = cur.contents().isEmpty();
+            latency.onAnswer(post(ctx), () -> checks.inventory.onServerCursor(empty));
+            return;
+        }
+        // ---- entities ----
         if (pk instanceof ClientboundSetEntityDataPacket data) {
             if (data.id() == entityId) selfData(ctx, data.packedItems());
-            else checks.combat.onEntityData(data.id(), data.packedItems(), fireworks, entityId);
+            else otherData(ctx, data.id(), data.packedItems());
+            return;
+        }
+        if (pk instanceof ClientboundSetEquipmentPacket eq) {
+            EntityTracker.Tracked t = entities.get(eq.getEntity());
+            if (t == null) return;
+            boolean saddle = false, harness = false, hasSaddleSlot = false, hasBody = false;
+            for (var pair : eq.getSlots()) {
+                if (pair.getFirst() == EquipmentSlot.SADDLE) {
+                    hasSaddleSlot = true;
+                    saddle = !pair.getSecond().isEmpty();
+                } else if (pair.getFirst() == EquipmentSlot.BODY) {
+                    hasBody = true;
+                    harness = !pair.getSecond().isEmpty();
+                }
+            }
+            boolean fs = hasSaddleSlot, fb = hasBody, sv = saddle, hv = harness;
+            latency.onAnswer(post(ctx), () -> {
+                if (fs) t.saddled = sv;
+                if (fb) t.harnessed = hv;
+            });
             return;
         }
         if (pk instanceof ClientboundSetPassengersPacket pass) {
             int vehicle = pass.getVehicle();
-            boolean contains = false;
-            for (int id : pass.getPassengers()) if (id == entityId) { contains = true; break; }
-            boolean riding = contains;
+            boolean riding = false;
+            for (int id : pass.getPassengers()) {
+                if (id == entityId) {
+                    riding = true;
+                    break;
+                }
+            }
+            if (!riding && vehicle != vehicleId) return;
+            boolean r = riding;
+            vehicleChanges++;
             latency.onAnswer(post(ctx), () -> {
-                if (riding) vehicleId = vehicle;
-                else if (vehicleId == vehicle) vehicleId = -1;
+                vehicleChanges--;
+                if (r) vehicleId = vehicle;
+                else if (vehicleId == vehicle) {
+                    vehicleId = -1;
+                    vehicles.reset();
+                }
             });
             return;
         }
@@ -552,13 +932,13 @@ public final class RacPlayer {
             t.living = VanillaData.isLiving(type);
             t.collidable = VanillaData.isCollidable(type);
             t.player = type == EntityType.PLAYER;
+            t.firework = type == EntityType.FIREWORK_ROCKET;
             t.lerpTicks = EntityTracker.LERP_STEPS + 1;
             latency.onAnswer(post(ctx), () -> t.lerpTicks = 0);
             return;
         }
         if (pk instanceof ClientboundMoveEntityPacket me && me.hasPosition()) {
-            int id = VanillaData.moveEntityId(me);
-            entities.moveRelative(id, me.getXa() / 4096.0, me.getYa() / 4096.0, me.getZa() / 4096.0, post(ctx));
+            entities.moveRelative(VanillaData.moveEntityId(me), me.getXa() / 4096.0, me.getYa() / 4096.0, me.getZa() / 4096.0, post(ctx));
             return;
         }
         if (pk instanceof ClientboundTeleportEntityPacket tp) {
@@ -581,7 +961,13 @@ public final class RacPlayer {
             int postId = post(ctx);
             for (int id : rm.getEntityIds()) {
                 entities.remove(id, postId);
-                if (fireworks.contains(id)) latency.onAnswer(postId, () -> fireworks.remove(id));
+                if (fireworks.contains(id)) {
+                    fireworkRemovalsPending++;
+                    latency.onAnswer(postId, () -> {
+                        fireworks.rem(id);
+                        fireworkRemovalsPending--;
+                    });
+                }
             }
             return;
         }
@@ -598,6 +984,24 @@ public final class RacPlayer {
             int s = held.slot();
             latency.onAnswer(post(ctx), () -> heldSlot = s);
         }
+    }
+
+    private void applyEntityAttributes(EntityTracker.Tracked t, Map<String, Double> values) {
+        values.forEach((k, v) -> {
+            switch (k) {
+                case "minecraft:movement_speed" -> t.movementSpeed = v;
+                case "minecraft:jump_strength" -> t.jumpStrength = v;
+                case "minecraft:step_height" -> t.stepHeight = v;
+                case "minecraft:flying_speed" -> t.flyingSpeed = v;
+                case "minecraft:scale" -> {
+                    t.scale = v;
+                    t.width = (float) (VanillaData.baseWidth(t.type) * v);
+                    t.height = (float) (VanillaData.baseHeight(t.type) * v);
+                }
+                default -> {
+                }
+            }
+        });
     }
 
     private void blockChange(ChannelHandlerContext ctx, int x, int y, int z, int state) {
@@ -620,10 +1024,31 @@ public final class RacPlayer {
                 if (!spin) compensated.add(pre(), post(ctx), null, b -> b.autoSpinAttackTicks = 0, "spin");
             } else if (v.id() == VanillaData.HEALTH_ID && v.value() instanceof Float hp) {
                 boolean isDead = hp <= 0.0F;
-                latency.onAnswer(post(ctx), () -> dead = isDead);
+                latency.onAnswer(post(ctx), () -> {
+                    dead = isDead;
+                    if (isDead) checks.inventory.reset();
+                });
             } else if (v.id() == VanillaData.POSE_ID && v.value() instanceof net.minecraft.world.entity.Pose pose) {
                 boolean sleep = pose == net.minecraft.world.entity.Pose.SLEEPING;
                 latency.onAnswer(post(ctx), () -> sleeping = sleep);
+            }
+        }
+    }
+
+    private void otherData(ChannelHandlerContext ctx, int id, List<SynchedEntityData.DataValue<?>> values) {
+        EntityTracker.Tracked t = entities.get(id);
+        if (t == null) return;
+        for (SynchedEntityData.DataValue<?> v : values) {
+            if (t.firework && v.id() == VanillaData.FIREWORK_ATTACHED_ID && v.value() instanceof OptionalInt attached) {
+                if (attached.isPresent() && attached.getAsInt() == entityId) {
+                    latency.onAnswer(post(ctx), () -> {
+                        if (!fireworks.contains(id)) fireworks.add(id);
+                    });
+                }
+            } else if (v.id() == VanillaData.BABY_ID && v.value() instanceof Boolean baby) {
+                latency.onAnswer(post(ctx), () -> t.baby = baby);
+            } else if (v.id() == VanillaData.NO_GRAVITY_ID && v.value() instanceof Boolean ng) {
+                latency.onAnswer(post(ctx), () -> t.noGravity = ng);
             }
         }
     }
@@ -638,12 +1063,18 @@ public final class RacPlayer {
             world.clearPredictions();
             entities.clear();
             fireworks.clear();
+            fireworkRemovalsPending = 0;
             compensated.clear();
             movement.initialized = false;
             movement.graceTicks = 40;
             clientLoaded = false;
             dead = false;
             vehicleId = -1;
+            vehicles.reset();
+            lastInput = Input.EMPTY;
+            checks.badPackets.onNewPlayer();
+            checks.inventory.reset();
+            checks.timer.reset();
             PlayerEnv e = compensated.env();
             e.fastLava = nether;
             e.worldMinY = minY;
@@ -665,14 +1096,6 @@ public final class RacPlayer {
     /** Resynchronises with a fresh server teleport to the player's current location (join, reload). */
     public void syncTeleport() {
         plugin.scheduler().runAtEntity(bukkit, () -> plugin.scheduler().teleport(bukkit, bukkit.getLocation()));
-    }
-
-    public Box eyeBox() {
-        return movement.box();
-    }
-
-    public void onFireworkAttached(int id) {
-        fireworks.add(id);
     }
 
     public void close() {

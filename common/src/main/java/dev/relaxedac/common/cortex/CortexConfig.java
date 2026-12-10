@@ -213,6 +213,17 @@ public final class CortexConfig implements Cloneable {
     public double botInputNullRate = 0.003;
     public int botInputMinTrials = 10;
     public int botInputMinHits = 5;
+    /**
+     * Timed use of one block (lever / button scripts). Only pauses of at least {@code botUseMinGapTicks} count;
+     * a hit is two pauses in a row that are equal within the tolerance. The expected rate is set for a person
+     * who answers a regular signal on the server as fast as a person can (reaction times vary by 40 ms or more,
+     * which matches under half of the pauses); a plain clicker stays near zero and a timer near all of them.
+     */
+    public int botUseMinGapTicks = 400;
+    public int botUseTickTolerance = 1;
+    public int botUseMillisTolerance = 60;
+    public double botUseTimerNullRate = 0.5;
+    public int botUseTimerMinHits = 16;
     /** Combined: epoch length, weak signs needed in one epoch, share of identical intervals, centred-dig angle. */
     public int botEpochTicks = 1200;
     public int botEpochMinSigns = 3;

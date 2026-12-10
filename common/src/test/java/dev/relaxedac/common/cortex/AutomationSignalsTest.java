@@ -285,4 +285,117 @@ class AutomationSignalsTest {
         for (int i = 0; i < 256; i++) yaw[i] = (float) (Math.rint(r.nextGaussian() * 3) * STEP);
         assertFalse(AutomationSignals.periodic(yaw, pitch, 256));
     }
+
+    // ------------------------------------------------------------------ timed clicks on one block
+
+    private static PlayerCortex clocked(String name, long[] clock) {
+        return new CortexEngine(new CortexConfig(), 1, () -> clock[0]).newPlayer(UUID.nameUUIDFromBytes(name.getBytes()));
+    }
+
+    /** A script presses the farm button every five minutes; its timer and the client tick drift by a tick. */
+    @Test
+    void buttonOnAFixedTimerIsFlagged() {
+        long[] clock = {NOW};
+        PlayerCortex p = clocked("button-script", clock);
+        Random r = new Random(11);
+        long tick = 0;
+        int presses = 0;
+        boolean flagged = false;
+        for (; presses < 40 && !flagged; presses++) {
+            long gap = 6000 + r.nextInt(2);
+            tick += gap;
+            clock[0] += gap * 50 + r.nextInt(30);
+            p.onBlockUse(tick, 10, 64, -3);
+            flagged = flagged(p);
+        }
+        System.out.println("[auto] fixed timer: flagged after " + presses + " presses: " + p.explain(Detector.BOT));
+        assertTrue(flagged, p.explain(Detector.BOT));
+        assertTrue(p.explain(Detector.BOT).startsWith("Timed clicks"), p.explain(Detector.BOT));
+        assertTrue(presses <= 35, "took " + presses + " presses");
+    }
+
+    /** The same script that flicks a lever on and off again half a second later. */
+    @Test
+    void leverPulseOnAFixedTimerIsFlagged() {
+        long[] clock = {NOW};
+        PlayerCortex p = clocked("lever-script", clock);
+        long tick = 0;
+        boolean flagged = false;
+        for (int i = 0; i < 40 && !flagged; i++) {
+            tick += 2400;
+            clock[0] += 2400 * 50;
+            p.onBlockUse(tick, 10, 64, -3);
+            tick += 10;
+            clock[0] += 500;
+            p.onBlockUse(tick, 10, 64, -3);
+            flagged = flagged(p);
+        }
+        assertTrue(flagged, p.explain(Detector.BOT));
+    }
+
+    /** A person who comes back to the button every few minutes, give or take some seconds, and never moves the mouse. */
+    @Test
+    void handPressedButtonIsNotFlagged() {
+        long[] clock = {NOW};
+        PlayerCortex p = clocked("button-hand", clock);
+        Random r = new Random(12);
+        long tick = 0;
+        for (int i = 0; i < 3000; i++) {
+            long gap = 6000 + (long) (r.nextGaussian() * 60);
+            tick += gap;
+            clock[0] += gap * 50;
+            p.onBlockUse(tick, 10, 64, -3);
+            assertFalse(flagged(p), i + ": " + p.explain(Detector.BOT));
+        }
+        System.out.println("[auto] hand button: " + p.explain(Detector.BOT));
+    }
+
+    /** A person who presses the button the moment a signal that comes every 30 seconds shows up: reaction time varies. */
+    @Test
+    void reactingToARegularSignalIsNotFlagged() {
+        for (int seed = 0; seed < 20; seed++) {
+            long[] clock = {NOW};
+            PlayerCortex p = clocked("button-cue-" + seed, clock);
+            Random r = new Random(100 + seed);
+            for (int i = 1; i <= 1500; i++) {
+                double reactMs = 260 + r.nextGaussian() * (seed < 10 ? 80 : 45);
+                long atMs = i * 30_000L + (long) reactMs;
+                clock[0] = NOW + atMs;
+                p.onBlockUse(atMs / 50, 10, 64, -3);
+                assertFalse(flagged(p), seed + "/" + i + ": " + p.explain(Detector.BOT));
+            }
+            if (seed == 0) System.out.println("[auto] cue reaction: " + p.explain(Detector.BOT));
+        }
+    }
+
+    /** A weight on the mouse button in front of a block a piston brings back every 30 seconds: the world's timer. */
+    @Test
+    void heldButtonOnABlockThatComesAndGoesIsNotFlagged() {
+        long[] clock = {NOW};
+        PlayerCortex p = clocked("mouse-weight", clock);
+        long tick = 0;
+        for (int i = 0; i < 400; i++) {
+            tick += 600;
+            for (int k = 0; k < 5; k++) {
+                clock[0] = NOW + (tick + k * 4L) * 50;
+                p.onBlockUse(tick + k * 4L, 10, 64, -3);
+            }
+            tick += 16;
+            assertFalse(flagged(p), i + ": " + p.explain(Detector.BOT));
+        }
+    }
+
+    /** Somebody clicking a lever over and over never reaches the pause that counts. */
+    @Test
+    void spamClickingIsNotATimer() {
+        long[] clock = {NOW};
+        PlayerCortex p = clocked("lever-spam", clock);
+        long tick = 0;
+        for (int i = 0; i < 5000; i++) {
+            tick += 5;
+            clock[0] += 250;
+            p.onBlockUse(tick, 10, 64, -3);
+        }
+        assertFalse(flagged(p), p.explain(Detector.BOT));
+    }
 }

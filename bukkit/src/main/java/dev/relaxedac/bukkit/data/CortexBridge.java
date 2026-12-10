@@ -78,6 +78,7 @@ public final class CortexBridge {
     public void onPlace(int x, int y, int z, int face) {
         if (!on()) return;
         pc.onPlace(tick(), x, y, z, face);
+        pc.onBlockUse(tick(), x, y, z);
         trace("P %d %d %d %d %d", tick(), x, y, z, face);
         interaction(Interaction.Kind.BLOCK_PLACE, x, y, z);
     }

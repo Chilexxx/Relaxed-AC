@@ -16,6 +16,14 @@ package dev.relaxedac.common.cortex;
  *   <li>{@link #SNAP} — the whole re-aim between two different targets happens in a single tick.</li>
  *   <li>{@link #ROT_REPEAT} — the rotation deltas repeat as an exact periodic sequence (macros, replays).</li>
  *   <li>{@link #INPUT_REPEAT} — the movement keys repeat with tick-identical hold times (farm macros).</li>
+ *   <li>{@link #USE_TIMER} — the same block (a lever, a button) is used again and again with the same pause
+ *       in between, to the tick: a timer. Pauses under 20 seconds are somebody clicking and never count, and
+ *       neither does a press that repeats at the held-button rate. A person does not hit the same pause to
+ *       the tick; one who answers a regular signal on the server does so some of the time, which is why the
+ *       test expects half of the pauses to match before it counts anything as unusual.</li>
+ *   <li>{@link #USE_IDLE} — not a test, a number for staff: how often such a press came without the camera or
+ *       a movement key being touched since the last one. A script with a randomised timer looks exactly like
+ *       a person who clicks by hand and never touches the mouse, so this alone never flags.</li>
  *   <li>{@link #COMBINED} — several individually weak signs in the same minute: identical break or placement
  *       intervals, a busy yaw with a frozen pitch, mostly centred digs, mostly one-tick re-aims.</li>
  * </ul>
@@ -23,7 +31,7 @@ package dev.relaxedac.common.cortex;
 final class AutomationSignals {
     static final String JITTER = "bot.yawJitter", AUTOWALK = "bot.autoWalk", LOCK = "bot.targetLock",
             SNAP = "bot.snap", ROT_REPEAT = "bot.rotationRepeat", INPUT_REPEAT = "bot.inputRepeat",
-            COMBINED = "bot.combined";
+            COMBINED = "bot.combined", USE_TIMER = "bot.useTimer", USE_IDLE = "bot.useIdle";
 
     private static final int HISTORY = 64, REPEAT = 256, RUNS = 64;
 
@@ -55,6 +63,18 @@ final class AutomationSignals {
     private int eBreakN, ePlaceN;
     private long lastBreakTick = Long.MIN_VALUE, lastPlaceTick = Long.MIN_VALUE;
 
+    // ---- timed use of one block
+    private static final int USE_SLOTS = 8;
+    private final long[] uKey = new long[USE_SLOTS], uTick = new long[USE_SLOTS], uMillis = new long[USE_SLOTS],
+            uGapTicks = new long[USE_SLOTS], uGapMillis = new long[USE_SLOTS], uActivity = new long[USE_SLOTS];
+    /** A long pause waiting to be counted: 0 none, 1 differed from the pause before, 2 the same. */
+    private final byte[] uPending = new byte[USE_SLOTS];
+    /** A held use button repeats every 4 ticks (Minecraft.rightClickDelay). */
+    private static final int HELD_USE_TICKS = 4;
+    private int uN;
+    /** Ticks on which the player turned the camera or held a movement key. */
+    private long activity;
+
     AutomationSignals(PlayerCortex owner, RotationTracker rt) {
         this.owner = owner;
         this.rt = rt;
@@ -77,6 +97,7 @@ final class AutomationSignals {
         double dYaw = rt.yawDelta(), dPitch = rt.dPitch;
         boolean moving = (flags & PlayerCortex.MOVING) != 0;
         boolean added = false;
+        if (rt.has && !rt.forced && (dYaw != 0 || dPitch != 0)) activity++;
 
         int slot = (int) Math.floorMod(tick, (long) HISTORY);
         if (hTick >= 0 && tick - hTick > 1) {
@@ -196,6 +217,7 @@ final class AutomationSignals {
 
     /** Movement keys held this tick (bit set; any stable encoding). Returns true if a trial was added. */
     boolean onInput(int keys) {
+        if (keys != 0) activity++;
         if (keys == curKeys) {
             curLen++;
             return false;
@@ -279,6 +301,59 @@ final class AutomationSignals {
         lastBreakTick = tick;
         lastEventTick = tick;
         return false;
+    }
+
+    /**
+     * The player used (right-clicked) the block at x, y, z. Returns true if a trial was added.
+     *
+     * <p>A trial is decided when a long pause ends, but only counted at the next use of that block: if that one
+     * follows at the held-button rate, the button was being held down (a weight on the mouse in front of a
+     * block that comes and goes), and the pause was the world's timing, not the player's.
+     *
+     * @param wallMillis server wall clock, for timers that run on real time instead of game ticks
+     */
+    boolean onBlockUse(long tick, long wallMillis, int x, int y, int z) {
+        CortexConfig cfg = cfg();
+        long key = key(x, y, z);
+        int i = -1;
+        for (int k = 0; k < uN; k++) if (uKey[k] == key) { i = k; break; }
+        if (i < 0) {
+            if (uN < USE_SLOTS) i = uN++;
+            else {
+                i = 0;
+                for (int k = 1; k < USE_SLOTS; k++) if (uTick[k] < uTick[i]) i = k;
+            }
+            uKey[i] = key;
+            uTick[i] = tick;
+            uMillis[i] = wallMillis;
+            uGapTicks[i] = uGapMillis[i] = 0;
+            uActivity[i] = activity;
+            uPending[i] = 0;
+            return false;
+        }
+        boolean added = false;
+        long gapTicks = tick - uTick[i], gapMillis = wallMillis - uMillis[i];
+        if (uPending[i] != 0) {
+            if (gapTicks != HELD_USE_TICKS) {
+                profile().bern(USE_TIMER).add(uPending[i] == 2);
+                added = true;
+            }
+            uPending[i] = 0;
+        }
+        if (gapTicks >= cfg.botUseMinGapTicks) {
+            profile().bern(USE_IDLE).add(activity == uActivity[i]);
+            if (uGapTicks[i] > 0) {
+                boolean same = Math.abs(gapTicks - uGapTicks[i]) <= cfg.botUseTickTolerance
+                        || Math.abs(gapMillis - uGapMillis[i]) <= cfg.botUseMillisTolerance;
+                uPending[i] = (byte) (same ? 2 : 1);
+            }
+            uGapTicks[i] = gapTicks;
+            uGapMillis[i] = gapMillis;
+        }
+        uTick[i] = tick;
+        uMillis[i] = wallMillis;
+        uActivity[i] = activity;
+        return added;
     }
 
     boolean onPlace(long tick, int x, int y, int z, int face) {

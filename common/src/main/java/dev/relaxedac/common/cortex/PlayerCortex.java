@@ -171,6 +171,11 @@ public final class PlayerCortex {
         if (botOn()) bot.onPlace(clientTick, x, y, z, face);
     }
 
+    /** The player used (right-clicked) the block at x, y, z, whether or not something was placed. */
+    public void onBlockUse(long clientTick, int x, int y, int z) {
+        if (botOn()) bot.onBlockUse(clientTick, engine.wallMillis(), x, y, z);
+    }
+
     /** Once per client tick: the movement keys held (any stable bit encoding of forward/back/left/right/jump/sneak/sprint). */
     public void onMovementInput(int keys) {
         if (botOn()) bot.onInput(keys);

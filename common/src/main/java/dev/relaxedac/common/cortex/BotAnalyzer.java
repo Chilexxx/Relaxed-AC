@@ -47,6 +47,10 @@ final class BotAnalyzer extends Analyzer {
         if (auto.onPlace(tick, x, y, z, face)) owner.check(this);
     }
 
+    void onBlockUse(long tick, long wallMillis, int x, int y, int z) {
+        if (auto.onBlockUse(tick, wallMillis, x, y, z)) owner.check(this);
+    }
+
     void onInput(int keys) {
         if (auto.onInput(keys)) owner.check(this);
     }
@@ -149,7 +153,8 @@ final class BotAnalyzer extends Analyzer {
                 owner.bernTest(AutomationSignals.SNAP, cfg.botSnapNullRate, cfg.botSnapMinTrials, cfg.botSnapMinHits),
                 owner.bernTest(AutomationSignals.ROT_REPEAT, cfg.botRepeatNullRate, cfg.botRepeatMinWindows, cfg.botRepeatMinHits),
                 owner.bernTest(AutomationSignals.INPUT_REPEAT, cfg.botInputNullRate, cfg.botInputMinTrials, cfg.botInputMinHits),
-                owner.bernTest(AutomationSignals.COMBINED, cfg.botCombinedNullRate, cfg.botCombinedMinEpochs, cfg.botCombinedMinHits)};
+                owner.bernTest(AutomationSignals.COMBINED, cfg.botCombinedNullRate, cfg.botCombinedMinEpochs, cfg.botCombinedMinHits),
+                owner.bernTest(AutomationSignals.USE_TIMER, cfg.botUseTimerNullRate, cfg.botUseTimerMinHits, cfg.botUseTimerMinHits)};
         boolean any = false;
         for (SubTest t : tests) any |= t.trials() > 0;
         if (!any) return Evaluation.NONE;
@@ -175,6 +180,8 @@ final class BotAnalyzer extends Analyzer {
         if (!Double.isNaN(cv)) sb.append("; dig cadence cv ").append(CortexStats.f2(cv));
         if (!Double.isNaN(still)) sb.append("; still while digging ").append(pct(still));
         if (!Double.isNaN(repeat)) sb.append("; repeated path segments ").append(pct(repeat));
+        BernoulliEvidence idle = profile().bern(AutomationSignals.USE_IDLE);
+        if (idle.trials() >= 5) sb.append("; no other input before ").append(pct(idle.rate())).append(" of ").append(idle.trials()).append(" spaced clicks on one block");
         sb.append("; active ").append(hours).append("h of 24");
         return new Evaluation(p, true, sb.toString());
     }
@@ -189,6 +196,7 @@ final class BotAnalyzer extends Analyzer {
             case AutomationSignals.ROT_REPEAT -> "Repeated rotation";
             case AutomationSignals.INPUT_REPEAT -> "Repeated movement";
             case AutomationSignals.COMBINED -> "Combined";
+            case AutomationSignals.USE_TIMER -> "Timed clicks";
             default -> "Bot";
         };
     }

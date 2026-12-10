@@ -71,15 +71,6 @@ public final class PlayerSimulator {
         if (in.riptide && env.riptideStrength > 0.0F) {
             riptide();
         }
-        for (int i = 0; i < in.fireworkBoosts; i++) {
-            if (!b.fallFlying) break;
-            Vec3d look = look();
-            Vec3d m = b.delta;
-            b.delta = m.add(look.x() * 0.1 + (look.x() * 1.5 - m.x()) * 0.5,
-                    look.y() * 0.1 + (look.y() * 1.5 - m.y()) * 0.5,
-                    look.z() * 0.1 + (look.z() * 1.5 - m.z()) * 0.5);
-        }
-
         baseTick();
         localPlayerAiStep();
         // Player.tick tail
@@ -87,6 +78,17 @@ public final class PlayerSimulator {
         double nz = McMath.clamp(b.z, -2.9999999E7, 2.9999999E7);
         if (nx != b.x || nz != b.z) b.setPos(nx, b.y, nz);
         updatePlayerPose();
+
+        // FireworkRocketEntity.tick: attached rockets tick after the player (ClientLevel ticks entities in
+        // the order they were added), so their push only shapes the velocity of the next tick.
+        for (int i = 0; i < env.fireworks; i++) {
+            if (!b.fallFlying) break;
+            Vec3d look = look();
+            Vec3d m = b.delta;
+            b.delta = m.add(look.x() * 0.1 + (look.x() * 1.5 - m.x()) * 0.5,
+                    look.y() * 0.1 + (look.y() * 1.5 - m.y()) * 0.5,
+                    look.z() * 0.1 + (look.z() * 1.5 - m.z()) * 0.5);
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -747,6 +749,7 @@ public final class PlayerSimulator {
         for (double[] mv : movements) {
             double px = mv[0], py = mv[1], pz = mv[2];
             double tx = mv[3] - px, ty = mv[4] - py, tz = mv[5] - pz;
+            int maxIterations = 16;
             if (!Double.isNaN(mv[6]) && tx * tx + ty * ty + tz * tz > 0.0) {
                 // axis step order of the original (pre-collision) movement
                 int[] order = Math.abs(mv[6]) < Math.abs(mv[8]) ? new int[]{1, 2, 0} : new int[]{1, 0, 2};
@@ -754,58 +757,230 @@ public final class PlayerSimulator {
                     double am = axis == 0 ? tx : axis == 1 ? ty : tz;
                     if (am == 0.0) continue;
                     double nx = px + (axis == 0 ? am : 0), ny = py + (axis == 1 ? am : 0), nz = pz + (axis == 2 ? am : 0);
-                    insideSegment(px, py, pz, nx, ny, nz);
+                    maxIterations -= insideSegment(px, py, pz, nx, ny, nz, maxIterations);
                     px = nx;
                     py = ny;
                     pz = nz;
                 }
             } else {
-                insideSegment(mv[0], mv[1], mv[2], mv[3], mv[4], mv[5]);
+                maxIterations -= insideSegment(mv[0], mv[1], mv[2], mv[3], mv[4], mv[5], 16);
             }
+            if (maxIterations <= 0) insideSegment(mv[3], mv[4], mv[5], mv[3], mv[4], mv[5], 1);
         }
         visited.clear();
     }
 
-    /** Visits every block the (deflated) box sweeps between two positions, like checkInsideBlocks. */
-    private void insideSegment(double fx, double fy, double fz, double tx, double ty, double tz) {
+    // state of the segment being visited (Entity.checkInsideBlocks lambda)
+    private double segFx, segFy, segFz, segTx, segTy, segTz;
+    private Box segTarget;
+    private boolean segMovedFar;
+    private int segMaxIterations, segIterations;
+
+    /**
+     * Entity.checkInsideBlocks for one movement: visits the blocks the (deflated) box passes through in
+     * the order BlockGetter.forEachBlockIntersectedBetween does. The order matters: several bubble
+     * columns, cobwebs or berry bushes each change the velocity in turn. Returns iterations + 1.
+     */
+    private int insideSegment(double fx, double fy, double fz, double tx, double ty, double tz, int maxIterations) {
         float hw = b.pose.width(scale) / 2.0F;
         float h = b.pose.height(scale);
-        double d = 1.0E-5F;
-        Box target = new Box(tx - hw, ty, tz - hw, tx + hw, ty + h, tz + hw).deflate(d);
-        Box from = new Box(fx - hw, fy, fz - hw, fx + hw, fy + h, fz + hw).deflate(d);
-        Box sweep = target.union(from);
-        double dist2 = (tx - fx) * (tx - fx) + (ty - fy) * (ty - fy) + (tz - fz) * (tz - fz);
-        boolean movedFar = dist2 > 0.9999900000002526 * 0.9999900000002526;
-        int x0 = McMath.floor(sweep.minX()), x1 = McMath.floor(sweep.maxX());
-        int y0 = McMath.floor(sweep.minY()), y1 = McMath.floor(sweep.maxY());
-        int z0 = McMath.floor(sweep.minZ()), z1 = McMath.floor(sweep.maxZ());
-        for (int y = y0; y <= y1; y++) {
-            for (int x = x0; x <= x1; x++) {
-                for (int z = z0; z <= z1; z++) {
-                    int state = w.state(x, y, z);
-                    if (t.has(state, BlockTable.F_AIR)) continue;
-                    int f = t.flags(state);
-                    if ((f & (BlockTable.F_COBWEB | BlockTable.F_BERRY_BUSH | BlockTable.F_POWDER_SNOW | BlockTable.F_HONEY | BlockTable.F_BUBBLE_COLUMN)) == 0) {
-                        continue;
+        segFx = fx; segFy = fy; segFz = fz;
+        segTx = tx; segTy = ty; segTz = tz;
+        segTarget = new Box(tx - hw, ty, tz - hw, tx + hw, ty + h, tz + hw).deflate(1.0E-5F);
+        double mx = tx - fx, my = ty - fy, mz = tz - fz;
+        double dist2 = mx * mx + my * my + mz * mz;
+        segMovedFar = dist2 > 0.9999900000002526 * 0.9999900000002526;
+        segMaxIterations = maxIterations;
+        segIterations = 0;
+        Box a = segTarget;
+        if (dist2 < (double) (1.0E-5F * 1.0E-5F)) {
+            int x0 = McMath.floor(a.minX()), y0 = McMath.floor(a.minY()), z0 = McMath.floor(a.minZ());
+            int x1 = McMath.floor(a.maxX()), y1 = McMath.floor(a.maxY()), z1 = McMath.floor(a.maxZ());
+            for (int z = z0; z <= z1; z++) {
+                for (int y = y0; y <= y1; y++) {
+                    for (int x = x0; x <= x1; x++) {
+                        if (!visitInside(x, y, z, 0)) return segIterations + 1;
                     }
-                    if ((f & BlockTable.F_POWDER_SNOW) != 0) {
-                        ctx();
-                        double[] shape = w.shapeAt(state, x, y, z);
-                        if (shape.length > 0) {
-                            boolean hit = false;
-                            for (int i = 0; i < shape.length && !hit; i += 6) {
-                                hit = sweep.intersects(shape[i] + x, shape[i + 1] + y, shape[i + 2] + z, shape[i + 3] + x, shape[i + 4] + y, shape[i + 5] + z);
-                            }
-                            if (!hit) continue;
-                        }
+                }
+            }
+            return segIterations + 1;
+        }
+        traversed.clear();
+        Box back = a.move(-mx, -my, -mz);
+        if (!cornersInDirection(McMath.floor(back.minX()), McMath.floor(back.minY()), McMath.floor(back.minZ()),
+                McMath.floor(back.maxX()), McMath.floor(back.maxY()), McMath.floor(back.maxZ()), mx, my, mz, 0, false)) {
+            return segIterations + 1;
+        }
+        int iterations = collisionsAlongTravel(mx, my, mz, a);
+        if (iterations < 0) return segIterations + 1;
+        cornersInDirection(McMath.floor(a.minX()), McMath.floor(a.minY()), McMath.floor(a.minZ()),
+                McMath.floor(a.maxX()), McMath.floor(a.maxY()), McMath.floor(a.maxZ()), mx, my, mz, iterations + 1, true);
+        return segIterations + 1;
+    }
+
+    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet traversed = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+
+    private static long key(int x, int y, int z) {
+        return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | ((long) y & 0xFFFL);
+    }
+
+    /** BlockPos.betweenCornersInDirection; onlyNew skips blocks already traversed. False aborts the walk. */
+    private boolean cornersInDirection(int ax, int ay, int az, int bx, int by, int bz, double dx, double dy, double dz,
+                                       int iteration, boolean onlyNew) {
+        int minX = Math.min(ax, bx), minY = Math.min(ay, by), minZ = Math.min(az, bz);
+        int maxX = Math.max(ax, bx), maxY = Math.max(ay, by), maxZ = Math.max(az, bz);
+        int sx = dx >= 0.0 ? minX : maxX, sy = dy >= 0.0 ? minY : maxY, sz = dz >= 0.0 ? minZ : maxZ;
+        int stepX = dx >= 0.0 ? 1 : -1, stepY = dy >= 0.0 ? 1 : -1, stepZ = dz >= 0.0 ? 1 : -1;
+        int diffX = maxX - minX, diffY = maxY - minY, diffZ = maxZ - minZ;
+        // Direction.axisStepOrder: Y first, then Z,X when |dx| < |dz|, else X,Z
+        boolean zx = Math.abs(dx) < Math.abs(dz);
+        int secondMax = zx ? diffZ : diffX, thirdMax = zx ? diffX : diffZ;
+        for (int i = 0; i <= diffY; i++) {
+            for (int j = 0; j <= secondMax; j++) {
+                for (int k = 0; k <= thirdMax; k++) {
+                    int x = sx + stepX * (zx ? k : j);
+                    int y = sy + stepY * i;
+                    int z = sz + stepZ * (zx ? j : k);
+                    if (onlyNew) {
+                        if (!traversed.add(key(x, y, z))) continue;
+                    } else {
+                        traversed.add(key(x, y, z));
                     }
-                    long key = ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | ((long) y & 0xFFFL);
-                    if (!visited.add(key)) continue;
-                    boolean precise = movedFar || target.intersects(x, y, z, x + 1, y + 1, z + 1);
-                    entityInside(state, f, x, y, z, precise);
+                    if (!visitInside(x, y, z, iteration)) return false;
                 }
             }
         }
+        return true;
+    }
+
+    /** BlockGetter.addCollisionsAlongTravel: the blocks the leading corner enters, in order. -1 aborts. */
+    private int collisionsAlongTravel(double mx, double my, double mz, Box a) {
+        double sizeX = a.maxX() - a.minX(), sizeY = a.maxY() - a.minY(), sizeZ = a.maxZ() - a.minZ();
+        // getFurthestCorner
+        double xDot = Math.abs(mx), yDot = Math.abs(my), zDot = Math.abs(mz);
+        int xSign = mx >= 0.0 ? 1 : -1, ySign = my >= 0.0 ? 1 : -1, zSign = mz >= 0.0 ? 1 : -1;
+        int cx, cy, cz;
+        if (xDot <= yDot && xDot <= zDot) {
+            cx = -xSign; cy = -zSign; cz = ySign;
+        } else if (yDot <= zDot) {
+            cx = zSign; cy = -ySign; cz = -xSign;
+        } else {
+            cx = -ySign; cy = xSign; cz = -zSign;
+        }
+        double centerX = (a.minX() + a.maxX()) / 2.0, centerY = (a.minY() + a.maxY()) / 2.0, centerZ = (a.minZ() + a.maxZ()) / 2.0;
+        double toX = centerX + sizeX * 0.5 * cx, toY = centerY + sizeY * 0.5 * cy, toZ = centerZ + sizeZ * 0.5 * cz;
+        double fromX = toX - mx, fromY = toY - my, fromZ = toZ - mz;
+        int bx = McMath.floor(fromX), by = McMath.floor(fromY), bz = McMath.floor(fromZ);
+        int signX = (int) Math.signum(mx), signY = (int) Math.signum(my), signZ = (int) Math.signum(mz);
+        double tDeltaX = signX == 0 ? Double.MAX_VALUE : signX / mx;
+        double tDeltaY = signY == 0 ? Double.MAX_VALUE : signY / my;
+        double tDeltaZ = signZ == 0 ? Double.MAX_VALUE : signZ / mz;
+        double tX = tDeltaX * (signX > 0 ? 1.0 - McMath.frac(fromX) : McMath.frac(fromX));
+        double tY = tDeltaY * (signY > 0 ? 1.0 - McMath.frac(fromY) : McMath.frac(fromY));
+        double tZ = tDeltaZ * (signZ > 0 ? 1.0 - McMath.frac(fromZ) : McMath.frac(fromZ));
+        int iterations = 0;
+        double[] hit = new double[3];
+        while (tX <= 1.0 || tY <= 1.0 || tZ <= 1.0) {
+            if (tX < tY) {
+                if (tX < tZ) {
+                    bx += signX;
+                    tX += tDeltaX;
+                } else {
+                    bz += signZ;
+                    tZ += tDeltaZ;
+                }
+            } else if (tY < tZ) {
+                by += signY;
+                tY += tDeltaY;
+            } else {
+                bz += signZ;
+                tZ += tDeltaZ;
+            }
+            if (!clip(bx, by, bz, bx + 1, by + 1, bz + 1, fromX, fromY, fromZ, toX, toY, toZ, hit)) continue;
+            iterations++;
+            double hx = McMath.clamp(hit[0], bx + 1.0E-5F, bx + 1.0 - 1.0E-5F);
+            double hy = McMath.clamp(hit[1], by + 1.0E-5F, by + 1.0 - 1.0E-5F);
+            double hz = McMath.clamp(hit[2], bz + 1.0E-5F, bz + 1.0 - 1.0E-5F);
+            int ox = McMath.floor(hx - sizeX * cx), oy = McMath.floor(hy - sizeY * cy), oz = McMath.floor(hz - sizeZ * cz);
+            if (!cornersInDirection(bx, by, bz, ox, oy, oz, mx, my, mz, iterations, true)) return -1;
+        }
+        return iterations;
+    }
+
+    /** AABB.clip(min, max, from, to): the entry point of the segment into the box, if any. */
+    static boolean clip(double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+                        double fx, double fy, double fz, double tx, double ty, double tz, double[] out) {
+        double dx = tx - fx, dy = ty - fy, dz = tz - fz;
+        double[] scale = {1.0};
+        boolean hit = false;
+        if (dx > 1.0E-7) hit |= clipPoint(scale, dx, dy, dz, minX, minY, maxY, minZ, maxZ, fx, fy, fz);
+        else if (dx < -1.0E-7) hit |= clipPoint(scale, dx, dy, dz, maxX, minY, maxY, minZ, maxZ, fx, fy, fz);
+        if (dy > 1.0E-7) hit |= clipPoint(scale, dy, dz, dx, minY, minZ, maxZ, minX, maxX, fy, fz, fx);
+        else if (dy < -1.0E-7) hit |= clipPoint(scale, dy, dz, dx, maxY, minZ, maxZ, minX, maxX, fy, fz, fx);
+        if (dz > 1.0E-7) hit |= clipPoint(scale, dz, dx, dy, minZ, minX, maxX, minY, maxY, fz, fx, fy);
+        else if (dz < -1.0E-7) hit |= clipPoint(scale, dz, dx, dy, maxZ, minX, maxX, minY, maxY, fz, fx, fy);
+        if (!hit) return false;
+        out[0] = fx + scale[0] * dx;
+        out[1] = fy + scale[0] * dy;
+        out[2] = fz + scale[0] * dz;
+        return true;
+    }
+
+    private static boolean clipPoint(double[] scale, double da, double db, double dc, double point, double minB, double maxB,
+                                     double minC, double maxC, double fromA, double fromB, double fromC) {
+        double s = (point - fromA) / da;
+        double pb = fromB + s * db;
+        double pc = fromC + s * dc;
+        if (0.0 < s && s < scale[0] && minB - 1.0E-7 < pb && pb < maxB + 1.0E-7 && minC - 1.0E-7 < pc && pc < maxC + 1.0E-7) {
+            scale[0] = s;
+            return true;
+        }
+        return false;
+    }
+
+    /** The visitor of Entity.checkInsideBlocks. False stops the walk (iteration budget spent). */
+    private boolean visitInside(int x, int y, int z, int iteration) {
+        if (iteration >= segMaxIterations) return false;
+        segIterations = iteration;
+        int state = w.state(x, y, z);
+        if (t.has(state, BlockTable.F_AIR)) return true;
+        int f = t.flags(state);
+        if ((f & (BlockTable.F_COBWEB | BlockTable.F_BERRY_BUSH | BlockTable.F_POWDER_SNOW | BlockTable.F_HONEY | BlockTable.F_BUBBLE_COLUMN)) == 0) {
+            return true;
+        }
+        if ((f & BlockTable.F_POWDER_SNOW) != 0) {
+            // PowderSnowBlock.getEntityInsideCollisionShape: collidedWithShapeMovingFrom(from, to, shape)
+            ctx();
+            double[] shape = w.shapeAt(state, x, y, z);
+            if (shape.length > 0 && !collidedAlongVector(shape, x, y, z)) return true;
+        }
+        if (!visited.add(key(x, y, z))) return true;
+        boolean precise = segMovedFar || segTarget.intersects(x, y, z, x + 1, y + 1, z + 1);
+        entityInside(state, f, x, y, z, precise);
+        return true;
+    }
+
+    /** AABB.collidedAlongVector of the box at the segment start along the segment. */
+    private boolean collidedAlongVector(double[] shape, int x, int y, int z) {
+        float hw = b.pose.width(scale) / 2.0F;
+        float h = b.pose.height(scale);
+        double fromX = segFx, fromY = segFy + h / 2.0, fromZ = segFz;
+        double toX = fromX + (segTx - segFx), toY = fromY + (segTy - segFy), toZ = fromZ + (segTz - segFz);
+        double ix = hw - 1.0E-7, iy = h * 0.5 - 1.0E-7, iz = hw - 1.0E-7;
+        double[] hit = new double[3];
+        for (int i = 0; i < shape.length; i += 6) {
+            double minX = shape[i] + x - ix, minY = shape[i + 1] + y - iy, minZ = shape[i + 2] + z - iz;
+            double maxX = shape[i + 3] + x + ix, maxY = shape[i + 4] + y + iy, maxZ = shape[i + 5] + z + iz;
+            if (contains(minX, minY, minZ, maxX, maxY, maxZ, toX, toY, toZ)
+                    || contains(minX, minY, minZ, maxX, maxY, maxZ, fromX, fromY, fromZ)) return true;
+            if (clip(minX, minY, minZ, maxX, maxY, maxZ, fromX, fromY, fromZ, toX, toY, toZ, hit)) return true;
+        }
+        return false;
+    }
+
+    private static boolean contains(double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+                                    double x, double y, double z) {
+        return x >= minX && x < maxX && y >= minY && y < maxY && z >= minZ && z < maxZ;
     }
 
     private void entityInside(int state, int f, int x, int y, int z, boolean precise) {

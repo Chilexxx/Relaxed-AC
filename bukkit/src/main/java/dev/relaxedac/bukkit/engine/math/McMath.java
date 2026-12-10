@@ -24,6 +24,11 @@ public final class McMath {
 
     public static int floor(double v) { int i = (int) v; return v < i ? i - 1 : i; }
 
+    public static long lfloor(double v) { long i = (long) v; return v < i ? i - 1L : i; }
+
+    /** Mth.frac(double). */
+    public static double frac(double v) { return v - lfloor(v); }
+
     public static int ceil(double v) { int i = (int) v; return v > i ? i + 1 : i; }
 
     public static double clamp(double v, double lo, double hi) { return v < lo ? lo : Math.min(v, hi); }

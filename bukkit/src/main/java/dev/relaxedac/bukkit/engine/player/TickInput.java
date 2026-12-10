@@ -18,7 +18,6 @@ public final class TickInput implements Cloneable {
     /** Riptide launch applied this tick. */
     public boolean riptide;
     /** Number of firework rockets boosting this tick while gliding (applied before travel). */
-    public int fireworkBoosts;
 
     @Override
     public TickInput clone() {

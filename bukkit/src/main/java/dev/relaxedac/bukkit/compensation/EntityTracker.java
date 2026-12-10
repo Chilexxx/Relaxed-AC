@@ -170,6 +170,16 @@ public final class EntityTracker {
      * pushes players whose box it overlaps, and the local player pushes other players). True when any
      * living entity could overlap the area, so the push cannot be ruled out.
      */
+    /** How many living entities may overlap this area (each can push the player by up to 0.05 per axis). */
+    public int pushCandidatesNear(Box area, int selfId, int selfVehicle) {
+        int n = 0;
+        for (Tracked t : entities.values()) {
+            if (!t.living || t.id == selfId || t.id == selfVehicle || t.removedPending) continue;
+            if (t.possibleBox().intersects(area)) n++;
+        }
+        return n;
+    }
+
     public boolean pushCandidateNear(Box area, int selfId, int selfVehicle) {
         for (Tracked t : entities.values()) {
             if (!t.living || t.id == selfId || t.id == selfVehicle || t.removedPending) continue;

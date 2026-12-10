@@ -104,6 +104,11 @@ public final class RacPlayer {
     private int vehicleChanges; // in-flight SetPassengers involving us
     private boolean clientLoaded;
     private volatile boolean dead;
+    /**
+     * A respawn request is expected: the End credits were sent (the client asks to respawn, alive, when
+     * they end) or a death was sent (with immediate respawn the client asks before it answers our ping).
+     */
+    private boolean respawnExpected;
     private boolean sleeping;
     private volatile boolean exempt;
     private int lastKnockbackTick = -1000;
@@ -119,6 +124,20 @@ public final class RacPlayer {
     private Input lastInput = Input.EMPTY;
     private boolean abilitiesFlying;
     private boolean fishing;
+    /** Effect id -> client tick at which the client expires it on its own clock (-1 = infinite). */
+    private final java.util.HashMap<String, Integer> effectExpiry = new java.util.HashMap<>();
+
+    /**
+     * An effect is about to run out (or ran out and the server's removal is not confirmed yet): the
+     * client removes it on its own clock, so movement around that moment may follow either state.
+     */
+    public boolean effectExpiring() {
+        if (effectExpiry.isEmpty()) return false;
+        for (int at : effectExpiry.values()) {
+            if (at >= 0 && clientTicks >= at - 2) return true;
+        }
+        return false;
+    }
     public volatile String brand = "unknown";
     /** Client label from ClientGuard (or the brand), refreshed every few seconds. */
     public volatile String clientLabel = "";
@@ -232,8 +251,34 @@ public final class RacPlayer {
     public int ping() { return (int) latency.rttMillis(); }
     public boolean tickEndMode() { return tickEndMode; }
     public VanillaData.Snapshot snapshot() { return snapshot; }
-    public int fireworkBoosts() { return movement.body.fallFlying ? fireworks.size() : 0; }
+    public int fireworkBoosts() { return movement.body.fallFlying ? compensated.env().fireworks : 0; }
     public boolean fireworkUncertain() { return fireworkRemovalsPending > 0; }
+
+    /**
+     * Pistons move entities during the client's block-entity tick, outside the player's own movement, and
+     * so do the blocks they push (up to 12). Each entry: piston x, y, z, facing step x, y, z, last client
+     * tick of the push (unknown until the client has the event).
+     */
+    private final java.util.ArrayList<int[]> pistons = new java.util.ArrayList<>(2);
+
+    /** A piston that may be moving blocks into or out of this area right now. */
+    public boolean pistonNear(dev.relaxedac.bukkit.engine.math.Box area) {
+        if (pistons.isEmpty()) return false;
+        for (java.util.Iterator<int[]> it = pistons.iterator(); it.hasNext(); ) {
+            int[] e = it.next();
+            if (e[6] < clientTicks) {
+                it.remove();
+                continue;
+            }
+            // the piston, its head and up to 12 pushed blocks along the facing, plus a block of margin
+            double x0 = Math.min(e[0], e[0] + e[3] * 13), x1 = Math.max(e[0], e[0] + e[3] * 13) + 1;
+            double y0 = Math.min(e[1], e[1] + e[4] * 13), y1 = Math.max(e[1], e[1] + e[4] * 13) + 1;
+            double z0 = Math.min(e[2], e[2] + e[5] * 13), z1 = Math.max(e[2], e[2] + e[5] * 13) + 1;
+            if (area.maxX() > x0 - 1 && area.minX() < x1 + 1 && area.maxY() > y0 - 1 && area.minY() < y1 + 1
+                    && area.maxZ() > z0 - 1 && area.minZ() < z1 + 1) return true;
+        }
+        return false;
+    }
     public boolean recentlyKnockedBack() { return clientTicks - lastKnockbackTick < 20; }
     private long settledAfter = System.nanoTime() + 5_000_000_000L;
 
@@ -693,7 +738,7 @@ public final class RacPlayer {
             return checks.inventory.chat(true);
         }
         if (pk instanceof ServerboundClientCommandPacket cc) {
-            if (cc.getAction() == ServerboundClientCommandPacket.Action.PERFORM_RESPAWN && !dead && clientLoaded) {
+            if (cc.getAction() == ServerboundClientCommandPacket.Action.PERFORM_RESPAWN && !dead && clientLoaded && !respawnExpected) {
                 checks.badPackets.impossible("Respawn", "respawn request while alive");
             }
             return true;
@@ -803,6 +848,16 @@ public final class RacPlayer {
             latency.onAnswer(post(ctx), () -> world.removeColumn(cx, cz));
             return;
         }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundBlockEventPacket be
+                && be.getBlock() instanceof net.minecraft.world.level.block.piston.PistonBaseBlock) {
+            BlockPos pos = be.getPos();
+            net.minecraft.core.Direction dir = net.minecraft.core.Direction.from3DDataValue(be.getB1() & 7);
+            int[] e = {pos.getX(), pos.getY(), pos.getZ(), dir.getStepX(), dir.getStepY(), dir.getStepZ(), Integer.MAX_VALUE};
+            if (pistons.size() < 64) pistons.add(e);
+            // extension or retraction takes 2 ticks once the client has the event; slime bounces settle after
+            latency.onAnswer(post(ctx), () -> e[6] = clientTicks + 4);
+            return;
+        }
         if (pk instanceof ClientboundBlockUpdatePacket bu) {
             BlockPos pos = bu.getPos();
             blockChange(ctx, pos.getX(), pos.getY(), pos.getZ(), Nms.stateId(bu.getBlockState()));
@@ -878,12 +933,19 @@ public final class RacPlayer {
         if (pk instanceof ClientboundUpdateMobEffectPacket eff && eff.getEntityId() == entityId) {
             String id = eff.getEffect().getRegisteredName();
             int amp = eff.getEffectAmplifier();
+            int duration = eff.getEffectDurationTicks();
             compensated.add(pre(), post(ctx), e -> VanillaData.applyEffect(e, id, amp), null, "effect:" + id);
+            latency.onAnswer(post(ctx), () -> effectExpiry.put(id, duration < 0 ? -1 : clientTicks + duration));
             return;
         }
         if (pk instanceof ClientboundRemoveMobEffectPacket rem && rem.entityId() == entityId) {
             String id = rem.effect().getRegisteredName();
             compensated.add(pre(), post(ctx), e -> VanillaData.applyEffect(e, id, -1), null, "effect-:" + id);
+            latency.onAnswer(post(ctx), () -> effectExpiry.remove(id));
+            return;
+        }
+        if (pk instanceof ClientboundGameEventPacket ge && ge.getEvent() == ClientboundGameEventPacket.WIN_GAME) {
+            respawnExpected = true;
             return;
         }
         if (pk instanceof ClientboundGameEventPacket ge && ge.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE) {
@@ -1035,17 +1097,16 @@ public final class RacPlayer {
             int postId = post(ctx);
             for (int id : rm.getEntityIds()) {
                 entities.remove(id, postId);
-                if (fireworks.contains(id)) {
+                if (fireworks.rem(id)) {
                     fireworkRemovalsPending++;
-                    latency.onAnswer(postId, () -> {
-                        fireworks.rem(id);
-                        fireworkRemovalsPending--;
-                    });
+                    compensated.add(pre(), postId, e -> e.fireworks = Math.max(0, e.fireworks - 1), null, "firework-");
+                    latency.onAnswer(postId, () -> fireworkRemovalsPending--);
                 }
             }
             return;
         }
         if (pk instanceof ClientboundRespawnPacket rs) {
+            respawnExpected = false;
             respawn(ctx, rs.commonPlayerSpawnInfo());
             return;
         }
@@ -1103,6 +1164,7 @@ public final class RacPlayer {
                 if (!spin) compensated.add(pre(), post(ctx), null, b -> b.autoSpinAttackTicks = 0, "spin");
             } else if (v.id() == VanillaData.HEALTH_ID && v.value() instanceof Float hp) {
                 boolean isDead = hp <= 0.0F;
+                if (isDead) respawnExpected = true;
                 latency.onAnswer(post(ctx), () -> {
                     dead = isDead;
                     if (isDead) checks.inventory.reset();
@@ -1122,10 +1184,9 @@ public final class RacPlayer {
         if (t == null) return;
         for (SynchedEntityData.DataValue<?> v : values) {
             if (t.firework && v.id() == VanillaData.FIREWORK_ATTACHED_ID && v.value() instanceof OptionalInt attached) {
-                if (attached.isPresent() && attached.getAsInt() == entityId) {
-                    latency.onAnswer(post(ctx), () -> {
-                        if (!fireworks.contains(id)) fireworks.add(id);
-                    });
+                if (attached.isPresent() && attached.getAsInt() == entityId && !fireworks.contains(id)) {
+                    fireworks.add(id);
+                    compensated.add(pre(), post(ctx), e -> e.fireworks++, null, "firework+");
                 }
             } else if (v.id() == VanillaData.BABY_ID && v.value() instanceof Boolean baby) {
                 latency.onAnswer(post(ctx), () -> t.baby = baby);
@@ -1145,7 +1206,9 @@ public final class RacPlayer {
             world.clearPredictions();
             entities.clear();
             fireworks.clear();
+            compensated.env().fireworks = 0;
             fireworkRemovalsPending = 0;
+            effectExpiry.clear();
             compensated.clear();
             movement.initialized = false;
             movement.graceTicks = 40;

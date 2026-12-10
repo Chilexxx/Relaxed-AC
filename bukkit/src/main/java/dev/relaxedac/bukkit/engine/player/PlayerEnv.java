@@ -27,6 +27,8 @@ public final class PlayerEnv implements Cloneable {
     // effects (-1 = absent, otherwise amplifier)
     public int jumpBoost = -1;
     public int levitation = -1;
+    /** Firework rockets attached to the player in the client's world (each pushes while gliding). */
+    public int fireworks;
     public boolean slowFalling;
     public boolean dolphinsGrace;
     public boolean weaving;

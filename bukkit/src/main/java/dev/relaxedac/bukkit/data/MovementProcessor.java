@@ -14,6 +14,7 @@ import net.minecraft.world.entity.Relative;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -100,6 +101,7 @@ public final class MovementProcessor {
             body.delta = new Vec3d(abs.deltaMovement().x, abs.deltaMovement().y, abs.deltaMovement().z);
             body.yRot = abs.yRot();
             body.xRot = abs.xRot();
+            alternates.clear();
             yaw = abs.yRot();
             pitch = abs.xRot();
             if (!initialized) {
@@ -143,8 +145,18 @@ public final class MovementProcessor {
         public int groundOverride = -1; // -1 keep, 0 false, 1 true
     }
 
-    private record Candidate(PlayerBody body, String label, double offset, boolean uncertain, int mask, PlayerEnv env, TickInput input) {
+    private record Candidate(PlayerBody body, String label, double offset, boolean uncertain, int mask, PlayerEnv env, TickInput input,
+                             PlayerBody start) {
     }
+
+    /**
+     * Other states the client may be in. When a server change (effect, ability, attribute) arrives
+     * between our pings, its first tick often moves the player identically either way and only the
+     * velocity carried into the next tick differs (slow falling, levitation and flying all act after
+     * the move). Both explanations are kept until a later tick tells them apart.
+     */
+    private final List<PlayerBody> alternates = new ArrayList<>(2);
+    private static final int MAX_ALTERNATES = 2;
 
     public Result tick(TickData d, Result out) {
         out.dropMove = false;
@@ -172,7 +184,7 @@ public final class MovementProcessor {
 
         long t0 = System.nanoTime();
         Compensated comp = p.compensated();
-        comp.applyCertain(body);
+        comp.applyCertain(body, alternates);
         PlayerBody before = body.clone();
         List<Compensated.Change> uncertain = comp.uncertain();
         PlayerEnv env = comp.env();
@@ -191,10 +203,25 @@ public final class MovementProcessor {
         int dims = (serverUncertain ? 1 : 0) | (useUncertain ? 2 : 0) | (attackUncertain ? 4 : 0) | (worldUncertain ? 8 : 0)
                 | (riptideUncertain ? 16 : 0);
         Candidate best = null;
-        for (int mask : masksByPopularity(dims)) {
-            Candidate c = evaluate(d, base, mask, env, envMaybe, uncertain);
-            if (best == null || c.offset < best.offset) best = c;
-            if (best.offset < EXACT) break;
+        List<Candidate> perStart = alternates.isEmpty() ? null : new ArrayList<>(alternates.size() + 1);
+        for (int s = 0; s <= alternates.size(); s++) {
+            PlayerBody start = s == 0 ? body : alternates.get(s - 1);
+            Candidate startBest = null;
+            for (int mask : masksByPopularity(dims)) {
+                Candidate c = evaluate(start, d, base, mask, env, envMaybe, uncertain);
+                if (startBest == null || c.offset < startBest.offset) startBest = c;
+                if (startBest.offset < EXACT) break;
+            }
+            if (perStart != null) perStart.add(startBest);
+            if (best == null || startBest.offset < best.offset) best = startBest;
+        }
+
+        // An entity overlapped us at the end of the last tick: LivingEntity.pushEntities (after travel) added
+        // up to 0.05 per axis per entity to the velocity this tick starts with, from a position we only
+        // know approximately (the client interpolates mobs). Solve for the push the movement implies.
+        if (pushersLastTick > 0 && best.offset > EXACT && d.hasPos && !best.label.startsWith("bruteforce")) {
+            Candidate pc = pushed(best, d, base, env, envMaybe, uncertain, Math.min(pushersLastTick, 4) * 0.05);
+            if (pc.offset < best.offset) best = pc;
         }
 
         // Nothing explains the movement with the reported keys: brute-force the inputs (rare for legit
@@ -210,6 +237,7 @@ public final class MovementProcessor {
             }
             if (best.offset > 1.0E-3) bruteForceCooldown = 5;
         }
+        collectAlternates(best, perStart, d, base, env, envMaybe, uncertain, bodyMaybe);
         simNanos += System.nanoTime() - t0;
         simCount++;
 
@@ -220,10 +248,12 @@ public final class MovementProcessor {
         lastOffset = best.offset;
         lastCandidate = best.label;
         Box predictedBox = best.body.box((float) env.scale);
-        boolean uncertainTick = best.uncertain || graceTicks > 0
+        pushersLastTick = p.entities().pushCandidatesNear(predictedBox.inflate(0.2), p.entityId(), p.vehicleId());
+        boolean uncertainTick = best.uncertain || graceTicks > 0 || p.effectExpiring() || p.fireworkUncertain()
                 || p.entities().uncertainColliderNear(predictedBox.inflate(1.0))
+                || p.pistonNear(predictedBox)
                 // another player or mob overlapping us pushes us apart (vanilla entity pushing)
-                || p.entities().pushCandidateNear(predictedBox.inflate(0.2), p.entityId(), p.vehicleId());
+                || pushersLastTick > 0;
         if (graceTicks > 0) graceTicks--;
 
         double offset = best.offset;
@@ -261,9 +291,56 @@ public final class MovementProcessor {
         return out;
     }
 
-    private Candidate evaluate(TickData d, TickInput base, int mask, PlayerEnv env, PlayerEnv envMaybe,
+    /**
+     * Keeps, for the next tick, every other end state that explains this tick as well as the best one but
+     * carries a different velocity: the same keys from another kept state, or the other side of an
+     * uncertain server change.
+     */
+    private void collectAlternates(Candidate best, List<Candidate> perStart, TickData d, TickInput base, PlayerEnv env,
+                                   PlayerEnv envMaybe, List<Compensated.Change> uncertain, boolean bodyMaybe) {
+        alternates.clear();
+        if (best.label.startsWith("bruteforce")) return;
+        if (perStart != null) {
+            for (Candidate c : perStart) {
+                if (c == best || (c.mask & ~1) != (best.mask & ~1)) continue;
+                addAlternate(best, c);
+            }
+        }
+        // the other side of an uncertain environment change (body changes move the player at once)
+        if (envMaybe != null && !bodyMaybe) {
+            addAlternate(best, evaluate(best.start, d, base, best.mask ^ 1, env, envMaybe, uncertain));
+        }
+    }
+
+    private void addAlternate(Candidate best, Candidate c) {
+        if (alternates.size() >= MAX_ALTERNATES) return;
+        boolean tie = best.offset < EXACT ? c.offset < EXACT : c.offset - best.offset < 1.0E-7;
+        if (!tie) return;
+        Vec3d a = best.body.delta, b = c.body.delta;
+        if (Math.abs(a.x() - b.x()) + Math.abs(a.y() - b.y()) + Math.abs(a.z() - b.z()) < 1.0E-9
+                && best.body.fallFlying == c.body.fallFlying && best.body.flying == c.body.flying) return;
+        for (PlayerBody k : alternates) {
+            Vec3d e = k.delta;
+            if (Math.abs(e.x() - b.x()) + Math.abs(e.y() - b.y()) + Math.abs(e.z() - b.z()) < 1.0E-9) return;
+        }
+        alternates.add(c.body);
+    }
+
+    private int pushersLastTick;
+
+    private Candidate pushed(Candidate ref, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,
+                             List<Compensated.Change> uncertain, double limit) {
+        double px = McMath.clamp(d.x - ref.body.x, -limit, limit);
+        double pz = McMath.clamp(d.z - ref.body.z, -limit, limit);
+        PlayerBody start = ref.start.clone();
+        start.delta = start.delta.add(px, 0.0, pz);
+        Candidate c = evaluate(start, d, base, ref.mask, env, envMaybe, uncertain);
+        return new Candidate(c.body, c.label + "+push", c.offset, c.uncertain, c.mask, c.env, c.input, start);
+    }
+
+    private Candidate evaluate(PlayerBody start, TickData d, TickInput base, int mask, PlayerEnv env, PlayerEnv envMaybe,
                                List<Compensated.Change> uncertain) {
-        PlayerBody b = body.clone();
+        PlayerBody b = start.clone();
         PlayerEnv e = env;
         if ((mask & 1) != 0) {
             if (envMaybe != null) e = envMaybe;
@@ -283,7 +360,7 @@ public final class MovementProcessor {
         sim.tick(b, in, e, w);
         double off = offset(b, d);
         boolean unc = sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched;
-        return new Candidate(b, label(mask), off, unc, mask, e, in);
+        return new Candidate(b, label(mask), off, unc, mask, e, in, start);
     }
 
     private int groundTicks;
@@ -326,7 +403,7 @@ public final class MovementProcessor {
                             in.shift = shift == 1;
                             in.usingItem = (ref.mask & 2) != 0 ? !base.usingItem : base.usingItem;
                             in.attackSlowdown = (ref.mask & 4) != 0;
-                            PlayerBody b = body.clone();
+                            PlayerBody b = ref.start.clone();
                             if ((ref.mask & 1) != 0) Compensated.applyBody(uncertain, b);
                             CollisionWorld w = (ref.mask & 8) != 0 ? p.optimisticCollisionWorld() : p.collisionWorld();
                             w.touchedUncertain = false;
@@ -336,7 +413,7 @@ public final class MovementProcessor {
                             double off = offset(b, d);
                             if (best == null || off < best.offset) {
                                 best = new Candidate(b, "bruteforce:" + in.describe(), off,
-                                        sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched, ref.mask, e, in);
+                                        sim.pushedOut || w.touchedUncertain || w.touchedUnloaded || p.world().unstableTouched, ref.mask, e, in, ref.start);
                                 if (off < EXACT) return best;
                             }
                         }
@@ -405,7 +482,6 @@ public final class MovementProcessor {
         in.xRot = pitch;
         in.startFallFlying = d.startFallFlying;
         in.flying = flyingClient && p.compensated().env().mayfly;
-        in.fireworkBoosts = p.fireworkBoosts();
         in.riptide = d.riptideRelease;
         return in;
     }
@@ -431,6 +507,7 @@ public final class MovementProcessor {
         body = predicted;
         if (d.hasPos) {
             body.setPos(d.x, d.y, d.z);
+            for (PlayerBody alt : alternates) alt.setPos(d.x, d.y, d.z);
             lastX = d.x;
             lastY = d.y;
             lastZ = d.z;
@@ -439,6 +516,8 @@ public final class MovementProcessor {
 
     /** Keeps the body in sync with the client without judging it (exempt / not ready). */
     private void resync(TickData d) {
+        alternates.clear();
+        pushersLastTick = 0;
         if (d.hasPos) {
             double dx = d.x - lastX, dy = d.y - lastY, dz = d.z - lastZ;
             if (initialized) {
@@ -466,6 +545,8 @@ public final class MovementProcessor {
     }
 
     private void setback(PlayerBody legit) {
+        alternates.clear();
+        pushersLastTick = 0;
         setbackTimes.addLast(System.currentTimeMillis());
         body = legit;
         pendingSetback = true;

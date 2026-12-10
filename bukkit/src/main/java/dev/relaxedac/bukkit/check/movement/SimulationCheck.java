@@ -41,6 +41,9 @@ public final class SimulationCheck extends Check {
 
     /** Plain-language explanation for staff. */
     static String describe(String type, double offset) {
+        // a vanilla tick moves at most a few blocks (elytra + rockets ~3.5): anything far beyond is a
+        // teleport-style position the client could never reach
+        if (offset > 100.0 || Double.isNaN(offset)) return "sent an impossible position (teleport / packet exploit)";
         String d = String.format(Locale.ROOT, "%.2f", offset);
         return switch (type) {
             case "Speed" -> "moved " + d + " blocks further than vanilla allows";

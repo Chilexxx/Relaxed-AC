@@ -61,8 +61,11 @@ public final class Compensated {
         });
     }
 
-    /** Applies changes whose post-ping has been answered to the body (at the start of a client tick). */
-    public List<String> applyCertain(PlayerBody body) {
+    /**
+     * Applies changes whose post-ping has been answered to the body and to every other state the client
+     * may be in (at the start of a client tick).
+     */
+    public List<String> applyCertain(PlayerBody body, List<PlayerBody> alternates) {
         List<String> applied = null;
         for (Iterator<Change> it = changes.iterator(); it.hasNext(); ) {
             Change c = it.next();
@@ -73,6 +76,7 @@ public final class Compensated {
             }
             if (c.body != null && !c.bodyConsumed) {
                 c.body.accept(body);
+                for (PlayerBody alt : alternates) c.body.accept(alt);
                 c.bodyConsumed = true;
                 if (applied == null) applied = new ArrayList<>(2);
                 applied.add(c.label);

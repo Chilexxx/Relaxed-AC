@@ -56,11 +56,15 @@ public final class NetworkBridge implements PluginMessageListener {
 
     private void send(NetMessage msg) {
         NetCodec c = codec;
-        if (c == null) return;
+        if (c == null || !plugin.isEnabled()) return;
         byte[] data = c.encode(msg);
         // plugin messages travel through a player's connection: any online player will do
         for (Player p : Bukkit.getOnlinePlayers()) {
-            p.sendPluginMessage(plugin, RelaxedInfo.CHANNEL, data);
+            try {
+                p.sendPluginMessage(plugin, RelaxedInfo.CHANNEL, data);
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                // shutting down or the player is leaving: nothing to deliver through
+            }
             return;
         }
     }

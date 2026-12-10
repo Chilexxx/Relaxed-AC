@@ -143,6 +143,13 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         if (ticker != null) ticker.cancel();
+        // profiles go to the proxy while we can still send (before Bukkit marks us disabled)
+        for (RacPlayer p : players.values()) {
+            try {
+                network.sendProfile(p);
+            } catch (Throwable ignored) {
+            }
+        }
         for (RacPlayer p : players.values()) eject(p, true);
         players.clear();
         if (history != null) history.shutdown();

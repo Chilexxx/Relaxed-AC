@@ -1,0 +1,26 @@
+name: RelaxedAC
+version: ${version}
+main: dev.relaxedac.bukkit.RelaxedAC
+api-version: "1.21"
+folia-supported: true
+description: Relaxed AC - 1:1 prediction anticheat with adaptive pattern detection
+authors: [Chilexxx]
+softdepend: [ViaVersion, floodgate, Geyser-Spigot, ClientGuard]
+commands:
+  relaxedac:
+    description: Relaxed AC commands
+    usage: /rac <alerts|info|history|verdict|exempt|debug|perf|calibration|reload>
+    aliases: [rac]
+permissions:
+  relaxedac.admin:
+    description: Every Relaxed AC command
+    default: op
+  relaxedac.alerts:
+    description: Receive flag alerts
+    default: op
+  relaxedac.exempt:
+    description: Never checked
+    default: false
+  relaxedac.verdict.self:
+    description: Give a verdict on yourself (owners only)
+    default: false

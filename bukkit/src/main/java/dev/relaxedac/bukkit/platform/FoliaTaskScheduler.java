@@ -22,6 +22,7 @@ public final class FoliaTaskScheduler implements TaskScheduler {
     private final MethodHandle globalExecute;    // (GlobalRegionScheduler, Plugin, Runnable)
     private final MethodHandle globalRepeat;     // (GlobalRegionScheduler, Plugin, Consumer, long, long) -> ScheduledTask
     private final MethodHandle regionExecute;    // (RegionScheduler, Plugin, Location, Runnable)
+    private final MethodHandle regionDelayed;    // (RegionScheduler, Plugin, Location, Consumer, long) -> ScheduledTask
     private final MethodHandle entityGetScheduler; // (Entity) -> EntityScheduler
     private final MethodHandle entityExecute;    // (EntityScheduler, Plugin, Runnable, Runnable, long) -> boolean
     private final MethodHandle taskCancel;       // (ScheduledTask) -> CancelledState
@@ -41,6 +42,8 @@ public final class FoliaTaskScheduler implements TaskScheduler {
         this.globalRepeat = l.findVirtual(globalCls, "runAtFixedRate",
                 MethodType.methodType(taskCls, Plugin.class, Consumer.class, long.class, long.class));
         this.regionExecute = l.findVirtual(regionCls, "execute", MethodType.methodType(void.class, Plugin.class, Location.class, Runnable.class));
+        this.regionDelayed = l.findVirtual(regionCls, "runDelayed",
+                MethodType.methodType(taskCls, Plugin.class, Location.class, Consumer.class, long.class));
         this.entityGetScheduler = l.findVirtual(Entity.class, "getScheduler", MethodType.methodType(entitySchedCls));
         this.entityExecute = l.findVirtual(entitySchedCls, "execute",
                 MethodType.methodType(boolean.class, Plugin.class, Runnable.class, Runnable.class, long.class));
@@ -74,6 +77,16 @@ public final class FoliaTaskScheduler implements TaskScheduler {
             regionExecute.invoke(regionScheduler, plugin, location, task);
         } catch (Throwable t) {
             plugin.getLogger().warning("Folia region schedule failed: " + t);
+        }
+    }
+
+    @Override
+    public void runAtLocationLater(Location location, Runnable task, long delayTicks) {
+        try {
+            Consumer<Object> c = ignored -> task.run();
+            regionDelayed.invoke(regionScheduler, plugin, location, c, Math.max(1, delayTicks));
+        } catch (Throwable t) {
+            plugin.getLogger().warning("Folia delayed region schedule failed: " + t);
         }
     }
 

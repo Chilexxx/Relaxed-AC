@@ -1,0 +1,387 @@
+package dev.relaxedac.bukkit;
+
+import dev.relaxedac.bukkit.alert.AlertManager;
+import dev.relaxedac.bukkit.command.RacCommand;
+import dev.relaxedac.bukkit.config.RacConfig;
+import dev.relaxedac.bukkit.data.RacPlayer;
+import dev.relaxedac.bukkit.data.XrayService;
+import dev.relaxedac.bukkit.engine.block.BlockTable;
+import dev.relaxedac.bukkit.engine.world.SectionCache;
+import dev.relaxedac.bukkit.history.FlagStore;
+import dev.relaxedac.bukkit.integration.ClientGuardBridge;
+import dev.relaxedac.bukkit.net.NetworkBridge;
+import dev.relaxedac.bukkit.net.RacHandler;
+import dev.relaxedac.bukkit.nms.BlockTableBuilder;
+import dev.relaxedac.bukkit.nms.Nms;
+import dev.relaxedac.bukkit.nms.VanillaData;
+import dev.relaxedac.bukkit.platform.BukkitTaskScheduler;
+import dev.relaxedac.bukkit.platform.ClientDetector;
+import dev.relaxedac.bukkit.platform.FoliaTaskScheduler;
+import dev.relaxedac.bukkit.platform.TaskScheduler;
+import dev.relaxedac.common.RelaxedInfo;
+import dev.relaxedac.common.cortex.BlockBreak;
+import dev.relaxedac.common.cortex.BlockClass;
+import dev.relaxedac.common.cortex.CortexConfig;
+import dev.relaxedac.common.cortex.CortexEngine;
+import dev.relaxedac.common.cortex.PlayerCortex;
+import dev.relaxedac.common.cortex.PlayerProfile;
+import dev.relaxedac.common.net.NetMessage;
+import io.netty.channel.Channel;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.block.Block;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.player.PlayerFishEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.nio.file.Path;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.logging.Level;
+
+/**
+ * Relaxed AC for Paper, Spigot, Purpur and Folia (Minecraft 26.2). One jar for all four: everything
+ * heavy runs on each player's Netty thread or the worker pool; the server thread is only used for the
+ * few things that must touch the world (setbacks, equipment snapshots, x-ray probes).
+ */
+public final class RelaxedAC extends JavaPlugin implements Listener {
+    private volatile RacConfig config;
+    private BlockTable blockTable;
+    private SectionCache sectionCache;
+    private TaskScheduler scheduler;
+    private AlertManager alerts;
+    private FlagStore history;
+    private NetworkBridge network;
+    private ClientDetector clients;
+    private ClientGuardBridge clientGuard;
+    private CortexEngine cortexEngine;
+    private XrayService xray;
+    private ExecutorService io;
+    private final Map<UUID, RacPlayer> players = new ConcurrentHashMap<>();
+    private TaskScheduler.Cancellable ticker;
+    private long tickCounter;
+    private final long calibrationStart = System.currentTimeMillis();
+
+    @Override
+    public void onEnable() {
+        long t0 = System.nanoTime();
+        saveDefaultConfig();
+        reloadConfig();
+        config = new RacConfig(getConfig());
+        io = Executors.newFixedThreadPool(Math.max(1, config.workerThreads), r -> {
+            Thread t = new Thread(r, "RelaxedAC-IO");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            scheduler = FoliaTaskScheduler.detect() ? new FoliaTaskScheduler(this) : new BukkitTaskScheduler(this);
+        } catch (ReflectiveOperationException e) {
+            getLogger().log(Level.SEVERE, "Folia detected but its scheduler could not be bound", e);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        blockTable = BlockTableBuilder.build(getLogger());
+        sectionCache = new SectionCache();
+        network = new NetworkBridge(this);
+        network.enable();
+        alerts = new AlertManager(this);
+        history = new FlagStore(this);
+        history.start();
+        clients = new ClientDetector();
+        clientGuard = new ClientGuardBridge();
+        xray = new XrayService(this);
+        cortexEngine = new CortexEngine(cortexConfig());
+        Path state = getDataFolder().toPath().resolve("cortex").resolve("engine.bin");
+        io.execute(() -> {
+            try {
+                cortexEngine.loadState(state);
+            } catch (Throwable ignored) {
+                // first start
+            }
+        });
+
+        getServer().getPluginManager().registerEvents(this, this);
+        PluginCommand cmd = getCommand("relaxedac");
+        if (cmd != null) {
+            RacCommand rc = new RacCommand(this);
+            cmd.setExecutor(rc);
+            cmd.setTabCompleter(rc);
+        }
+        // after every plugin is enabled: bind optional integrations
+        scheduler.runGlobal(() -> clientGuard.refresh());
+        for (Player p : Bukkit.getOnlinePlayers()) scheduler.runAtEntity(p, () -> inject(p, true));
+        ticker = scheduler.repeatGlobal(this::tick, 1, 1);
+
+        getLogger().info(String.format("%s %s enabled on %s (%s) in %d ms: %d block states, %s scheduler",
+                RelaxedInfo.NAME, RelaxedInfo.VERSION, Bukkit.getName(), Bukkit.getBukkitVersion(), (System.nanoTime() - t0) / 1_000_000,
+                blockTable.size, scheduler.isFolia() ? "Folia region" : "main-thread"));
+        if (calibrating()) {
+            getLogger().info("Cortex heuristics are calibrating to this server (" + getConfig().getInt("cortex.calibration-hours", 48)
+                    + " h): exact checks are active, heuristic findings are only logged until calibration completes.");
+        }
+    }
+
+    @Override
+    public void onDisable() {
+        if (ticker != null) ticker.cancel();
+        for (RacPlayer p : players.values()) eject(p, true);
+        players.clear();
+        if (history != null) history.shutdown();
+        if (alerts != null) alerts.shutdown();
+        if (network != null) network.disable();
+        if (cortexEngine != null) {
+            try {
+                cortexEngine.saveState(getDataFolder().toPath().resolve("cortex").resolve("engine.bin"));
+            } catch (Throwable ignored) {
+            }
+        }
+        if (io != null) io.shutdown();
+    }
+
+    private CortexConfig cortexConfig() {
+        CortexConfig cfg = new CortexConfig();
+        ConfigurationSection s = getConfig().getConfigurationSection("cortex.tuning");
+        if (s != null) {
+            Map<String, Object> values = new HashMap<>();
+            for (String k : s.getKeys(false)) values.put(k, s.get(k));
+            for (String unknown : cfg.apply(values)) getLogger().warning("Unknown cortex.tuning key: " + unknown);
+        }
+        return cfg;
+    }
+
+    public void reload() {
+        reloadConfig();
+        config = new RacConfig(getConfig());
+        cortexEngine.reload(cortexConfig());
+        network.disable();
+        network.enable();
+        clientGuard.refresh();
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // accessors
+    // ------------------------------------------------------------------------------------------
+
+    public RacConfig config() { return config; }
+    public BlockTable blockTable() { return blockTable; }
+    public SectionCache sectionCache() { return sectionCache; }
+    public TaskScheduler scheduler() { return scheduler; }
+    public AlertManager alerts() { return alerts; }
+    public FlagStore history() { return history; }
+    public NetworkBridge network() { return network; }
+    public ClientGuardBridge clientGuard() { return clientGuard; }
+    public CortexEngine cortexEngine() { return cortexEngine; }
+    public XrayService xray() { return xray; }
+    public RacPlayer player(UUID uuid) { return players.get(uuid); }
+    public Collection<RacPlayer> players() { return players.values(); }
+
+    /** Heuristics stay silent until they have learned this server's normal behaviour. */
+    public boolean calibrating() {
+        if (!getConfig().getBoolean("cortex.calibration", true)) return false;
+        if (getConfig().getBoolean("cortex.calibrated", false)) return false;
+        long hours = getConfig().getLong("cortex.calibration-hours", 48);
+        long since = getConfig().getLong("cortex.calibration-started", 0);
+        if (since == 0) {
+            since = calibrationStart;
+            getConfig().set("cortex.calibration-started", since);
+            saveConfig();
+        }
+        if (System.currentTimeMillis() - since < hours * 3_600_000L) return true;
+        getConfig().set("cortex.calibrated", true);
+        saveConfig();
+        return false;
+    }
+
+    public void debugError(String who, Throwable t) {
+        if (config != null && config.debug) getLogger().log(Level.WARNING, "[" + who + "] internal error", t);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // players
+    // ------------------------------------------------------------------------------------------
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onJoin(PlayerJoinEvent e) {
+        inject(e.getPlayer(), false);
+        network.onJoin(e.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(PlayerQuitEvent e) {
+        RacPlayer p = players.remove(e.getPlayer().getUniqueId());
+        if (p != null) eject(p, false);
+    }
+
+    private void inject(Player player, boolean reload) {
+        if (players.containsKey(player.getUniqueId())) return;
+        boolean bedrock = clients.isBedrock(player);
+        boolean strict = !bedrock && clients.isNative(player);
+        PlayerCortex pc = null;
+        if (config.cortexEnabled) {
+            pc = cortexEngine.newPlayer(player.getUniqueId());
+            pc.setBedrock(bedrock);
+            pc.onJoin(System.currentTimeMillis());
+        }
+        RacPlayer rp = new RacPlayer(this, player, bedrock, strict, pc);
+        if (network.active()) rp.awaitProtocol(5000); // the proxy may be translating (ViaVersion on Velocity)
+        if (player.hasPermission("relaxedac.exempt")) rp.setExempt(true);
+        if (config.exemptWorlds.contains(player.getWorld().getName())) rp.setExempt(true);
+        Channel ch = Nms.channel(player);
+        if (ch == null) return;
+        players.put(player.getUniqueId(), rp);
+        ch.eventLoop().execute(() -> {
+            try {
+                if (ch.pipeline().get(RacHandler.NAME) != null) ch.pipeline().remove(RacHandler.NAME);
+                ch.pipeline().addBefore("packet_handler", RacHandler.NAME, new RacHandler(rp));
+            } catch (Throwable t) {
+                getLogger().warning("Could not hook " + player.getName() + "'s connection: " + t);
+                players.remove(player.getUniqueId(), rp);
+                return;
+            }
+            // the join teleport was sent before we hooked in: sync once so prediction starts exact
+            rp.syncTeleport();
+        });
+        // a saved Cortex profile (async) and the network profile from other zones
+        UUID id = player.getUniqueId();
+        if (pc != null) {
+            Path dir = getDataFolder().toPath().resolve("cortex").resolve("profiles");
+            io.execute(() -> {
+                try {
+                    PlayerProfile saved = CortexEngine.loadProfile(dir, id);
+                    if (saved != null) {
+                        PlayerCortex restored = cortexEngine.newPlayer(saved);
+                        restored.setBedrock(bedrock);
+                        rp.execute(() -> rp.cortex().restore(restored));
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+        NetMessage.ProfileLoad load = network.takeLoad(id);
+        if (load != null) rp.execute(() -> applyProfile(rp, load));
+        getLogger().fine("Hooked " + player.getName() + (bedrock ? " (Bedrock)" : strict ? "" : " (translated client)"));
+    }
+
+    public void applyProfile(RacPlayer rp, NetMessage.ProfileLoad load) {
+        if (load.protocolVersion() > 0) rp.setNativeProtocol(load.protocolVersion() == net.minecraft.SharedConstants.getProtocolVersion());
+        PlayerCortex pc = rp.cortex().cortex();
+        if (pc != null) pc.importNetwork(load.suspicion(), load.checkVl(), load.xrayChiSquare(), load.xrayTrials(), load.combatScore());
+    }
+
+    private void eject(RacPlayer rp, boolean disabling) {
+        Channel ch = Nms.channel(rp.bukkit);
+        if (ch != null) {
+            ch.eventLoop().execute(() -> {
+                try {
+                    if (ch.pipeline().get(RacHandler.NAME) != null) ch.pipeline().remove(RacHandler.NAME);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+        alerts.forget(rp.uuid);
+        network.sendProfile(rp);
+        PlayerCortex pc = rp.cortex().cortex();
+        if (pc != null) {
+            Runnable save = () -> {
+                pc.onQuit();
+                PlayerProfile snap = pc.exportProfile();
+                Path dir = getDataFolder().toPath().resolve("cortex").resolve("profiles");
+                if (disabling) {
+                    try {
+                        CortexEngine.saveProfile(dir, snap);
+                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    io.execute(() -> {
+                        try {
+                            CortexEngine.saveProfile(dir, snap);
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
+            };
+            if (disabling) save.run();
+            else rp.execute(save);
+        }
+    }
+
+    /** Runs every server tick on the global thread. */
+    private void tick() {
+        tickCounter++;
+        for (RacPlayer rp : players.values()) {
+            rp.heartbeat();
+            if ((tickCounter & 1) == 0) {
+                Player p = rp.bukkit;
+                if (scheduler.isFolia()) scheduler.runAtEntity(p, () -> snapshot(rp));
+                else snapshot(rp);
+            }
+            if (tickCounter % 100 == 0 && clientGuard.present()) {
+                scheduler.runAtEntity(rp.bukkit, () -> {
+                    ClientGuardBridge.Info info = clientGuard.info(rp.bukkit);
+                    rp.clientLabel = info.label().isEmpty() ? rp.brand : info.label();
+                    rp.clientGuardScore = info.score();
+                });
+            } else if (tickCounter % 100 == 0) {
+                rp.clientLabel = rp.brand;
+            }
+        }
+        if (tickCounter % 20 == 0) calibrating();
+        if (tickCounter % (20 * 60 * 10) == 0) {
+            io.execute(() -> {
+                try {
+                    cortexEngine.saveState(getDataFolder().toPath().resolve("cortex").resolve("engine.bin"));
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+        if (tickCounter % (20 * 60) == 0) for (RacPlayer rp : players.values()) network.sendProfile(rp);
+    }
+
+    private void snapshot(RacPlayer rp) {
+        try {
+            if (!rp.bukkit.isOnline()) return;
+            rp.updateSnapshot(VanillaData.snapshot(Nms.handle(rp.bukkit)));
+        } catch (Throwable t) {
+            debugError(rp.name, t);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // world events feeding Cortex
+    // ------------------------------------------------------------------------------------------
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBreak(BlockBreakEvent e) {
+        Player p = e.getPlayer();
+        if (p.getGameMode() != GameMode.SURVIVAL && p.getGameMode() != GameMode.ADVENTURE) return;
+        RacPlayer rp = players.get(p.getUniqueId());
+        if (rp == null || rp.cortex().cortex() == null) return;
+        Block b = e.getBlock();
+        var probe = xray.probe(b.getWorld());
+        int[] faces = BlockClass.describeFaces(probe, b.getX(), b.getY(), b.getZ());
+        int cls = xray.classify(b.getType());
+        BlockBreak bb = new BlockBreak(System.nanoTime(), b.getWorld().getName(), XrayService.dimension(b.getWorld()),
+                b.getX(), b.getY(), b.getZ(), cls, faces, -1, Float.NaN);
+        rp.execute(() -> rp.cortex().onBlockBreak(bb));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onFish(PlayerFishEvent e) {
+        if (e.getState() != PlayerFishEvent.State.BITE) return;
+        RacPlayer rp = players.get(e.getPlayer().getUniqueId());
+        if (rp != null) rp.execute(() -> rp.cortex().onFishBite());
+    }
+}

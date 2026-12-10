@@ -30,6 +30,11 @@ public final class BukkitTaskScheduler implements TaskScheduler {
     public void runAtLocation(Location location, Runnable task) { run(task); }
 
     @Override
+    public void runAtLocationLater(Location location, Runnable task, long delayTicks) {
+        if (plugin.isEnabled()) Bukkit.getScheduler().runTaskLater(plugin, task, Math.max(1, delayTicks));
+    }
+
+    @Override
     public void runGlobal(Runnable task) { run(task); }
 
     @Override

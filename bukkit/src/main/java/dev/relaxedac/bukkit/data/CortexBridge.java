@@ -20,7 +20,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class CortexBridge {
     private final RacPlayer p;
-    private final PlayerCortex pc;
+    private PlayerCortex pc;
 
     private boolean digging;
     private long digStartNanos = -1;
@@ -37,6 +37,13 @@ public final class CortexBridge {
     }
 
     public PlayerCortex cortex() { return pc; }
+
+    /** Swaps in the profile restored from disk (keeps evidence across sessions). */
+    public void restore(PlayerCortex restored) {
+        if (pc == null) return;
+        restored.onJoin(System.currentTimeMillis());
+        pc = restored;
+    }
 
     private boolean on() { return pc != null; }
 
@@ -79,7 +86,7 @@ public final class CortexBridge {
         double[] err = errorsTo(b.centerX(), b.centerY(), b.centerZ());
         double reach = Math.sqrt(b.distanceToSqr(eyeX(), eyeY(), eyeZ()));
         boolean hit = rayHits(b);
-        pc.onAttack(tick(), id, err[0], err[1], reach, hit);
+        pc.onAttack(tick(), id, (float) err[0], (float) err[1], reach, hit);
         lastTarget = id;
         lastTargetTick = tick();
         Vec3 c = new Vec3(b.centerX(), b.centerY(), b.centerZ());
@@ -137,7 +144,7 @@ public final class CortexBridge {
             double[] err = errorsTo(b.centerX(), b.centerY(), b.centerZ());
             double dist = Math.max(0.3, Math.sqrt(b.distanceToSqr(eyeX(), eyeY(), eyeZ())));
             double radius = Math.toDegrees(Math.atan(target.width / 2.0 / dist));
-            pc.onRotation(tick(), m.yaw, m.pitch, flags, target.id, err[0], err[1], radius);
+            pc.onRotation(tick(), m.yaw, m.pitch, flags, target.id, (float) err[0], (float) err[1], (float) radius);
         }
     }
 

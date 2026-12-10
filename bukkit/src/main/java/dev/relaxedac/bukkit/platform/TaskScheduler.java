@@ -15,6 +15,9 @@ public interface TaskScheduler {
     /** Runs on the thread that owns the location (main thread, or the region on Folia). */
     void runAtLocation(Location location, Runnable task);
 
+    /** Runs on the thread that owns the location after a delay in ticks. */
+    void runAtLocationLater(Location location, Runnable task, long delayTicks);
+
     /** Runs on the global thread (main thread, or Folia's global region). */
     void runGlobal(Runnable task);
 

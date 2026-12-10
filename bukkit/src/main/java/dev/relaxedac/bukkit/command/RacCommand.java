@@ -1,0 +1,210 @@
+package dev.relaxedac.bukkit.command;
+
+import dev.relaxedac.bukkit.RelaxedAC;
+import dev.relaxedac.bukkit.check.Check;
+import dev.relaxedac.bukkit.data.RacPlayer;
+import dev.relaxedac.common.RelaxedInfo;
+import dev.relaxedac.common.cortex.PlayerCortex;
+import org.bukkit.Bukkit;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import org.bukkit.command.TabExecutor;
+import org.bukkit.entity.Player;
+
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** {@code /rac}: alerts, info, history, verdict, exempt, debug, perf, calibration, reload. */
+public final class RacCommand implements TabExecutor, TabCompleter {
+    private static final String P = "§8[§b§lRelaxed§3§lAC§8] §7";
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
+    private static final List<String> SUBS = List.of("alerts", "info", "history", "verdict", "exempt", "debug", "perf", "calibration", "reload");
+    private final RelaxedAC plugin;
+
+    public RacCommand(RelaxedAC plugin) {
+        this.plugin = plugin;
+    }
+
+    @Override
+    public boolean onCommand(CommandSender s, Command command, String label, String[] a) {
+        if (a.length == 0) {
+            s.sendMessage(P + RelaxedInfo.NAME + " §f" + RelaxedInfo.VERSION + " §7- /" + label + " <" + String.join("|", SUBS) + ">");
+            return true;
+        }
+        String sub = a[0].toLowerCase(Locale.ROOT);
+        if (!s.hasPermission("relaxedac.command." + sub) && !s.hasPermission("relaxedac.admin")) {
+            s.sendMessage(P + "§cNo permission.");
+            return true;
+        }
+        switch (sub) {
+            case "alerts" -> {
+                if (!(s instanceof Player p)) {
+                    s.sendMessage(P + "Console always receives alerts.");
+                    return true;
+                }
+                boolean on = plugin.alerts().toggle(p);
+                s.sendMessage(P + "Alerts " + (on ? "§aenabled" : "§cdisabled"));
+            }
+            case "info" -> {
+                RacPlayer rp = target(s, a);
+                if (rp == null) return true;
+                s.sendMessage(P + "§f" + rp.name + (rp.bedrock() ? " §2[Bedrock]" : "") + (rp.strictMovement() ? "" : " §e[lenient]")
+                        + (rp.exempt() ? " §6[exempt]" : ""));
+                s.sendMessage("§7 Ping §f" + rp.ping() + "ms §7(jitter " + rp.latency().jitterMillis() + "ms, " + rp.latency().pending()
+                        + " in flight) §7Client §f" + (rp.clientLabel.isEmpty() ? rp.brand : rp.clientLabel));
+                s.sendMessage("§7 Movement: §f" + rp.movement().describe());
+                s.sendMessage(String.format(Locale.ROOT, "§7 World: §f%d chunks §7Entities: §f%d §7Timer excess: §f%.1f",
+                        rp.world().loadedChunks(), rp.entities().size(), rp.timer().worstExcess()));
+                StringBuilder vl = new StringBuilder("§7 VL: ");
+                for (Check c : rp.checks().all()) {
+                    if (c.vl > 0.05) vl.append("§f").append(c.name).append("§7=").append(String.format(Locale.ROOT, "%.1f", c.vl)).append(' ');
+                }
+                s.sendMessage(vl.toString());
+                PlayerCortex pc = rp.cortex().cortex();
+                if (pc != null) s.sendMessage(String.format(Locale.ROOT, "§7 Cortex suspicion: §f%.0f%%", pc.suspicion() * 100));
+            }
+            case "history" -> history(s, a);
+            case "verdict" -> verdict(s, a);
+            case "exempt" -> {
+                RacPlayer rp = target(s, a);
+                if (rp == null) return true;
+                rp.setExempt(!rp.exempt());
+                s.sendMessage(P + rp.name + " is " + (rp.exempt() ? "§6exempt" : "§achecked again"));
+            }
+            case "debug" -> {
+                RacPlayer rp = target(s, a);
+                if (rp == null) return true;
+                s.sendMessage(P + rp.movement().describe());
+            }
+            case "perf" -> perf(s);
+            case "calibration" -> {
+                boolean cal = plugin.calibrating();
+                long started = plugin.getConfig().getLong("cortex.calibration-started", System.currentTimeMillis());
+                long hours = plugin.getConfig().getLong("cortex.calibration-hours", 48);
+                double done = Math.min(1.0, (System.currentTimeMillis() - started) / (hours * 3_600_000.0));
+                s.sendMessage(P + (cal ? String.format(Locale.ROOT, "§eCalibrating§7: %.0f%% of %d h. Heuristic findings are logged only.", done * 100, hours)
+                        : "§aCalibrated§7: heuristics are active."));
+                s.sendMessage("§7 Exact checks (movement, combat, packets, inventory) are always active.");
+            }
+            case "reload" -> {
+                plugin.reload();
+                s.sendMessage(P + "Configuration reloaded.");
+            }
+            default -> s.sendMessage(P + "Unknown sub-command.");
+        }
+        return true;
+    }
+
+    private RacPlayer target(CommandSender s, String[] a) {
+        if (a.length < 2) {
+            s.sendMessage(P + "Usage: /rac " + a[0] + " <player>");
+            return null;
+        }
+        Player p = Bukkit.getPlayerExact(a[1]);
+        RacPlayer rp = p == null ? null : plugin.player(p.getUniqueId());
+        if (rp == null) s.sendMessage(P + "§c" + a[1] + " is not online.");
+        return rp;
+    }
+
+    private void history(CommandSender s, String[] a) {
+        if (!plugin.history().enabled()) {
+            s.sendMessage(P + "§cFlag history is disabled (see history: in config.yml).");
+            return;
+        }
+        int days = 3;
+        if (a.length >= 3) {
+            try {
+                days = Math.max(1, Math.min(plugin.history().retentionDays(), Integer.parseInt(a[2])));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int d = days;
+        if (a.length >= 2 && !a[1].equalsIgnoreCase("all")) {
+            plugin.history().lookup(a[1]).thenCompose(uuid -> {
+                if (uuid == null) {
+                    s.sendMessage(P + "§cNo flags stored for " + a[1] + ".");
+                    return java.util.concurrent.CompletableFuture.completedFuture(null);
+                }
+                return plugin.history().history(uuid, d, null, 0, 15).thenAccept(rows -> {
+                    s.sendMessage(P + "§f" + a[1] + " §7- last " + d + " days, newest first:");
+                    for (var r : rows) {
+                        s.sendMessage(String.format(Locale.ROOT, "§8%s §7[%s] §f%s§7/%s §8x%d §7VL %.1f §8| §7%s §8| %s",
+                                TIME.format(Instant.ofEpochMilli(r.time())), r.server(), r.check(), r.type(), r.merged(), r.vl(),
+                                r.details(), r.client() == null || r.client().isEmpty() ? "" : "§3" + r.client()));
+                    }
+                });
+            }).exceptionally(t -> {
+                s.sendMessage(P + "§cHistory query failed: " + t.getMessage());
+                return null;
+            });
+            return;
+        }
+        plugin.history().flaggedPlayers(d, null, 0, 20).thenAccept(list -> {
+            s.sendMessage(P + "Players flagged in the last " + d + " days:");
+            for (var ps : list) {
+                s.sendMessage(String.format(Locale.ROOT, "§f%s%s §7%d flags, mostly §f%s §7- last %s on %s §3%s", ps.name(),
+                        ps.bedrock() ? " §2[BE]" : "", ps.flags(), ps.topCheck(), TIME.format(Instant.ofEpochMilli(ps.lastTime())),
+                        ps.lastServer(), ps.client() == null ? "" : ps.client()));
+            }
+        }).exceptionally(t -> {
+            s.sendMessage(P + "§cHistory query failed: " + t.getMessage());
+            return null;
+        });
+    }
+
+    private void verdict(CommandSender s, String[] a) {
+        if (a.length < 3 || !(a[2].equalsIgnoreCase("cheater") || a[2].equalsIgnoreCase("legit"))) {
+            s.sendMessage(P + "Usage: /rac verdict <player> <cheater|legit>");
+            return;
+        }
+        RacPlayer rp = target(s, a);
+        if (rp == null) return;
+        if (s instanceof Player self && self.getUniqueId().equals(rp.uuid) && !s.hasPermission("relaxedac.verdict.self")) {
+            s.sendMessage(P + "§cYou cannot give a verdict on yourself (needs relaxedac.verdict.self).");
+            return;
+        }
+        boolean cheating = a[2].equalsIgnoreCase("cheater");
+        rp.execute(() -> {
+            PlayerCortex pc = rp.cortex().cortex();
+            if (pc != null) pc.verdict(cheating);
+        });
+        plugin.history().recordVerdict(rp.uuid, rp.name, cheating ? "cheater" : "legit", s.getName());
+        s.sendMessage(P + "Verdict for §f" + rp.name + "§7: " + (cheating ? "§ccheater" : "§alegit") + "§7. Cortex has been updated.");
+    }
+
+    private void perf(CommandSender s) {
+        long sims = 0, nanos = 0, chunks = 0;
+        for (RacPlayer rp : plugin.players()) {
+            sims += rp.movement().simCount;
+            nanos += rp.movement().simNanos;
+            chunks += rp.world().loadedChunks();
+        }
+        Runtime rt = Runtime.getRuntime();
+        s.sendMessage(P + "Performance");
+        s.sendMessage(String.format(Locale.ROOT, "§7 Players §f%d §7Simulated ticks §f%d §7avg §f%.1fµs",
+                plugin.players().size(), sims, sims == 0 ? 0.0 : nanos / 1000.0 / sims));
+        s.sendMessage(String.format(Locale.ROOT, "§7 Replica chunks §f%d §7Shared sections §f%d §7Heap §f%d/%d MB",
+                chunks, plugin.sectionCache().size(), (rt.totalMemory() - rt.freeMemory()) >> 20, rt.maxMemory() >> 20));
+        s.sendMessage(String.format(Locale.ROOT, "§7 History queue §f%d §7Network §f%s", plugin.history().queued(),
+                plugin.network().active() ? "linked (" + plugin.network().zoneName() + ")" : "off"));
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender s, Command command, String alias, String[] a) {
+        List<String> out = new ArrayList<>();
+        if (a.length == 1) {
+            for (String sub : SUBS) if (sub.startsWith(a[0].toLowerCase(Locale.ROOT))) out.add(sub);
+        } else if (a.length == 2) {
+            for (Player p : Bukkit.getOnlinePlayers()) if (p.getName().toLowerCase(Locale.ROOT).startsWith(a[1].toLowerCase(Locale.ROOT))) out.add(p.getName());
+        } else if (a.length == 3 && a[0].equalsIgnoreCase("verdict")) {
+            out.add("cheater");
+            out.add("legit");
+        }
+        return out;
+    }
+}

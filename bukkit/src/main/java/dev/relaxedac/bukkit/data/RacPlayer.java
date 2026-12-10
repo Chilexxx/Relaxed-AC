@@ -67,7 +67,9 @@ public final class RacPlayer {
     public final UUID uuid;
     public final String name;
     private final boolean bedrock;
-    private final boolean strict;
+    private volatile boolean strict;
+    /** Waiting for the proxy to tell us the client's real protocol (ViaVersion on the proxy). */
+    private volatile long strictPendingUntil;
     private volatile ChannelHandlerContext ctx;
 
     private final Latency latency = new Latency();
@@ -155,7 +157,23 @@ public final class RacPlayer {
     public RelaxedAC plugin() { return plugin; }
     public boolean bedrock() { return bedrock; }
     /** Full 1:1 prediction (native 26.2 Java client). Others get the lenient envelope checks. */
-    public boolean strictMovement() { return strict && !bedrock; }
+    public boolean strictMovement() {
+        if (strictPendingUntil != 0) {
+            if (System.nanoTime() < strictPendingUntil) return false;
+            strictPendingUntil = 0;
+        }
+        return strict && !bedrock;
+    }
+
+    /** The proxy reported the client's real protocol: translated clients get the lenient checks. */
+    public void setNativeProtocol(boolean isNative) {
+        strict = strict && isNative;
+        strictPendingUntil = 0;
+    }
+
+    public void awaitProtocol(long millis) {
+        strictPendingUntil = System.nanoTime() + millis * 1_000_000L;
+    }
     public boolean exempt() { return exempt; }
     public void setExempt(boolean e) { exempt = e; }
     public Latency latency() { return latency; }
@@ -931,8 +949,8 @@ public final class RacPlayer {
                     add.getX(), add.getY(), add.getZ());
             t.living = VanillaData.isLiving(type);
             t.collidable = VanillaData.isCollidable(type);
-            t.player = type == EntityType.PLAYER;
-            t.firework = type == EntityType.FIREWORK_ROCKET;
+            t.player = type == net.minecraft.world.entity.EntityTypes.PLAYER;
+            t.firework = type == net.minecraft.world.entity.EntityTypes.FIREWORK_ROCKET;
             t.lerpTicks = EntityTracker.LERP_STEPS + 1;
             latency.onAnswer(post(ctx), () -> t.lerpTicks = 0);
             return;

@@ -1,0 +1,77 @@
+# ---------------------------------------------------------------------------------------------
+#  Relaxed AC - configuration
+#  Exact checks (movement prediction, combat raycasts, impossible packets) are judged against
+#  vanilla itself and have no tolerance to tune: you choose what happens when they flag.
+#  Heuristics (Cortex) calibrate to your server automatically; their sensitivity is tunable.
+# ---------------------------------------------------------------------------------------------
+
+# Name shown in alerts (the proxy overrides it with the zone name when the network is linked)
+server-name: "server"
+
+alerts:
+  console: true            # coloured alerts in the console
+  staff-default-on: true   # staff with relaxedac.alerts see alerts until they /rac alerts
+  log-file: true           # plugins/RelaxedAC/flags.log
+
+# Flag history (searchable with /rac history). sqlite = one file per server,
+# mysql = one MySQL/MariaDB database shared by every zone of the network.
+history:
+  enabled: true
+  type: sqlite
+  sqlite-file: history.db
+  retention-days: 30       # MySQL handles 90+ days comfortably even on large networks
+  mysql:
+    host: localhost
+    port: 3306
+    database: relaxedac
+    user: relaxedac
+    password: ""
+    ssl: false
+
+# Velocity link (install RelaxedAC-Velocity on the proxy; use the same secret everywhere)
+network:
+  enabled: false
+  secret: ""
+
+setbacks:
+  max-per-minute: 120      # safety cap so a broken client can never be stuck in a setback loop
+
+punishments:
+  enabled: false           # run punish-commands when a check reaches its punish-vl
+
+performance:
+  worker-threads: 2
+
+debug: false
+
+# Worlds where nobody is checked
+exempt-worlds: []
+
+cortex:
+  enabled: true
+  calibration: true        # learn this server's normal behaviour before heuristics alert
+  calibration-hours: 48
+  # tuning:                # advanced Cortex knobs, see CORTEX.md (flagP, minConfidence, ...)
+
+# Per check: enabled, alert-vl (VL before staff see it), setback-vl (VL before the action is
+# undone; 0 = always), punish-vl + punish-commands, decay-per-minute, bedrock (off/lenient/full).
+# Placeholders in punish-commands: %player% %uuid% %check% %type% %vl%
+checks:
+  simulation:   { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: off }
+  groundspoof:  { enabled: true, alert-vl: 2, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: off }
+  timer:        { enabled: true, alert-vl: 0, setback-vl: 2, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  envelope:     { enabled: true, alert-vl: 1, setback-vl: 3, punish-vl: 0, decay-per-minute: 6, bedrock: lenient }
+  vehicle:      { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: off }
+  badpackets:   { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 3, bedrock: off }
+  inventory:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  reach:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  hitbox:       { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  wallhit:      { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  multiaura:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  noswing:      { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  badattack:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  fastbreak:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  nuker:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  interact:     { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  place:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  cortex:       { enabled: true, alert-vl: 0, setback-vl: 1000, punish-vl: 0, decay-per-minute: 0.5, bedrock: full }

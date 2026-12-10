@@ -1,0 +1,183 @@
+package dev.relaxedac.bukkit.alert;
+
+import dev.relaxedac.bukkit.RelaxedAC;
+import dev.relaxedac.bukkit.check.Check;
+import dev.relaxedac.bukkit.config.RacConfig;
+import dev.relaxedac.bukkit.data.RacPlayer;
+import dev.relaxedac.common.style.AlertFormat;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * The flag pipeline. Checks call {@link #flag} from Netty threads; everything after that (formatting,
+ * console, staff chat, log file, history database, network relay, punishments) happens on one
+ * background thread, so a flag costs the player's thread almost nothing. Repeated flags of the same
+ * check are merged per second so a cheater cannot flood the console.
+ */
+public final class AlertManager {
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    public record Flag(UUID uuid, String name, String check, String type, String category, double vl, double maxVl,
+                       String details, int ping, boolean bedrock, String client, int clientScore, long time,
+                       boolean punish, RacConfig.CheckConfig config) {
+    }
+
+    private final RelaxedAC plugin;
+    private final ExecutorService worker;
+    private final Set<UUID> toggled = ConcurrentHashMap.newKeySet();
+    private final Map<String, long[]> merge = new ConcurrentHashMap<>(); // key -> {lastShownMillis}
+    private final Map<String, AtomicInteger> mergeCount = new ConcurrentHashMap<>();
+    private final Map<String, Long> punished = new ConcurrentHashMap<>();
+    private BufferedWriter log;
+
+    public AlertManager(RelaxedAC plugin) {
+        this.plugin = plugin;
+        this.worker = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "RelaxedAC-Alerts");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            Path dir = plugin.getDataFolder().toPath();
+            Files.createDirectories(dir);
+            log = Files.newBufferedWriter(dir.resolve("flags.log"), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException e) {
+            plugin.getLogger().warning("Cannot open flags.log: " + e);
+        }
+    }
+
+    /** Staff alert toggle. Returns the new state. */
+    public boolean toggle(Player p) {
+        if (!toggled.add(p.getUniqueId())) toggled.remove(p.getUniqueId());
+        return enabledFor(p);
+    }
+
+    public boolean enabledFor(Player p) {
+        boolean defaultOn = plugin.config().alertsToStaffByDefault;
+        return toggled.contains(p.getUniqueId()) != defaultOn;
+    }
+
+    /** Called by checks (any thread). */
+    public void flag(RacPlayer p, Check check, String type, String details, RacConfig.CheckConfig cfg) {
+        boolean punish = cfg.punishVl() > 0 && check.vl >= cfg.punishVl() && plugin.config().punishmentsEnabled;
+        Flag f = new Flag(p.uuid, p.name, check.name, type, check.category, check.vl, cfg.punishVl(), details, p.ping(),
+                p.bedrock(), p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), punish, cfg);
+        worker.execute(() -> deliver(f));
+    }
+
+    /** Learning-mode heuristics: recorded, never shown to staff or punished. */
+    public void silent(RacPlayer p, String check, String type, String details) {
+        Flag f = new Flag(p.uuid, p.name, check, type, "behaviour", 0, 0, "[calibrating] " + details, p.ping(), p.bedrock(),
+                p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), false, null);
+        worker.execute(() -> {
+            writeLog(f, "[calibrating] " + check + " " + type + " " + details);
+            plugin.history().record(f);
+        });
+    }
+
+    private void deliver(Flag f) {
+        try {
+            String key = f.uuid() + "|" + f.check() + "|" + f.type();
+            long now = f.time();
+            long[] last = merge.computeIfAbsent(key, k -> new long[]{0});
+            AtomicInteger count = mergeCount.computeIfAbsent(key, k -> new AtomicInteger());
+            int n = count.incrementAndGet();
+            plugin.history().record(f);
+            String server = plugin.config().serverName;
+            String line = AlertFormat.alert(server, f.name(), f.bedrock(), cap(f.check()), f.type(), f.category(), f.vl(),
+                    f.maxVl() > 0 ? f.maxVl() : 20, n, f.details(), f.ping(), f.punish());
+            writeLog(f, AlertFormat.strip(line));
+            if (now - last[0] >= 1000 || f.punish()) {
+                last[0] = now;
+                count.set(0);
+                boolean show = f.config() == null || f.vl() >= f.config().alertVl();
+                if (show) {
+                    if (plugin.config().consoleAlerts) Bukkit.getConsoleSender().sendMessage(line);
+                    for (Player staff : Bukkit.getOnlinePlayers()) {
+                        if (staff.hasPermission("relaxedac.alerts") && enabledFor(staff)) staff.sendMessage(line);
+                    }
+                    plugin.network().sendAlert(f, n);
+                }
+            }
+            if (f.punish()) punish(f);
+        } catch (Throwable t) {
+            plugin.getLogger().warning("Alert delivery failed: " + t);
+        }
+    }
+
+    private void punish(Flag f) {
+        String key = f.uuid() + "|" + f.check();
+        Long lastTime = punished.get(key);
+        if (lastTime != null && f.time() - lastTime < 60_000) return;
+        punished.put(key, f.time());
+        for (String cmd : f.config().punishCommands()) {
+            String c = cmd.replace("%player%", f.name()).replace("%check%", cap(f.check()))
+                    .replace("%type%", f.type()).replace("%vl%", String.format(java.util.Locale.ROOT, "%.1f", f.vl()))
+                    .replace("%uuid%", f.uuid().toString());
+            plugin.scheduler().runGlobal(() -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), c));
+        }
+    }
+
+    private synchronized void writeLog(Flag f, String text) {
+        if (log == null || !plugin.config().logFlags) return;
+        try {
+            log.write(LocalDateTime.now().format(TIME));
+            log.write(' ');
+            log.write(text);
+            if (f.client() != null && !f.client().isEmpty()) log.write(" | client: " + f.client());
+            log.newLine();
+            log.flush();
+        } catch (IOException ignored) {
+        }
+    }
+
+    /** Remote alert relayed by the proxy from another zone. */
+    public void remote(String line) {
+        worker.execute(() -> {
+            for (Player staff : Bukkit.getOnlinePlayers()) {
+                if (staff.hasPermission("relaxedac.alerts") && enabledFor(staff)) staff.sendMessage(line);
+            }
+        });
+    }
+
+    public void forget(UUID uuid) {
+        String prefix = uuid + "|";
+        merge.keySet().removeIf(k -> k.startsWith(prefix));
+        mergeCount.keySet().removeIf(k -> k.startsWith(prefix));
+    }
+
+    public void shutdown() {
+        worker.shutdown();
+        try {
+            worker.awaitTermination(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        synchronized (this) {
+            try {
+                if (log != null) log.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static String cap(String s) {
+        return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+}

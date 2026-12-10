@@ -13,6 +13,10 @@ public final class CortexCheck extends Check {
 
     public void onFinding(Finding f) {
         if (!active()) return;
+        if (player.plugin().calibrating()) {
+            player.plugin().alerts().silent(player, name, f.type(), f.details());
+            return;
+        }
         flag(f.type(), f.vl(), String.format(Locale.ROOT, "%s (p=%.1e, confidence %.0f%%)", f.details(), f.pValue(), f.confidence() * 100));
     }
 }

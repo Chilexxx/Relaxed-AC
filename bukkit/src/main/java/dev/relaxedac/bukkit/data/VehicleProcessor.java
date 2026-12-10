@@ -133,17 +133,22 @@ public final class VehicleProcessor {
         boolean uncertain = grace > 0 || sim.notClientAuthoritative || sim.touchedUnloaded || sim.touchedUncertain
                 || sim.fallClipApproximated || sim.boatAboveBubbleColumn || w.touchedUnloaded || w.touchedUncertain
                 || p.world().unstableTouched || p.entities().uncertainColliderNear(b.box(env).inflate(1.0))
-                || !p.strictMovement();
+                || !p.predicts();
+        // translated modern clients: same physics generation, judged with a margin
+        boolean tolerant = !p.strictMovement();
+        double tolerance = tolerant ? 0.1 : TOLERANCE;
+        double immediate = tolerant ? 0.25 : 0.03;
+        double threshold = tolerant ? 0.4 : 0.02;
         if (grace > 0) grace--;
         rememberInput();
 
-        if (offset > TOLERANCE && !uncertain && check.active()) {
+        if (offset > tolerance && !uncertain && check.active()) {
             advantage = Math.min(1.0, advantage + offset);
-            if (offset >= 0.03 || advantage >= 0.02) {
+            if (offset >= immediate || advantage >= threshold) {
                 String type = classify(b, pos);
                 boolean sb = check.flag(type, Math.min(5.0, 1.0 + offset * 2.0), String.format(Locale.ROOT,
                         "%s offset=%.5f", kind.registryPath(), offset));
-                advantage = Math.max(0, advantage - 0.01);
+                advantage = Math.max(0, advantage - threshold * 0.5);
                 if (sb) {
                     body = b; // legit continuation
                     return snapBack(new Vec3(b.x, b.y, b.z));

@@ -169,16 +169,17 @@ public final class BadPacketsCheck extends Check {
         statusKnown = true;
     }
 
-    /** End of a tick: the 20-tick position reminder must have fired. */
+    /**
+     * End of a tick: mirror the client's position reminder. It counts every tick the client runs
+     * {@code sendPosition} (loaded, not riding), whether or not we are judging yet, and must fire by 20.
+     */
     public void afterTick(TickData t) {
-        // LocalPlayer#tick (and its position reminder) only runs once the client has loaded the level
-        if (!strict() || player.vehicleId() >= 0 || !sentKnown || !player.clientLoaded()) return;
-        if (!t.hasPos) {
-            reminder++;
-            if (reminder >= 20) {
-                violation("NoReminder", "no position packet for " + reminder + " ticks");
-                reminder = 0;
-            }
+        if (!player.tickEndMode() || player.vehicleId() >= 0 || !sentKnown || !player.clientLoaded()) return;
+        if (t.hasPos) return;
+        reminder++;
+        if (reminder >= 20) {
+            if (strict()) violation("NoReminder", "no position packet for " + reminder + " ticks");
+            reminder = 0;
         }
     }
 

@@ -17,7 +17,12 @@ import java.util.Locale;
  */
 public final class TimerCheck extends Check {
     private static final int SAMPLES = 128;
-    private static final double CATCH_UP_SLACK = 11.0;
+    /**
+     * Ticks a vanilla client can run beyond real time: one frame of up to 10 owed ticks
+     * ({@code Minecraft#runTick}: {@code Math.min(10, ticksToDo)}), the fractional residual carried
+     * between frames, plus a safety margin for very slow frames right after joining.
+     */
+    private static final double CATCH_UP_SLACK = 13.0;
 
     private final long[] sampleTick = new long[SAMPLES];
     private final long[] sampleSent = new long[SAMPLES];
@@ -58,7 +63,7 @@ public final class TimerCheck extends Check {
             head = (head + 1) % SAMPLES;
             size--;
         }
-        if (!active() || size == 0) return;
+        if (!active() || size == 0 || !player.settled()) return;
         double worst = 0;
         int worstIdx = -1;
         for (int k = 0; k < size; k++) {
@@ -71,7 +76,7 @@ public final class TimerCheck extends Check {
             }
         }
         worstExcess = worst;
-        if (worst >= config().num("min-excess-ticks", 1.0)) {
+        if (worst >= config().num("min-excess-ticks", 2.0)) {
             double secs = (now - sampleSent[worstIdx]) / 1.0E9;
             long n = ticks - sampleTick[worstIdx];
             // report the current speed (window of ~2 s), not the average since the window started

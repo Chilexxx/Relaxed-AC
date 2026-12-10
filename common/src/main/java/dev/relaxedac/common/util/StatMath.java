@@ -69,14 +69,31 @@ public final class StatMath {
     public static double chiSquareSurvivalEvenDf(double x, int df) {
         if (df % 2 != 0) throw new IllegalArgumentException("df must be even");
         if (x <= 0) return 1.0;
+        double log = logChiSquareSurvivalEvenDf(x, df);
+        // never return exactly 0: callers divide and take logs; the smallest normal double is "beyond doubt"
+        return Math.min(1.0, Math.max(Double.MIN_NORMAL, Math.exp(log)));
+    }
+
+    /**
+     * Natural log of the even-df chi-square survival function, computed in log space so very strong
+     * evidence (x in the thousands) does not underflow: S = e^{-m} * sum_{i<k} m^i / i!, m = x/2.
+     */
+    public static double logChiSquareSurvivalEvenDf(double x, int df) {
+        if (x <= 0) return 0.0;
         double m = x / 2.0;
-        double term = Math.exp(-m);
-        double sum = term;
-        for (int i = 1; i < df / 2; i++) {
-            term *= m / i;
-            sum += term;
+        double logM = Math.log(m);
+        int k = df / 2;
+        double logTerm = 0.0; // i = 0: log(1)
+        double maxLog = 0.0;
+        double[] logs = new double[k];
+        for (int i = 0; i < k; i++) {
+            if (i > 0) logTerm += logM - Math.log(i);
+            logs[i] = logTerm;
+            if (logTerm > maxLog || i == 0) maxLog = Math.max(maxLog, logTerm);
         }
-        return Math.min(1.0, sum);
+        double acc = 0.0;
+        for (double l : logs) acc += Math.exp(l - maxLog);
+        return Math.min(0.0, -m + maxLog + Math.log(acc));
     }
 
     /** Fisher's method: combine independent p-values into one. */

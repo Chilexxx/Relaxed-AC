@@ -28,13 +28,12 @@ import net.minecraft.world.item.component.AttackRange;
 import net.minecraft.world.item.component.Tool;
 import net.minecraft.world.item.component.UseEffects;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
-import net.minecraft.world.level.BlockGetter;
-import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -294,59 +293,103 @@ public final class VanillaData {
     // raycasts against the replica (outline shapes, exactly like the client's crosshair pick)
     // ------------------------------------------------------------------------------------------
 
-    /** A {@link BlockGetter} view of the replica so vanilla's own clip code can run on it. */
-    public static final class ReplicaGetter implements BlockGetter {
-        private final BlockView view;
-        private final int minY, height;
+    /**
+     * Raycast against a replica view, ported from {@code BlockGetter#clip}/{@code traverseBlocks} so we
+     * never implement a vanilla interface (server forks add abstract methods to {@code BlockGetter}).
+     * Shapes come from vanilla's own block states. {@link #touchedUnloaded} is set when the ray crossed
+     * a chunk the client does not have.
+     */
+    public static final class Ray {
         public boolean touchedUnloaded;
+        private final BlockView view;
+        private final boolean visual;
 
-        public ReplicaGetter(BlockView view, int minY, int height) {
+        public Ray(BlockView view, boolean visual) {
             this.view = view;
-            this.minY = minY;
-            this.height = height;
+            this.visual = visual;
         }
 
-        @Override
-        public BlockEntity getBlockEntity(BlockPos pos) { return null; }
-
-        @Override
-        public BlockState getBlockState(BlockPos pos) {
-            int s = view.state(pos.getX(), pos.getY(), pos.getZ());
-            if (s == BlockView.UNLOADED) {
-                touchedUnloaded = true;
-                return Blocks.AIR.defaultBlockState();
+        /** Returns the first hit, or null on a miss. */
+        public BlockHitResult clip(double fx, double fy, double fz, double tx, double ty, double tz) {
+            Vec3 from = new Vec3(fx, fy, fz), to = new Vec3(tx, ty, tz);
+            if (from.equals(to)) return null;
+            double toX = Mth.lerp(-1.0E-7, to.x, from.x);
+            double toY = Mth.lerp(-1.0E-7, to.y, from.y);
+            double toZ = Mth.lerp(-1.0E-7, to.z, from.z);
+            double fromX = Mth.lerp(-1.0E-7, from.x, to.x);
+            double fromY = Mth.lerp(-1.0E-7, from.y, to.y);
+            double fromZ = Mth.lerp(-1.0E-7, from.z, to.z);
+            int bx = Mth.floor(fromX), by = Mth.floor(fromY), bz = Mth.floor(fromZ);
+            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(bx, by, bz);
+            BlockHitResult first = at(from, to, pos);
+            if (first != null) return first;
+            double dx = toX - fromX, dy = toY - fromY, dz = toZ - fromZ;
+            int sx = Mth.sign(dx), sy = Mth.sign(dy), sz = Mth.sign(dz);
+            double tdx = sx == 0 ? Double.MAX_VALUE : sx / dx;
+            double tdy = sy == 0 ? Double.MAX_VALUE : sy / dy;
+            double tdz = sz == 0 ? Double.MAX_VALUE : sz / dz;
+            double tX = tdx * (sx > 0 ? 1.0 - Mth.frac(fromX) : Mth.frac(fromX));
+            double tY = tdy * (sy > 0 ? 1.0 - Mth.frac(fromY) : Mth.frac(fromY));
+            double tZ = tdz * (sz > 0 ? 1.0 - Mth.frac(fromZ) : Mth.frac(fromZ));
+            int guard = 0;
+            while ((tX <= 1.0 || tY <= 1.0 || tZ <= 1.0) && guard++ < 512) {
+                if (tX < tY) {
+                    if (tX < tZ) {
+                        bx += sx;
+                        tX += tdx;
+                    } else {
+                        bz += sz;
+                        tZ += tdz;
+                    }
+                } else if (tY < tZ) {
+                    by += sy;
+                    tY += tdy;
+                } else {
+                    bz += sz;
+                    tZ += tdz;
+                }
+                BlockHitResult r = at(from, to, pos.set(bx, by, bz));
+                if (r != null) return r;
             }
-            return state(s);
+            return null;
         }
 
-        @Override
-        public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
-
-        @Override
-        public int getHeight() { return height; }
-
-        @Override
-        public int getMinY() { return minY; }
+        private BlockHitResult at(Vec3 from, Vec3 to, BlockPos pos) {
+            int id = view.state(pos.getX(), pos.getY(), pos.getZ());
+            if (id == BlockView.UNLOADED) {
+                touchedUnloaded = true;
+                return null;
+            }
+            BlockState state = state(id);
+            if (state.isAir()) return null;
+            BlockPos fixed = pos.immutable();
+            VoxelShape shape = visual ? state.getVisualShape(EmptyBlockGetter.INSTANCE, fixed, CollisionContext.empty())
+                    : state.getShape(EmptyBlockGetter.INSTANCE, fixed);
+            BlockHitResult result = shape.clip(from, to, fixed);
+            if (result != null && !visual) {
+                BlockHitResult override = state.getInteractionShape(EmptyBlockGetter.INSTANCE, fixed).clip(from, to, fixed);
+                if (override != null && override.getLocation().subtract(from).lengthSqr() < result.getLocation().subtract(from).lengthSqr()) {
+                    return result.withDirection(override.getDirection());
+                }
+            }
+            return result;
+        }
     }
 
-    /** Vanilla outline raycast; returns null on miss. */
-    public static BlockHitResult clip(BlockGetter level, double fx, double fy, double fz, double tx, double ty, double tz) {
-        BlockHitResult r = level.clip(new ClipContext(new Vec3(fx, fy, fz), new Vec3(tx, ty, tz), ClipContext.Block.OUTLINE,
-                ClipContext.Fluid.NONE, CollisionContext.empty()));
-        return r.getType() == HitResult.Type.MISS ? null : r;
+    /** Vanilla outline raycast (the client's crosshair pick); returns null on miss. */
+    public static BlockHitResult clip(Ray ray, double fx, double fy, double fz, double tx, double ty, double tz) {
+        return ray.clip(fx, fy, fz, tx, ty, tz);
     }
 
     /**
      * Generous line of sight from an eye to a point: blocked only by blocks with a visual shape (glass,
      * leaves and other see-through blocks do not block). The target block itself never blocks.
      */
-    public static boolean visible(BlockView view, int minY, int maxY, double fx, double fy, double fz,
+    public static boolean visible(BlockView view, double fx, double fy, double fz,
                                   double tx, double ty, double tz, int bx, int by, int bz) {
-        ReplicaGetter g = new ReplicaGetter(view, minY, maxY - minY);
-        BlockHitResult r = g.clip(new ClipContext(new Vec3(fx, fy, fz), new Vec3(tx, ty, tz), ClipContext.Block.VISUAL,
-                ClipContext.Fluid.NONE, CollisionContext.empty()));
-        if (g.touchedUnloaded) return true;
-        if (r.getType() == HitResult.Type.MISS) return true;
+        Ray ray = new Ray(view, true);
+        BlockHitResult r = ray.clip(fx, fy, fz, tx, ty, tz);
+        if (ray.touchedUnloaded || r == null) return true;
         BlockPos hp = r.getBlockPos();
         return hp.getX() == bx && hp.getY() == by && hp.getZ() == bz;
     }

@@ -229,7 +229,7 @@ public final class CortexBridge {
     private boolean visibleBlock(int x, int y, int z) {
         double[][] pts = samplePoints(x + 0.02, y + 0.02, z + 0.02, x + 0.98, y + 0.98, z + 0.98);
         for (double[] pt : pts) {
-            if (VanillaData.visible(p.world(), p.world().minY(), p.world().maxY(), eyeX(), eyeY(), eyeZ(), pt[0], pt[1], pt[2], x, y, z)) return true;
+            if (VanillaData.visible(p.world(), eyeX(), eyeY(), eyeZ(), pt[0], pt[1], pt[2], x, y, z)) return true;
         }
         return false;
     }
@@ -237,7 +237,7 @@ public final class CortexBridge {
     private boolean visible(Box b) {
         double[][] pts = samplePoints(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
         for (double[] pt : pts) {
-            if (VanillaData.visible(p.world(), p.world().minY(), p.world().maxY(), eyeX(), eyeY(), eyeZ(), pt[0], pt[1], pt[2],
+            if (VanillaData.visible(p.world(), eyeX(), eyeY(), eyeZ(), pt[0], pt[1], pt[2],
                     Integer.MIN_VALUE, 0, 0)) return true;
         }
         return false;

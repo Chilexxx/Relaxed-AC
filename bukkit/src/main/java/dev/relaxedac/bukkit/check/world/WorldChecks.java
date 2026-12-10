@@ -290,8 +290,7 @@ public final class WorldChecks {
         String mismatch = null;
         for (double ey : eyes) {
             for (int view = 0; view < 2; view++) {
-                VanillaData.ReplicaGetter g = new VanillaData.ReplicaGetter(view == 0 ? p.world() : p.world().optimisticView(),
-                        p.world().minY(), p.world().maxY() - p.world().minY());
+                VanillaData.Ray g = new VanillaData.Ray(view == 0 ? p.world() : p.world().optimisticView(), false);
                 BlockHitResult hit = VanillaData.clip(g, eyeX, ey, eyeZ,
                         eyeX + look.x * maxDist, ey + look.y * maxDist, eyeZ + look.z * maxDist);
                 if (g.touchedUnloaded) anyLoadedIssue = true;

@@ -60,8 +60,8 @@ class CortexCoreTest {
     void fisherIsStableForManySessions() {
         assertEquals(StatMath.fisher(30, 10), CortexStats.fisherP(30, 10), 1e-12);
         assertEquals(StatMath.fisher(900, 400), Math.exp(CortexStats.logFisherSurvival(900, 400)), 1e-9);
-        // 1000 honest sessions: χ² ≈ 2000 with df 2000 → p ≈ 0.5. StatMath.fisher underflows to 0 here.
-        assertEquals(0.0, StatMath.fisher(2000, 1000));
+        // 1000 honest sessions: χ² ≈ 2000 with df 2000 → p ≈ 0.5 (StatMath.fisher works in log space).
+        assertEquals(CortexStats.fisherP(2000, 1000), StatMath.fisher(2000, 1000), 1e-9);
         double p = CortexStats.fisherP(2000, 1000);
         assertTrue(p > 0.3 && p < 0.7, "p=" + p);
     }

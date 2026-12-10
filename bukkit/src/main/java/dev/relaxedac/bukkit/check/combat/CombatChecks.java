@@ -199,8 +199,7 @@ public final class CombatChecks {
     /** True when a block outline is closer along the ray than the entity (the client would target the block). */
     private boolean blockedBefore(Vec3 from, Vec3 look, double entityDist, double maxDist) {
         for (int view = 0; view < 2; view++) {
-            VanillaData.ReplicaGetter g = new VanillaData.ReplicaGetter(view == 0 ? p.world() : p.world().optimisticView(),
-                    p.world().minY(), p.world().maxY() - p.world().minY());
+            VanillaData.Ray g = new VanillaData.Ray(view == 0 ? p.world() : p.world().optimisticView(), false);
             BlockHitResult hit = VanillaData.clip(g, from.x, from.y, from.z,
                     from.x + look.x * maxDist, from.y + look.y * maxDist, from.z + look.z * maxDist);
             if (g.touchedUnloaded) return false;

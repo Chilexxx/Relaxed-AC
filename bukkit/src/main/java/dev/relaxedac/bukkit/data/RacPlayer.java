@@ -153,6 +153,10 @@ public final class RacPlayer {
         int minY = player.getWorld().getMinHeight();
         int height = player.getWorld().getMaxHeight() - minY;
         this.world = new ReplicaWorld(minY, height, plugin.blockTable().airId());
+        // watching a player who is already in the world: the client's chunk storage as the server set it up
+        world.viewDistance(player.getWorld().getViewDistance());
+        world.sentCenter(player.getLocation().getBlockX() >> 4, player.getLocation().getBlockZ() >> 4);
+        world.clientCenter(player.getLocation().getBlockX() >> 4, player.getLocation().getBlockZ() >> 4);
         this.collision = new CollisionWorld(world, plugin.blockTable(), null);
         this.optimisticCollision = new CollisionWorld(world.optimisticView(), plugin.blockTable(), null);
         this.movement = new MovementProcessor(this);
@@ -377,10 +381,19 @@ public final class RacPlayer {
         if (++floodCount <= limit) return false;
         if (floodStrikes + 1 < plugin.config().floodSeconds && floodCount <= limit * 8) return false;
         floodClosed = true;
-        int count = floodCount;
-        plugin.getLogger().warning(name + " was disconnected: packet flood (" + count + " packets in one second, limit " + limit + ")");
+        String what = floodCount > limit * 8
+                ? "more than " + (limit * 8) + " packets within one second"
+                : "more than " + limit + " packets a second for " + plugin.config().floodSeconds + " seconds";
+        plugin.getLogger().warning(name + " was disconnected: packet flood (" + what + ")");
         try {
-            checks.badPackets.flood(count, limit);
+            checks.badPackets.flood(what);
+        } catch (Throwable t) {
+            plugin.debugError(name, t);
+        }
+        // tell the client why, then close (the close does not wait for a client that is not reading)
+        try {
+            ctx.writeAndFlush(new net.minecraft.network.protocol.common.ClientboundDisconnectPacket(
+                    net.minecraft.network.chat.Component.literal("Disconnected: too many packets")));
         } catch (Throwable t) {
             plugin.debugError(name, t);
         }
@@ -508,7 +521,7 @@ public final class RacPlayer {
                         continue;
                     }
                     checks.badPackets.phase(BadPacketsCheck.PHASE_MOVE, "movement", passenger);
-                    if (move != null) checks.badPackets.duplicateMove();
+                    if (move != null && checks.badPackets.duplicateMove() && moveIndex >= 0) out[moveIndex] = null;
                     move = m;
                     moveIndex = i;
                     tick.hasMove = true;
@@ -532,6 +545,7 @@ public final class RacPlayer {
             }
         }
 
+        checks.badPackets.endTick(hasTickEnd);
         if (hasTickEnd || !tickEndMode) {
             if (tick.startFallFlying) {
                 try {
@@ -654,7 +668,9 @@ public final class RacPlayer {
             return pk;
         }
         if (pk instanceof ServerboundAcceptTeleportationPacket acc) {
-            if (!movement.onAcceptTeleport(acc.getId())) bad.unknownTeleport(acc.getId());
+            if (!movement.onAcceptTeleport(acc.getId())) {
+                if (!movement.teleportFromBeforeWatch(acc.getId())) bad.unknownTeleport(acc.getId());
+            }
             else {
                 bad.onTeleportAccepted();
                 checks.world.onTeleported();
@@ -679,6 +695,7 @@ public final class RacPlayer {
             if (!checks.inventory.action("changing hotbar slot")) return null;
             heldSlot = s;
             tick.slotChanged = true;
+            movement.unpinUse();
             if (movement.usingItem) {
                 movement.usingItem = false;
                 movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 2);
@@ -687,6 +704,23 @@ public final class RacPlayer {
         }
         if (pk instanceof ServerboundPlayerActionPacket act) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "block action", passenger);
+            switch (act.getAction()) {
+                case START_DESTROY_BLOCK, STOP_DESTROY_BLOCK -> bad.onBlockClick();
+                case SWAP_ITEM_WITH_OFFHAND -> {
+                    bad.onSwapOrDrop("offhand swap");
+                    movement.unpinUse();
+                }
+                case DROP_ITEM, DROP_ALL_ITEMS -> {
+                    bad.onSwapOrDrop("item drop");
+                    movement.unpinUse();
+                }
+                case RELEASE_USE_ITEM -> {
+                    bad.onAction();
+                    movement.unpinUse();
+                }
+                case STAB -> bad.onAction();
+                default -> { }
+            }
             if (act.getAction() == ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM) {
                 bad.onInteraction();
                 tick.releasedItem = true;
@@ -714,11 +748,16 @@ public final class RacPlayer {
         if (pk instanceof ServerboundUseItemPacket use) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "use item", passenger);
             bad.onInteraction();
+            bad.onAction();
             tick.usedItem = true;
             VanillaData.ItemInfo info = snapshot.slot(use.getHand() == InteractionHand.MAIN_HAND ? heldSlot : 9);
             if (info.usable()) {
-                movement.useSpeed = info.useSpeed();
-                movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 3 + (int) (latency.rttMillis() / 50));
+                movement.useStartTick = clientTicks;
+                // while a confirmed use lasts the client sends no further use (Minecraft.startUseItem is not reached)
+                if (!movement.usePinned()) {
+                    movement.useSpeed = info.useSpeed();
+                    movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 3 + (int) (latency.rttMillis() / 50));
+                }
             }
             if (info.id().equals("minecraft:fishing_rod")) {
                 if (fishing) cortex.onFishReel();
@@ -730,18 +769,21 @@ public final class RacPlayer {
         if (pk instanceof ServerboundUseItemOnPacket useOn) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "use item on", passenger);
             bad.onInteraction();
+            bad.onBlockClick();
             tick.placePackets++;
             return checks.world.onUseItemOn(useOn, tick) ? pk : null;
         }
         if (pk instanceof ServerboundAttackPacket atk) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "attack", passenger);
             bad.onInteraction();
+            bad.onEntityClick();
             tick.attacks++;
             return checks.combat.onAttack(atk.entityId(), tick) ? pk : null;
         }
         if (pk instanceof ServerboundInteractPacket it) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "interact", passenger);
             bad.onInteraction();
+            bad.onEntityClick();
             return checks.combat.onInteract(it, tick) ? pk : null;
         }
         if (pk instanceof ServerboundSwingPacket) {
@@ -789,6 +831,7 @@ public final class RacPlayer {
 
     /** Packets the client sends between ticks. Returns false to drop. */
     private boolean observe(Packet<?> pk, TickData t) {
+        if (pk instanceof ServerboundContainerClickPacket) movement.unpinUse();
         if (pk instanceof ServerboundContainerClickPacket click) {
             t.inventoryClick = true;
             return checks.inventory.onClick(click, t);
@@ -919,7 +962,18 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundForgetLevelChunkPacket forget) {
             int cx = forget.pos().x(), cz = forget.pos().z();
-            latency.onAnswer(post(ctx), () -> world.removeColumn(cx, cz));
+            Section[] dropped = world.forgetToken(cx, cz);
+            if (dropped != null) latency.onAnswer(post(ctx), () -> world.dropColumn(cx, cz, dropped));
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket center) {
+            int cx = center.getX(), cz = center.getZ();
+            world.sentCenter(cx, cz);
+            latency.onAnswer(post(ctx), () -> world.clientCenter(cx, cz));
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetChunkCacheRadiusPacket radius) {
+            world.viewDistance(radius.getRadius());
             return;
         }
         if (pk instanceof net.minecraft.network.protocol.game.ClientboundBlockEventPacket be
@@ -966,9 +1020,19 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundPlayerPositionPacket pos) {
-            teleportMarkers.put(pos.id(), pre());
-            movement.onOutboundTeleport(pos.id(), pos.change(), pos.relatives());
-            post(ctx);
+            int teleportId = pos.id();
+            teleportMarkers.put(teleportId, pre());
+            movement.onOutboundTeleport(teleportId, pos.change(), pos.relatives());
+            // The client accepts a teleport while it handles the packet (ClientPacketListener.handleMovePlayer),
+            // before it can answer anything sent after it. An answer to the ping behind the teleport with the
+            // accept still missing is a client that read the teleport and chose to ignore it (the server then
+            // holds the player in place: hovering, or refusing a setback).
+            latency.onAnswer(post(ctx), () -> {
+                if (teleportMarkers.containsKey(teleportId) && strictMovement()) {
+                    teleportMarkers.remove(teleportId);
+                    checks.badPackets.impossible("Teleport", "read a teleport and did not accept it");
+                }
+            });
             return;
         }
         if (pk instanceof ClientboundMoveVehiclePacket mv) {
@@ -1085,10 +1149,14 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundContainerSetSlotPacket ss) {
+            movement.unpinUse(); // the item in the using hand may change
             int c = ss.getContainerId(), slot = ss.getSlot();
             boolean empty = ss.getItem().isEmpty();
             if (c == 0) latency.onAnswer(post(ctx), () -> checks.inventory.onServerSlot(c, slot, empty));
             return;
+        }
+        if (pk instanceof ClientboundContainerSetContentPacket || pk instanceof net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket) {
+            movement.unpinUse();
         }
         if (pk instanceof ClientboundContainerSetContentPacket sc && sc.containerId() == 0) {
             List<ItemStack> items = sc.items();
@@ -1220,6 +1288,7 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundLoginPacket login) {
             entityId = login.playerId();
+            world.viewDistance(login.chunkRadius());
             respawn(ctx, login.commonPlayerSpawnInfo());
             return;
         }
@@ -1257,6 +1326,10 @@ public final class RacPlayer {
             if (v.id() == VanillaData.SHARED_FLAGS_ID && v.value() instanceof Byte flags) {
                 boolean gliding = (flags & (1 << 7)) != 0;
                 boolean swimming = (flags & (1 << 4)) != 0;
+                if ((flags & (1 << 3)) != 0) {
+                    checks.badPackets.serverSprintSent();
+                    latency.onAnswer(post(ctx), checks.badPackets::serverSprintApplied);
+                }
                 // the client applies its own synced flags too: they hold until it recomputes them
                 compensated.add(pre(), post(ctx), null, b -> {
                     b.fallFlying = gliding;
@@ -1265,14 +1338,28 @@ public final class RacPlayer {
             } else if (v.id() == VanillaData.LIVING_FLAGS_ID && v.value() instanceof Byte flags) {
                 boolean using = (flags & 1) != 0;
                 boolean spin = (flags & 4) != 0;
+                // what is in that hand, and the last use packet, as they are when the server decides
+                VanillaData.ItemInfo used = snapshot.fresh() ? snapshot.slot((flags & 2) != 0 ? 9 : heldSlot) : VanillaData.ItemInfo.EMPTY;
+                int startTick = movement.useStartTick;
                 latency.onAnswer(post(ctx), () -> {
                     movement.usingItem = using;
-                    movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
+                    // a brush drops the use by itself when the player looks away (BrushItem.onUseTick)
+                    if (using && used.usable() && used.useDuration() > 4 && !used.id().equals("minecraft:brush")) {
+                        movement.useSpeed = used.useSpeed();
+                        movement.usePinnedUntil = startTick + used.useDuration() - 2;
+                        movement.useUncertainTicks = movement.usePinned() ? 1 : Math.max(movement.useUncertainTicks, 1);
+                    } else {
+                        movement.unpinUse();
+                        movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
+                    }
                 });
                 if (!spin) compensated.add(pre(), post(ctx), null, b -> b.autoSpinAttackTicks = 0, "spin");
             } else if (v.id() == VanillaData.HEALTH_ID && v.value() instanceof Float hp) {
                 boolean isDead = hp <= 0.0F;
-                if (isDead) respawnExpected = true;
+                if (isDead) {
+                    respawnExpected = true;
+                    movement.unpinUse();
+                }
                 latency.onAnswer(post(ctx), () -> {
                     dead = isDead;
                     if (isDead) checks.inventory.reset();
@@ -1359,8 +1446,10 @@ public final class RacPlayer {
         boolean nether = info.dimension().identifier().getPath().equals("the_nether");
         int minY = dim.minY(), height = dim.height();
         int mode = info.gameType().getId();
+        // the chunks that follow belong to the new level, whenever the client's answer arrives
+        world.newLevel(minY, height);
         latency.onAnswer(post(ctx), () -> {
-            world.reset(minY, height);
+            world.reset();
             world.clearPredictions();
             entities.clear();
             fireworks.clear();
@@ -1376,6 +1465,7 @@ public final class RacPlayer {
             vehicleId = -1;
             vehicles.reset();
             lastInput = Input.EMPTY;
+            movement.unpinUse();
             checks.badPackets.onNewPlayer();
             settledAfter = System.nanoTime() + 3_000_000_000L;
             checks.inventory.reset();

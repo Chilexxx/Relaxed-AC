@@ -45,6 +45,11 @@ public final class InventoryCheck extends Check {
     private Input lastInput = Input.EMPTY;
     private int clicksThisTick;
     private int clicksThisSecond;
+    /** Shift-clicks of the tick being handled: the slots, and the kinds of item they moved. */
+    private final IntOpenHashSet quickSlots = new IntOpenHashSet();
+    private final java.util.Set<Object> quickItems = new java.util.HashSet<>();
+    private long lastSweepNanos = Long.MIN_VALUE;
+    private boolean sweepCounted;
 
     public InventoryCheck(RacPlayer p) {
         super(p, "inventory", "player");
@@ -155,10 +160,36 @@ public final class InventoryCheck extends Check {
             });
         }
         cursor = click.carriedItem() != HashedStack.EMPTY;
+        if (click.containerInput() == ContainerInput.QUICK_MOVE && player.strictMovement()) quickMoved(click);
         if (clicksThisTick > config().num("max-clicks-per-tick", 12)) {
             violation("ClickSpeed", clicksThisTick + " inventory clicks in one tick");
         }
         return allow;
+    }
+
+    /**
+     * One mouse press shift-clicks one slot. The only thing that shift-clicks several slots at once is the double
+     * click that gathers every stack of the item just moved, and that is one kind of item. Three slots holding
+     * three different items in a single tick are three presses at three places within 50 ms: a chest stealer.
+     * A client that froze sends everything it queued in one tick, so the first time only counts as a warning.
+     */
+    private void quickMoved(ServerboundContainerClickPacket click) {
+        Object item = null;
+        for (HashedStack stack : click.changedSlots().values()) {
+            if (stack instanceof HashedStack.ActualItem actual) {
+                item = actual.item().value();
+                break;
+            }
+        }
+        if (item == null) return; // nothing moved
+        quickSlots.add(click.slotNum());
+        quickItems.add(item);
+        if (sweepCounted || quickSlots.size() < 3 || quickItems.size() < 3) return;
+        sweepCounted = true;
+        long now = System.nanoTime();
+        boolean again = lastSweepNanos != Long.MIN_VALUE && now - lastSweepNanos < 300_000_000_000L;
+        lastSweepNanos = now;
+        if (again) violation("Steal", "shift-clicked slots with " + quickItems.size() + " different items in one tick");
     }
 
     private void validateClick(ServerboundContainerClickPacket c) {
@@ -233,6 +264,11 @@ public final class InventoryCheck extends Check {
     /** Movement continued long after a screen opened (clients without input packets, e.g. via translators). */
     public void afterTick(TickData t) {
         clicksThisTick = 0;
+        if (!quickSlots.isEmpty()) {
+            quickSlots.clear();
+            quickItems.clear();
+            sweepCounted = false;
+        }
         if (!settled() || player.strictMovement() || !t.hasPos) return;
         if (player.clientTicks() - openedAtTick > 10) {
             double h = Math.hypot(t.x - player.movement().lastX, t.z - player.movement().lastZ);

@@ -224,6 +224,19 @@ public final class CortexConfig implements Cloneable {
     public int botUseMillisTolerance = 60;
     public double botUseTimerNullRate = 0.5;
     public int botUseTimerMinHits = 16;
+    /**
+     * Blocks placed to stand on. A step counts when it follows the step before within the gap (walking pace for a
+     * bridge, one jump for a tower), is stood on within {@code botStepMaxLandTicks}, and the sneak key was not
+     * touched in between. Bridge hit: it was the only right click since the step before. Tower hit: that, and
+     * clicked at the same height of the jump as the step before.
+     */
+    public int botStepMaxLandTicks = 10;
+    public int botBridgeMaxGapTicks = 6;
+    public double botBridgeNullRate = 0.25;
+    public int botBridgeMinHits = 16;
+    public int botTowerMaxGapTicks = 14;
+    public double botTowerNullRate = 0.5;
+    public int botTowerMinHits = 24;
     /** Combined: epoch length, weak signs needed in one epoch, share of identical intervals, centred-dig angle. */
     public int botEpochTicks = 1200;
     public int botEpochMinSigns = 3;

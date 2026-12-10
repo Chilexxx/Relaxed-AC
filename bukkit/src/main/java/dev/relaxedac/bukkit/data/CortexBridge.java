@@ -75,10 +75,22 @@ public final class CortexBridge {
         trace("F %d", tick());
     }
 
+    /** Every right click, on a block or in the air. */
+    public void onUseClick() {
+        if (on()) pc.onUseClick();
+    }
+
+    private static final int[][] FACE = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
+
     public void onPlace(int x, int y, int z, int face) {
         if (!on()) return;
         pc.onPlace(tick(), x, y, z, face);
         pc.onBlockUse(tick(), x, y, z);
+        MovementProcessor m = p.movement();
+        // pillaring up: the top of the block straight below, clicked in the air
+        boolean below = face == 1 && !m.body.onGround && (int) Math.floor(m.lastX) == x && (int) Math.floor(m.lastZ) == z
+                && m.lastY >= y + 1;
+        pc.onPlacedCell(tick(), x + FACE[face][0], y + FACE[face][1], z + FACE[face][2], below ? (float) (m.lastY - (y + 1)) : Float.NaN);
         trace("P %d %d %d %d %d", tick(), x, y, z, face);
         interaction(Interaction.Kind.BLOCK_PLACE, x, y, z);
     }
@@ -220,6 +232,9 @@ public final class CortexBridge {
         int keys = (m.kForward ? 1 : 0) | (m.kBackward ? 2 : 0) | (m.kLeft ? 4 : 0) | (m.kRight ? 8 : 0)
                 | (m.kJump ? 16 : 0) | (m.kShift ? 32 : 0) | (m.kSprint ? 64 : 0);
         pc.onMovementInput(keys);
+        int[] support = m.body.onGround ? m.body.supportingBlock : null;
+        if (support == null) pc.onStanding(tick(), false, 0, 0, 0, m.kShift);
+        else pc.onStanding(tick(), true, support[0], support[1], support[2], m.kShift);
         trace("R %d %s %s %d %d", tick(), Float.toString(m.yaw), Float.toString(m.pitch), flags, keys);
         EntityTracker.Tracked target = selectTarget();
         if (target == null) {

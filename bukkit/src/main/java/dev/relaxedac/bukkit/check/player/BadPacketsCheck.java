@@ -40,6 +40,12 @@ public final class BadPacketsCheck extends Check {
         super(p, "badpackets", "player");
     }
 
+    private boolean entityClick, blockClick, acted;
+    /** Bit k: forward was held (and backward not) k + 1 ticks ago. */
+    private int forwardHistory;
+    private boolean partialTick;
+    private int sprintQuiet = 20, serverSprintPending, serverSprintUntil = Integer.MIN_VALUE;
+
     private boolean strict() {
         return judged() && player.tickEndMode();
     }
@@ -66,6 +72,40 @@ public final class BadPacketsCheck extends Check {
         phase = PHASE_ACTION;
         moves = inputs = sprints = abilities = 0;
         interacted = false;
+        entityClick = blockClick = acted = false;
+    }
+
+    /**
+     * Attack or interact. The client picks what is under the crosshair once per tick, before it handles the mouse
+     * buttons (Minecraft.tick: pick, then handleKeybinds), and every click of that tick goes to that one target:
+     * an entity (attack, interact) or a block (use item on, start or finish digging), never both.
+     */
+    public void onEntityClick() {
+        if (strict() && blockClick && !entityClick) {
+            violation("MultiTarget", "clicked a block and an entity in the same tick (one crosshair target per tick)");
+        }
+        entityClick = acted = true;
+    }
+
+    /** Use item on a block, start or finish digging: see {@link #onEntityClick()}. */
+    public void onBlockClick() {
+        if (strict() && entityClick && !blockClick) {
+            violation("MultiTarget", "clicked an entity and a block in the same tick (one crosshair target per tick)");
+        }
+        blockClick = acted = true;
+    }
+
+    /** Use item, release use, spear stab: an action of the mouse buttons that names no target. */
+    public void onAction() {
+        acted = true;
+    }
+
+    /**
+     * Swap-to-offhand and drop are sent by their keys, which the client handles before the mouse buttons
+     * (Minecraft.handleKeybinds). After an attack, a use or a dig of the same tick they are a swap made around it.
+     */
+    public void onSwapOrDrop(String what) {
+        if (strict() && acted) violation("Order", what + " after an action in the same tick");
     }
 
     /**
@@ -99,8 +139,15 @@ public final class BadPacketsCheck extends Check {
         };
     }
 
-    public void duplicateMove() {
-        if (strict()) violation("DoubleMove", "two movement packets in one tick");
+    /**
+     * A second movement packet in one tick. Returns true when the earlier one should be dropped: only the last
+     * is simulated, so anything the earlier one claimed (a hop for a critical hit, a ground flag that clears
+     * fall distance, a look for a placement) would reach the server unchecked.
+     */
+    public boolean duplicateMove() {
+        if (!strict()) return false;
+        violation("DoubleMove", "two movement packets in one tick");
+        return true;
     }
 
     public void onInputPacket(boolean sameAsLast) {
@@ -124,6 +171,48 @@ public final class BadPacketsCheck extends Check {
         if (player.tickEndMode() && ++sprints > 1) violation("DoubleSprint", "two sprint commands in one tick");
         if (start == sprintSent) violation("Sprint", (start ? "START" : "STOP") + "_SPRINTING repeated");
         sprintSent = start;
+        if (start) sprintStart();
+    }
+
+    /**
+     * The client starts sprinting in two places only (LocalPlayer.aiStep): the sprint key is down, or forward is
+     * pressed again within the sprint window (at most 10 ticks) of an earlier press. Both show in the input
+     * packets, which a tick sends before its sprint command. The third way is the server setting the sprint flag
+     * on the player's own entity data, which the client then reports back.
+     */
+    private void sprintStart() {
+        if (!strict() || partialTick || sprintQuiet > 0 || serverSprintPending > 0
+                || player.clientTicks() <= serverSprintUntil || player.vehicleId() >= 0 || !player.vehicleSettled()) return;
+        var m = player.movement();
+        boolean forward = m.kForward && !m.kBackward;
+        boolean doubleTap = forward && (forwardHistory & 1) == 0 && (forwardHistory & 0x1FFE) != 0;
+        if (!m.kSprint && !doubleTap) violation("Sprint", "started sprinting without the sprint key or a double tap of forward");
+    }
+
+    /** The server wrote the sprint flag into the player's own entity data. */
+    public void serverSprintSent() {
+        serverSprintPending++;
+    }
+
+    /** The client has read that entity data. */
+    public void serverSprintApplied() {
+        if (serverSprintPending > 0) serverSprintPending--;
+        serverSprintUntil = player.clientTicks() + 3;
+    }
+
+    /**
+     * End of the packets handled as one tick. A tick that was cut in two (a stalled connection is forwarded
+     * after a second) has no input history that can be trusted for its second half.
+     */
+    public void endTick(boolean complete) {
+        if (!complete) {
+            partialTick = true;
+            return;
+        }
+        partialTick = false;
+        var m = player.movement();
+        forwardHistory = (forwardHistory << 1) | (m.kForward && !m.kBackward ? 1 : 0);
+        if (sprintQuiet > 0) sprintQuiet--;
     }
 
     public void duplicateSprint() {
@@ -219,6 +308,8 @@ public final class BadPacketsCheck extends Check {
     public void onNewPlayer() {
         sentKnown = rotKnown = statusKnown = false;
         sprintSent = false;
+        forwardHistory = 0;
+        sprintQuiet = 20;
         lastSequence = -1;
         reminder = 0;
     }
@@ -254,8 +345,8 @@ public final class BadPacketsCheck extends Check {
     public void impossible(String type, String details) { violation(type, details); }
 
     /** Not a judgement of the client: the connection is closed whoever it is. */
-    public void flood(int count, int limit) {
-        flag("Flood", 5.0, count + " packets in one second (limit " + limit + "), connection closed");
+    public void flood(String what) {
+        flag("Flood", 5.0, what + ", connection closed");
     }
 
     public void missingTickEnd() {

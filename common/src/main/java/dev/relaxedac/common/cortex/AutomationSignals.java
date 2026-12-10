@@ -63,6 +63,16 @@ final class AutomationSignals {
     private int eBreakN, ePlaceN;
     private long lastBreakTick = Long.MIN_VALUE, lastPlaceTick = Long.MIN_VALUE;
 
+    // ---- blocks placed to stand on (bridging, towering)
+    static final String BRIDGE = "bot.bridge", TOWER = "bot.tower";
+    private static final int STEP_SLOTS = 4;
+    private final long[] sCell = new long[STEP_SLOTS], sTick = {Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE};
+    private final int[] sClicks = new int[STEP_SLOTS];
+    private final float[] sPhase = new float[STEP_SLOTS];
+    private int sNext, useClicks, stepClicks;
+    private long stepTick = Long.MIN_VALUE, sneakTick = Long.MIN_VALUE;
+    private float stepPhase = Float.NaN;
+
     // ---- timed use of one block
     private static final int USE_SLOTS = 8;
     private final long[] uKey = new long[USE_SLOTS], uTick = new long[USE_SLOTS], uMillis = new long[USE_SLOTS],
@@ -354,6 +364,65 @@ final class AutomationSignals {
         uMillis[i] = wallMillis;
         uActivity[i] = activity;
         return added;
+    }
+
+    /** A right click was sent (on a block or in the air), whether or not it did anything. */
+    void onUseClick() {
+        useClicks++;
+    }
+
+    /**
+     * A click against a block face: the cell behind that face, which a held block would fill.
+     * {@code towerPhase}: how far the feet were above the bottom of that cell while it was straight below the
+     * player in the air (pillaring up), else NaN.
+     */
+    void onPlacedCell(long tick, int x, int y, int z, float towerPhase) {
+        int i = sNext++ & (STEP_SLOTS - 1);
+        sCell[i] = key(x, y, z);
+        sTick[i] = tick;
+        sClicks[i] = useClicks;
+        sPhase[i] = towerPhase;
+    }
+
+    /**
+     * Once a tick: the block the player stands on, and the sneak key. A block that was clicked into place and
+     * stood on right after is a step of a bridge or tower. Somebody who builds one at walking speed without
+     * sneaking has about a tick and a half per block to click: people do that by clicking many times a second,
+     * and most of those clicks place nothing. A step whose block was the only click since the step before, time
+     * after time, is a click that was computed. Going straight up, one click per jump is something people do,
+     * but not on the very same tick of every jump.
+     */
+    boolean onStanding(long tick, boolean standing, int x, int y, int z, boolean sneaking) {
+        if (sneaking) sneakTick = tick;
+        if (!standing) return false;
+        CortexConfig cfg = cfg();
+        long k = key(x, y, z);
+        for (int i = 0; i < STEP_SLOTS; i++) {
+            if (sTick[i] == Long.MIN_VALUE || sCell[i] != k) continue;
+            long placed = sTick[i];
+            int clicks = sClicks[i];
+            float phase = sPhase[i];
+            sTick[i] = Long.MIN_VALUE;
+            if (tick - placed > cfg.botStepMaxLandTicks) continue;
+            boolean tower = !Float.isNaN(phase);
+            int maxGap = tower ? cfg.botTowerMaxGapTicks : cfg.botBridgeMaxGapTicks;
+            boolean added = false;
+            if (stepTick != Long.MIN_VALUE && placed > stepTick && placed - stepTick <= maxGap && sneakTick < stepTick) {
+                boolean single = clicks - stepClicks == 1;
+                if (!tower) {
+                    profile().bern(BRIDGE).add(single);
+                    added = true;
+                } else if (!Float.isNaN(stepPhase)) {
+                    profile().bern(TOWER).add(single && Math.abs(phase - stepPhase) < 1.0E-3F);
+                    added = true;
+                }
+            }
+            stepTick = placed;
+            stepClicks = clicks;
+            stepPhase = phase;
+            return added;
+        }
+        return false;
     }
 
     boolean onPlace(long tick, int x, int y, int z, int face) {

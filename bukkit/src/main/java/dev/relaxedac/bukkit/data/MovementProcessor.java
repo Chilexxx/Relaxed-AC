@@ -40,6 +40,11 @@ public final class MovementProcessor {
      * 26.2 but not proven identical for every version, so only clear advantages count.
      */
     static final double TOLERANT_OFFSET = 0.1;
+    /**
+     * Entity.push moves the pushed entity by at most 0.05 on x and on z (0.0708 in all). A mob pushes the player
+     * once a tick; another player twice (its own pushEntities and the local player's both call push).
+     */
+    static final double PUSH_PER_ENTITY = 0.15;
 
     private final RacPlayer p;
     private final PlayerSimulator sim;
@@ -60,6 +65,23 @@ public final class MovementProcessor {
     public boolean usingItem;
     public int useUncertainTicks;
     public float useSpeed = 0.2F;
+    /** Client tick of the last use-item packet: the earliest the use the server confirms next can have started. */
+    public int useStartTick = Integer.MIN_VALUE / 2;
+    /**
+     * While the client tick is below this, a use the server confirmed cannot have ended without a packet we see:
+     * the client's own flag follows the server's (LocalPlayer.onSyncedDataUpdated), and it only drops it on a
+     * release, a slot change, a change of the item in that hand, or the server's flag going back.
+     */
+    public int usePinnedUntil = Integer.MIN_VALUE;
+
+    public boolean usePinned() {
+        return usingItem && p.clientTicks() < usePinnedUntil;
+    }
+
+    /** The use ended, or may have: its state is open again. */
+    public void unpinUse() {
+        usePinnedUntil = Integer.MIN_VALUE;
+    }
 
     // setback / teleports
     private final ArrayDeque<Object[]> teleports = new ArrayDeque<>(); // {id, PositionMoveRotation, Set<Relative>}
@@ -84,13 +106,36 @@ public final class MovementProcessor {
     // teleports
     // ------------------------------------------------------------------------------------------
 
+    /** The first teleport id seen on this connection: accepts for earlier ids answer teleports from before it was watched. */
+    private int firstTeleportId = Integer.MIN_VALUE;
+    private boolean teleportSeen;
+
+    /** Whether an accept for this id could answer a teleport that was sent before we were watching. */
+    public boolean teleportFromBeforeWatch(int id) {
+        return !teleportSeen || id < firstTeleportId;
+    }
+
     public void onOutboundTeleport(int id, PositionMoveRotation change, Set<Relative> relatives) {
+        if (!teleportSeen) {
+            teleportSeen = true;
+            firstTeleportId = id;
+        }
         teleports.addLast(new Object[]{id, change, relatives});
         if (teleports.size() > 64) teleports.pollFirst();
     }
 
     /** The client accepted a teleport: it applied it before the next tick. Returns false if unknown. */
     public boolean onAcceptTeleport(int id) {
+        // An accept for a teleport we never saw (sent before this connection was watched) must leave the
+        // ones we did see in the queue: their accepts are still to come.
+        boolean known = false;
+        for (Object[] t : teleports) {
+            if ((int) t[0] == id) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) return false;
         while (!teleports.isEmpty()) {
             Object[] t = teleports.pollFirst();
             if ((int) t[0] != id) continue;
@@ -291,7 +336,11 @@ public final class MovementProcessor {
         simCount++;
 
         if ((best.mask & 1) != 0) Compensated.consumeBody(uncertain);
-        if ((best.mask & 2) != 0) usingItem = !usingItem; // the other use state was observed
+        // the other use state was observed; a use the server confirmed stays (walking at full speed with it is NoSlow)
+        if ((best.mask & 2) != 0 && !usePinned()) {
+            usingItem = !usingItem;
+            unpinUse();
+        }
         if (useUncertainTicks > 0) useUncertainTicks--;
 
         lastOffset = best.offset;
@@ -305,8 +354,14 @@ public final class MovementProcessor {
         // or mob overlapping us (vanilla entity pushing), a shulker box lid, a block change still in flight.
         // That explains being stopped or held up, not moving further than the prediction: anything beyond
         // comes out of a small budget, so none of these can be used as cover for flying or speeding.
-        boolean entityUncertain = (best.uncertain && !best.hard) || pushersLastTick > 0
-                || p.entities().uncertainColliderNear(predictedBox.inflate(1.0));
+        boolean blockerUncertain = (best.uncertain && !best.hard) || p.entities().uncertainColliderNear(predictedBox.inflate(1.0));
+        boolean entityUncertain = blockerUncertain || pushersLastTick > 0;
+        // A boat or a shulker may stop the player dead. A player or mob only pushes: 0.05 a tick on each axis
+        // for every one that overlaps (Entity.push), in a direction we cannot know. An offset beyond that is
+        // not theirs (standing still through a knockback next to the attacker is not being pushed).
+        if (entityUncertain && !blockerUncertain && best.offset > tolerance + PUSH_PER_ENTITY * Math.min(pushersLastTick, 8)) {
+            entityUncertain = false;
+        }
         boolean bounded = false;
         entityAllowance.tick();
         if (entityUncertain && !hardUncertain && best.offset > tolerance && d.hasPos) {
@@ -323,7 +378,9 @@ public final class MovementProcessor {
             p.plugin().getLogger().info(String.format(Locale.ROOT,
                     "[trace] %s t=%d off=%.6f cand=%s start=%s alts=%d->%d unc=%s dims=%d d=(%.5f,%.5f,%.5f) v=(%.5f,%.5f,%.5f) pend=[%s]",
                     p.name, p.clientTicks(), best.offset, best.label, best.start == body ? "main" : "alt", altsBefore, alternates.size(),
-                    uncertainTick, dims, d.x - lastX, d.y - lastY, d.z - lastZ, best.body.delta.x(), best.body.delta.y(),
+                    uncertainTick ? "true:" + (best.hard ? "h" : "") + (graceTicks > 0 ? "g" : "") + (p.effectExpiring() ? "e" : "")
+                            + (p.fireworkUncertain() ? "f" : "") + (best.uncertain ? "c" : "") + (blockerUncertain ? "b" : "")
+                            + (pushersLastTick > 0 ? "p" + pushersLastTick : "") : "false", dims, d.x - lastX, d.y - lastY, d.z - lastZ, best.body.delta.x(), best.body.delta.y(),
                     best.body.delta.z(), pendingBefore));
         }
         // Allowed to fly (permission): whatever the player does off the ground is theirs to do. Walking on

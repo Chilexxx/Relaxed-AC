@@ -398,4 +398,118 @@ class AutomationSignalsTest {
         }
         assertFalse(flagged(p), p.explain(Detector.BOT));
     }
+
+    /** Walks a bridge along +z: every {@code gap} ticks a block goes in, and {@code land} ticks later it is stood on. */
+    private static long bridge(PlayerCortex p, long tick, int blocks, int[] gaps, int clicksPerBlock, boolean sneak) {
+        int z = 0;
+        for (int i = 0; i < blocks; i++) {
+            int gap = gaps[i % gaps.length];
+            for (int t = 1; t <= gap; t++) {
+                tick++;
+                if (t == gap) {
+                    for (int c = 1; c < clicksPerBlock; c++) p.onUseClick(); // clicks that place nothing
+                    p.onUseClick();
+                    z++;
+                    p.onPlacedCell(tick, 0, 63, z, Float.NaN);
+                }
+                // stands on the block placed two ticks ago
+                int under = t >= 2 ? z : z - 1;
+                p.onStanding(tick, true, 0, 63, Math.max(under, 0), sneak && t == 1);
+            }
+        }
+        return tick;
+    }
+
+    @Test
+    void bridgingWithOneComputedClickPerBlockIsFlagged() {
+        PlayerCortex p = player("scaffold-fast");
+        bridge(p, 0, 40, new int[]{4, 5, 4, 5, 5}, 1, false);
+        assertTrue(flagged(p), p.explain(Detector.BOT));
+    }
+
+    @Test
+    void spamClickedBridgeIsNotFlagged() {
+        PlayerCortex p = player("god-bridger");
+        long tick = 0;
+        for (int run = 0; run < 200; run++) tick = bridge(p, tick + 100, 30, new int[]{4, 5, 4, 5, 5}, 3, false);
+        assertFalse(flagged(p), p.explain(Detector.BOT));
+    }
+
+    @Test
+    void sneakBridgingIsNotFlagged() {
+        PlayerCortex p = player("sneak-bridger");
+        long tick = 0;
+        // one click per block, as slow or as fast as the sneak key allows
+        for (int run = 0; run < 200; run++) tick = bridge(p, tick + 100, 30, new int[]{5, 6, 5}, 1, true);
+        assertFalse(flagged(p), p.explain(Detector.BOT));
+    }
+
+    @Test
+    void stopAndGoBridgingWithoutSneakIsNotFlagged() {
+        PlayerCortex p = player("careful-builder");
+        long tick = 0;
+        for (int run = 0; run < 200; run++) tick = bridge(p, tick + 100, 30, new int[]{8, 9, 11}, 1, false);
+        assertFalse(flagged(p), p.explain(Detector.BOT));
+    }
+
+    @Test
+    void buildingAFloorFromSolidGroundIsNotFlagged() {
+        PlayerCortex p = player("floor-builder");
+        long tick = 0;
+        for (int i = 0; i < 5000; i++) {
+            tick += 4; // held button
+            p.onUseClick();
+            p.onPlacedCell(tick, 1, 63, i, Float.NaN);
+            p.onStanding(tick, true, 0, 63, i, false); // stands on the old floor next to it
+        }
+        assertFalse(flagged(p), p.explain(Detector.BOT));
+    }
+
+    /** Pillars up: a jump every {@code period} ticks, the block clicked {@code offset} ticks into it. */
+    private static long tower(PlayerCortex p, long tick, int blocks, int period, java.util.function.IntUnaryOperator offset,
+                              int clicksPerJump) {
+        float[] height = {0.42F, 0.7532F, 1.0013F, 1.1661F, 1.2492F, 1.1708F, 1.0156F};
+        for (int i = 0; i < blocks; i++) {
+            int at = offset.applyAsInt(i);
+            for (int t = 0; t < period; t++) {
+                tick++;
+                if (t == at) {
+                    for (int c = 1; c < clicksPerJump; c++) p.onUseClick();
+                    p.onUseClick();
+                    p.onPlacedCell(tick, 0, 64 + i, 0, height[at]);
+                }
+                boolean landed = t >= 8;
+                p.onStanding(tick, landed, 0, 64 + i, 0, false);
+            }
+        }
+        return tick;
+    }
+
+    @Test
+    void towerClickedOnTheSameTickOfEveryJumpIsFlagged() {
+        PlayerCortex p = player("scaffold-tower");
+        tower(p, 0, 60, 10, i -> 3, 1);
+        assertTrue(flagged(p), p.explain(Detector.BOT));
+    }
+
+    @Test
+    void towerClickedByHandIsNotFlagged() {
+        PlayerCortex p = player("pillar-by-hand");
+        Random r = new Random(11);
+        long tick = 0;
+        // one click per jump, around the top of the jump, half a tick of spread
+        for (int run = 0; run < 100; run++) {
+            tick = tower(p, tick + 200, 40, 10, i -> Math.max(2, Math.min(6, (int) Math.round(4 + r.nextGaussian() * 0.5))), 1);
+        }
+        assertFalse(flagged(p), p.explain(Detector.BOT));
+    }
+
+    @Test
+    void towerWithAHeldButtonIsNotFlagged() {
+        PlayerCortex p = player("pillar-held");
+        long tick = 0;
+        // the held button repeats every 4 ticks against a 10 tick jump: the click lands on tick 4, then 6, and one is wasted
+        for (int run = 0; run < 100; run++) tick = tower(p, tick + 200, 40, 10, i -> i % 2 == 0 ? 4 : 6, 2);
+        assertFalse(flagged(p), p.explain(Detector.BOT));
+    }
 }

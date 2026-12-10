@@ -47,6 +47,18 @@ final class BotAnalyzer extends Analyzer {
         if (auto.onPlace(tick, x, y, z, face)) owner.check(this);
     }
 
+    void onUseClick() {
+        auto.onUseClick();
+    }
+
+    void onPlacedCell(long tick, int x, int y, int z, float towerPhase) {
+        auto.onPlacedCell(tick, x, y, z, towerPhase);
+    }
+
+    void onStanding(long tick, boolean standing, int x, int y, int z, boolean sneaking) {
+        if (auto.onStanding(tick, standing, x, y, z, sneaking)) owner.check(this);
+    }
+
     void onBlockUse(long tick, long wallMillis, int x, int y, int z) {
         if (auto.onBlockUse(tick, wallMillis, x, y, z)) owner.check(this);
     }
@@ -154,7 +166,9 @@ final class BotAnalyzer extends Analyzer {
                 owner.bernTest(AutomationSignals.ROT_REPEAT, cfg.botRepeatNullRate, cfg.botRepeatMinWindows, cfg.botRepeatMinHits),
                 owner.bernTest(AutomationSignals.INPUT_REPEAT, cfg.botInputNullRate, cfg.botInputMinTrials, cfg.botInputMinHits),
                 owner.bernTest(AutomationSignals.COMBINED, cfg.botCombinedNullRate, cfg.botCombinedMinEpochs, cfg.botCombinedMinHits),
-                owner.bernTest(AutomationSignals.USE_TIMER, cfg.botUseTimerNullRate, cfg.botUseTimerMinHits, cfg.botUseTimerMinHits)};
+                owner.bernTest(AutomationSignals.USE_TIMER, cfg.botUseTimerNullRate, cfg.botUseTimerMinHits, cfg.botUseTimerMinHits),
+                owner.bernTest(AutomationSignals.BRIDGE, cfg.botBridgeNullRate, cfg.botBridgeMinHits, cfg.botBridgeMinHits),
+                owner.bernTest(AutomationSignals.TOWER, cfg.botTowerNullRate, cfg.botTowerMinHits, cfg.botTowerMinHits)};
         boolean any = false;
         for (SubTest t : tests) any |= t.trials() > 0;
         if (!any) return Evaluation.NONE;
@@ -197,6 +211,7 @@ final class BotAnalyzer extends Analyzer {
             case AutomationSignals.INPUT_REPEAT -> "Repeated movement";
             case AutomationSignals.COMBINED -> "Combined";
             case AutomationSignals.USE_TIMER -> "Timed clicks";
+            case AutomationSignals.BRIDGE, AutomationSignals.TOWER -> "Scaffold";
             default -> "Bot";
         };
     }

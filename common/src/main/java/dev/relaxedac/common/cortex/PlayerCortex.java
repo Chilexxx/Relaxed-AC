@@ -176,6 +176,24 @@ public final class PlayerCortex {
         if (botOn()) bot.onBlockUse(clientTick, engine.wallMillis(), x, y, z);
     }
 
+    /** A right click was sent, on a block or in the air. Call before {@link #onPlacedCell} for the same click. */
+    public void onUseClick() {
+        if (botOn()) bot.onUseClick();
+    }
+
+    /**
+     * A block face was clicked: the cell behind it. {@code towerPhase}: height of the feet above the bottom of
+     * that cell while it is straight below the player in the air, else NaN.
+     */
+    public void onPlacedCell(long clientTick, int x, int y, int z, float towerPhase) {
+        if (botOn()) bot.onPlacedCell(clientTick, x, y, z, towerPhase);
+    }
+
+    /** Once per client tick: the block the player stands on ({@code standing} false in the air) and the sneak key. */
+    public void onStanding(long clientTick, boolean standing, int x, int y, int z, boolean sneaking) {
+        if (botOn()) bot.onStanding(clientTick, standing, x, y, z, sneaking);
+    }
+
     /** Once per client tick: the movement keys held (any stable bit encoding of forward/back/left/right/jump/sneak/sprint). */
     public void onMovementInput(int keys) {
         if (botOn()) bot.onInput(keys);

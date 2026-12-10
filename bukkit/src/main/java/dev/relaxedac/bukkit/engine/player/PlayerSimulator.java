@@ -7,7 +7,6 @@ import dev.relaxedac.bukkit.engine.math.Vec3d;
 import dev.relaxedac.bukkit.engine.physics.CollisionWorld;
 import dev.relaxedac.bukkit.engine.physics.Collisions;
 import dev.relaxedac.bukkit.engine.physics.Fluids;
-import dev.relaxedac.bukkit.engine.world.BlockView;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 import java.util.ArrayList;
@@ -352,12 +351,10 @@ public final class PlayerSimulator {
         double movementY = movement.y();
         if (env.levitation >= 0) {
             movementY += (0.05 * (env.levitation + 1) - movement.y()) * 0.2;
-        } else if (w.view().state(posBelow[0], posBelow[1], posBelow[2]) != BlockView.UNLOADED) {
-            movementY -= effectiveGravity();
-        } else if (b.y > env.worldMinY) {
-            movementY = -0.1;
         } else {
-            movementY = 0.0;
+            // LivingEntity.travelInAir asks level.hasChunkAt(posBelow) before applying gravity, and on the client
+            // that is always true (ClientLevel.hasChunk): a client falls normally through terrain it does not have yet
+            movementY -= effectiveGravity();
         }
         float airDragModifier = (float) env.airDragModifier;
         float airDrag = McMath.computeModifiedFriction(0.91F, airDragModifier);

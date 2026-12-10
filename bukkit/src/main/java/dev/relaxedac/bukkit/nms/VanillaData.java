@@ -237,8 +237,8 @@ public final class VanillaData {
 
     /** Item properties that matter to checks, per hotbar slot (0-8) and offhand (9). */
     public record ItemInfo(boolean empty, String id, float useSpeed, boolean useCanSprint, float riptide,
-                           Tool tool, AttackRange attackRange, boolean food, boolean usable, boolean piercing, ItemStack stack) {
-        public static final ItemInfo EMPTY = new ItemInfo(true, "minecraft:air", 0.2F, false, 0, null, null, false, false, false, ItemStack.EMPTY);
+                           Tool tool, AttackRange attackRange, boolean food, boolean usable, boolean piercing, ItemStack stack, int useDuration) {
+        public static final ItemInfo EMPTY = new ItemInfo(true, "minecraft:air", 0.2F, false, 0, null, null, false, false, false, ItemStack.EMPTY, 0);
     }
 
     public record Snapshot(ItemInfo[] hand, boolean canGlide, boolean leatherBoots, int food, long time) {
@@ -273,10 +273,11 @@ public final class VanillaData {
             riptide = EnchantmentHelper.getTridentSpinAttackStrength(s, sp);
         } catch (Throwable ignored) {
         }
-        boolean usable = s.getUseDuration(sp) > 0;
+        int useDuration = s.getUseDuration(sp);
+        boolean usable = useDuration > 0;
         return new ItemInfo(false, BuiltInRegistries.ITEM.getKey(s.getItem()).toString(), ue.speedMultiplier(), ue.canSprint(),
                 riptide, s.get(DataComponents.TOOL), s.get(DataComponents.ATTACK_RANGE), s.has(DataComponents.FOOD), usable,
-                s.has(DataComponents.PIERCING_WEAPON), s);
+                s.has(DataComponents.PIERCING_WEAPON), s, useDuration);
     }
 
     public static InteractionHand otherHand(InteractionHand h) {

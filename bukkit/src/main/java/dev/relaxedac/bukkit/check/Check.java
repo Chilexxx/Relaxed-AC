@@ -32,7 +32,15 @@ public abstract class Check {
         RacConfig.CheckConfig c = config();
         if (!c.enabled()) return false;
         if (player.bedrock() && c.bedrock() == RacConfig.BedrockPolicy.OFF) return false;
-        return !player.exempt();
+        return !player.exempt() && !player.allowances().bypasses(name);
+    }
+
+    /**
+     * Whether the player is allowed to do what a flag of this type describes (permissions: LuckPerms or
+     * any Bukkit permissions plugin). Allowed behaviour is never flagged, set back or cancelled.
+     */
+    public boolean allowed(String type) {
+        return player.allowances().allows(name, type);
     }
 
     /** Lenient mode for Bedrock players on checks whose policy is LENIENT. */
@@ -45,6 +53,7 @@ public abstract class Check {
      * caller should prevent the action (setback, cancel, rewrite).
      */
     public boolean flag(String type, double amount, String details) {
+        if (allowed(type)) return false;
         RacConfig.CheckConfig c = config();
         vl += amount;
         flags++;

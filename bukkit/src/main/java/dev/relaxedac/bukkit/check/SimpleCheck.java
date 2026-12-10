@@ -10,6 +10,7 @@ public final class SimpleCheck extends Check {
 
     /** Adds to the buffer and flags once it exceeds {@code limit}. Returns true if flagged. */
     public boolean buffered(double add, double limit, String type, double vl, String details) {
+        if (allowed(type)) return false;
         buffer += add;
         if (buffer > limit) {
             buffer = limit;

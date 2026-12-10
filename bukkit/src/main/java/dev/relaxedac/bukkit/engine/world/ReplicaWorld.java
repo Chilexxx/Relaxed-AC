@@ -24,6 +24,8 @@ public final class ReplicaWorld implements BlockView {
     private int unstableCount;
     /** Blocks the client changed on its own (placing, breaking, using doors): position -> action sequence. */
     private final Long2IntOpenHashMap clientPredicted = new Long2IntOpenHashMap();
+    /** The subset of {@link #clientPredicted} that came from placing / using an item on a block. */
+    private final Long2IntOpenHashMap clientPlaced = new Long2IntOpenHashMap();
     /** Set when a lookup hit a position with several in-flight changes (tick becomes uncertain). */
     public boolean unstableTouched;
     private int minSectionY;
@@ -44,6 +46,7 @@ public final class ReplicaWorld implements BlockView {
         inflight.clear();
         unstableCount = 0;
         clientPredicted.clear();
+        clientPlaced.clear();
         this.minSectionY = minY >> 4;
         this.sectionCount = Math.max(1, height >> 4);
     }
@@ -117,14 +120,32 @@ public final class ReplicaWorld implements BlockView {
         clientPredicted.put(posKey(x, y, z), sequence);
     }
 
+    /** A predicted placement / block use: the block itself may differ on the client until acknowledged. */
+    public void clientPredictPlace(int x, int y, int z, int sequence) {
+        long k = posKey(x, y, z);
+        clientPredicted.put(k, sequence);
+        clientPlaced.put(k, sequence);
+    }
+
     /** ClientboundBlockChangedAck(sequence) confirmed: predictions up to it are resolved. */
     public void ackPredictions(int sequence) {
         if (clientPredicted.isEmpty()) return;
         clientPredicted.values().removeIf(seq -> seq <= sequence);
+        if (!clientPlaced.isEmpty()) clientPlaced.values().removeIf(seq -> seq <= sequence);
     }
 
     public boolean predictedByClient(int x, int y, int z) {
         return !clientPredicted.isEmpty() && clientPredicted.containsKey(posKey(x, y, z));
+    }
+
+    /**
+     * Whether the block being mined may be a different one on the client: several server changes in flight,
+     * or the client placed / used something there itself. The client's own dig packets do not count: they
+     * only ever remove the block at the end.
+     */
+    public boolean unstableForDig(int x, int y, int z) {
+        long k = posKey(x, y, z);
+        return (unstableCount > 0 && inflight.get(k) >= 2) || (!clientPlaced.isEmpty() && clientPlaced.containsKey(k));
     }
 
     public boolean unstable(int x, int y, int z) {

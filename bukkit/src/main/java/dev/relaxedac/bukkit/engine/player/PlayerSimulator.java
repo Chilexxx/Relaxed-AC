@@ -1107,7 +1107,7 @@ public final class PlayerSimulator {
         double origY = b.delta.y();
         moveRelative(b.sprinting ? env.flySpeed * 2.0F : env.flySpeed, b.xxa, 0.0F, b.zza);
         b.setPos(b.x + b.delta.x(), b.y + b.delta.y(), b.z + b.delta.z());
-        b.delta = new Vec3d(b.delta.x() * 0.91F, origY * 0.6 * 0.98F, b.delta.z() * 0.91F);
+        b.delta = new Vec3d(b.delta.x() * 0.91F, origY * 0.6, b.delta.z() * 0.91F); // Player.travel: originalMovementY * 0.6
         b.onGround = false;
     }
 

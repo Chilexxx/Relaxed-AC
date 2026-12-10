@@ -35,6 +35,7 @@ public final class ServerHopCheck {
             long now = System.currentTimeMillis();
             int switches = s.recordSwitch(now, cfg.windowMillis());
             if (!cfg.enabled() || switches < cfg.switches()) return;
+            if (dev.relaxedac.velocity.perm.ProxyAllowances.allowed(player, "ServerHop")) return;
             if (now - s.lastAlertAt() > cfg.recentAlertMillis()) return;
             if (now - s.lastHopAlertAt() < cfg.recentAlertMillis()) return;
             s.lastHopAlertAt(now);

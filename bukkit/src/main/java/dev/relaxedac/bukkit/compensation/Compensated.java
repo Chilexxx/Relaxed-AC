@@ -125,5 +125,15 @@ public final class Compensated {
 
     public int pendingCount() { return changes.size(); }
 
+    /** Test trace: every pending change as label:pre/post with answered state. */
+    public String describePending() {
+        StringBuilder sb = new StringBuilder();
+        for (Change c : changes) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(c.label).append(latency.answered(c.pre) ? "[pre✓" : "[pre✗").append(latency.answered(c.post) ? " post✓]" : " post✗]");
+        }
+        return sb.toString();
+    }
+
     public void clear() { changes.clear(); }
 }

@@ -58,6 +58,7 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 s.sendMessage("§7 Ping §f" + rp.ping() + "ms §7(jitter " + rp.latency().jitterMillis() + "ms, " + rp.latency().pending()
                         + " in flight) §7Client §f" + (rp.clientLabel.isEmpty() ? rp.brand : rp.clientLabel));
                 s.sendMessage("§7 Movement: §f" + rp.movement().describe());
+                s.sendMessage("§7 Allowed by permission: §f" + rp.allowances().describe());
                 s.sendMessage(String.format(Locale.ROOT, "§7 World: §f%d chunks §7Entities: §f%d §7Timer excess: §f%.1f",
                         rp.world().loadedChunks(), rp.entities().size(), rp.timer().worstExcess()));
                 StringBuilder vl = new StringBuilder("§7 VL: ");
@@ -77,8 +78,9 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             case "exempt" -> {
                 RacPlayer rp = target(s, a);
                 if (rp == null) return true;
-                rp.setExempt(!rp.exempt());
-                s.sendMessage(P + rp.name + " is " + (rp.exempt() ? "§6exempt" : "§achecked again"));
+                rp.setExempt(!rp.manuallyExempt());
+                s.sendMessage(P + rp.name + " is " + (rp.exempt() ? "§6exempt" : "§achecked again")
+                        + (rp.exempt() && !rp.manuallyExempt() ? " §7(relaxedac.bypass permission)" : ""));
             }
             case "debug" -> {
                 RacPlayer rp = target(s, a);

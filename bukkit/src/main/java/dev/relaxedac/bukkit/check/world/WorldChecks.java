@@ -33,12 +33,27 @@ public final class WorldChecks {
     private final RacPlayer p;
     public final SimpleCheck fastBreak, nuker, interact, place;
 
-    // digging state (MultiPlayerGameMode)
+    // Digging state: a model of MultiPlayerGameMode. Its destroyBlockPos outlives the dig: with the button
+    // held, being back on that block (it grew back, a plugin restored it, the crosshair crossed air or an
+    // entity) continues in continueDestroyBlock and ends in a STOP without a new START.
+    private static final class Dig {
+        int x, y, z;
+        float progress;
+        int sinceTick;
+        /** The block was not certainly there (or certainly this block) for us when the dig started. */
+        boolean uncertain;
+        /** ABORT this tick: stopDestroyBlock resets the progress, a switch to another target does not. */
+        boolean abortPending;
+
+        boolean at(int bx, int by, int bz) { return x == bx && y == by && z == bz; }
+    }
+
+    /** Every block that can be the client's destroyBlockPos right now; [0] is the newest. */
+    private final List<Dig> digs = new ArrayList<>(4);
+    /** isDestroying is certainly true (for digs[0]). */
     private boolean digging;
-    private int digX, digY, digZ;
-    private int digStartTick;
-    private float progress;
-    private int lastStopTick = -100;
+    /** We saw at least one dig start (false right after a plugin reload). */
+    private boolean knowsDigs;
 
     // per tick
     private double eyeX, eyeY, eyeZ;
@@ -77,18 +92,72 @@ public final class WorldChecks {
         distinctDigs = 0;
         firstDigKey = Long.MIN_VALUE;
         placements = 0;
-        if (digging && tickIndex() > digStartTick) {
-            int state = solidState(digX, digY, digZ);
-            if (state >= 0 && VanillaData.isAir(state)) {
-                digging = false; // continueDestroyBlock stops on air without sending anything
+        for (int i = 0; i < digs.size(); i++) {
+            Dig d = digs.get(i);
+            if (d.abortPending) { // no START followed the ABORT: it was stopDestroyBlock
+                d.abortPending = false;
+                d.progress = 0.0F;
+            }
+            if (tickIndex() <= d.sinceTick) continue;
+            int state = solidState(d.x, d.y, d.z);
+            if (state < 0) {
+                d.uncertain = true;
+            } else if (VanillaData.isAir(state)) {
+                if (i == 0) digging = false; // continueDestroyBlock stops on air without sending anything
             } else {
-                progress += destroyStep(state);
+                // The client only adds progress while the button is held on the block; assuming it always
+                // does is the fastest it can be.
+                d.progress = Math.min(4.0F, d.progress + destroyStep(state, d.x, d.y, d.z));
             }
         }
     }
 
+    private Dig dig(int x, int y, int z) {
+        for (Dig d : digs) if (d.at(x, y, z)) return d;
+        return null;
+    }
+
+    /** MultiPlayerGameMode.startDestroyBlock outside creative. */
+    private void startDig(int x, int y, int z, int state, boolean keepOlder) {
+        knowsDigs = true;
+        boolean unknown = state < 0 || VanillaData.isAir(state);
+        // A START from a click (startAttack) is followed by continueAttack in the SAME tick, which already
+        // adds one step of progress; a START from holding on a new target is not. Both look identical on
+        // the wire, so assume the faster one: a legit player is never flagged.
+        float first = unknown ? 0.0F : destroyStepAt(state);
+        Dig d = new Dig();
+        d.x = x;
+        d.y = y;
+        d.z = z;
+        d.sinceTick = tickIndex();
+        d.progress = first;
+        d.uncertain = unknown || p.world().unstableForDig(x, y, z);
+        for (Dig o : digs) o.abortPending = false; // ABORT then START is a target switch: nothing is reset
+        if ((!unknown && first >= 1.0F) || keepOlder) {
+            // Broken at once: if the client agrees, its destroyBlockPos (and isDestroying) do not change.
+            digs.removeIf(o -> o.at(x, y, z));
+            digs.add(0, d);
+            while (digs.size() > 4) digs.remove(digs.size() - 1);
+            digging = false;
+        } else {
+            digs.clear();
+            digs.add(d);
+            digging = true;
+        }
+    }
+
+    /** The client is certainly inside a dig (isDestroying), on a block that is certainly there for it. */
+    private boolean certainlyDigging() {
+        if (!digging || digs.isEmpty()) return false;
+        Dig d = digs.get(0);
+        if (d.uncertain) return false;
+        int c = p.world().state(d.x, d.y, d.z);
+        return c >= 0 && !VanillaData.isAir(c) && !p.world().unstable(d.x, d.y, d.z)
+                && p.world().optimisticView().state(d.x, d.y, d.z) == c;
+    }
+
     /** Destroy progress of one tick, taking the most generous of the possible server states. */
-    private float destroyStep(int state) {
+    private float destroyStep(int state, int digX, int digY, int digZ) {
         PlayerBody b = p.movement().body;
         VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
         PlayerEnv env = p.compensated().env();
@@ -110,61 +179,65 @@ public final class WorldChecks {
     public boolean onAction(ServerboundPlayerActionPacket act, TickData tick) {
         BlockPos pos = act.getPos();
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        String trace = p.plugin().traceMovementPrefix;
+        if (trace != null && p.name.startsWith(trace)) {
+            Dig known = dig(x, y, z);
+            p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-dig] %s t=%d %s %d,%d,%d seq=%d digging=%s known=%d progress=%.3f state=%s",
+                    p.name, tickIndex(), act.getAction(), x, y, z, act.getSequence(), digging, digs.size(),
+                    known == null ? -1.0F : known.progress, VanillaData.blockName(solidState(x, y, z))));
+        }
         p.checks().badPackets.sequence(act.getSequence(), act.getAction().name());
         if (act.getSequence() > 0) p.world().clientPredict(x, y, z, act.getSequence());
         switch (act.getAction()) {
             case START_DESTROY_BLOCK -> {
                 tick.digPackets++;
+                PlayerEnv env = p.compensated().env();
+                PlayerEnv maybe = p.compensated().maybeEnv(p.compensated().uncertain());
+                boolean creative = env.instabuild;
+                boolean modeUncertain = maybe != null && maybe.instabuild != creative;
+                int state = solidState(x, y, z);
+                // the client's own state changed whether or not we let the packet through
+                if (!creative || modeUncertain) startDig(x, y, z, state, modeUncertain);
                 if (!p.checks().inventory.action("mining")) return false;
                 if (impossibleWhileUsing("mining")) return false;
                 long key = BlockPos.asLong(x, y, z);
                 if (firstDigKey == Long.MIN_VALUE) firstDigKey = key;
-                else if (key != firstDigKey && !p.compensated().env().instabuild) {
+                else if (key != firstDigKey && !creative && !nuker.allowed("Multi")) {
                     nuker.flag("Multi", 1.0, "started breaking two different blocks in one tick");
                     return false;
                 }
                 targets.add(new Target("dig", x, y, z, act.getDirection(), null, false));
-                if (p.compensated().env().instabuild) {
+                if (creative) {
                     digging = false;
                     return true;
-                }
-                int state = solidState(x, y, z);
-                float first = state < 0 ? 0 : destroyStepAt(state);
-                if (first >= 1.0F || state < 0 || VanillaData.isAir(state)) {
-                    digging = false; // instant break (or nothing there: the client sends START and stops)
-                } else {
-                    digging = true;
-                    digX = x;
-                    digY = y;
-                    digZ = z;
-                    digStartTick = tickIndex();
-                    // A START from a click (startAttack) is followed by continueAttack in the SAME tick, which
-                    // already adds one step of progress; a START from holding on a new target is not. Both look
-                    // identical on the wire, so assume the faster one: a legit player is never flagged.
-                    progress = first;
                 }
                 p.cortex().onDigStart(x, y, z, state);
                 return true;
             }
             case STOP_DESTROY_BLOCK -> {
                 tick.digPackets++;
+                // the client's state first: the break is predicted, progress starts over, the target is kept
+                Dig d = dig(x, y, z);
+                float progress = d == null ? 0.0F : d.progress;
+                int ticksTaken = d == null ? 0 : tickIndex() - d.sinceTick;
+                boolean uncertain = d != null && d.uncertain;
+                if (d != null) {
+                    if (d == digs.get(0)) digging = false;
+                    d.progress = 0.0F;
+                    d.sinceTick = tickIndex();
+                    d.uncertain = false;
+                    d.abortPending = false;
+                }
                 if (!p.checks().inventory.action("mining")) return false;
                 targets.add(new Target("dig", x, y, z, act.getDirection(), null, false));
                 if (p.compensated().env().instabuild) return true;
-                if (!digging) {
+                if (d == null) {
+                    if (!knowsDigs) return true; // we were not watching when it started (plugin reload)
                     nuker.flag("Stop", 1.0, "finished breaking a block it never started");
                     return false;
                 }
-                if (x != digX || y != digY || z != digZ) {
-                    nuker.flag("Stop", 1.0, "finished breaking a different block than it started");
-                    digging = false;
-                    return false;
-                }
-                digging = false;
-                lastStopTick = tickIndex();
-                int ticksTaken = tickIndex() - digStartTick;
                 int state = solidState(x, y, z);
-                if (progress < 1.0F - 1.0E-5F && !p.world().unstable(x, y, z)) {
+                if (progress < 1.0F - 1.0E-5F && !uncertain && !p.world().unstableForDig(x, y, z)) {
                     float perTick = Math.max(1.0E-6F, state < 0 ? 0.0F : destroyStepAt(state));
                     int needed = (int) Math.ceil(1.0 / perTick);
                     boolean cancel = fastBreak.flag("Progress", Math.min(5.0, (1.0F - progress) * 5.0F + 1.0F),
@@ -177,7 +250,19 @@ public final class WorldChecks {
                 return true;
             }
             case ABORT_DESTROY_BLOCK -> {
-                digging = false;
+                Dig d = dig(x, y, z);
+                if (d == null) {
+                    // MultiPlayerGameMode only ever aborts its destroyBlockPos. An abort for any other block
+                    // makes the vanilla server (and other anticheats) forget the dig while its STOP is still
+                    // accepted: the speed-mine "bypass". Drop it and keep judging the dig we know about.
+                    if (!digs.isEmpty() && !p.compensated().env().instabuild && !nuker.allowed("Abort")) {
+                        nuker.flag("Abort", 1.0, "aborted a block it is not breaking");
+                        return false;
+                    }
+                    return true;
+                }
+                d.abortPending = true;
+                if (d == digs.get(0)) digging = false;
                 return true;
             }
             case DROP_ITEM, DROP_ALL_ITEMS -> {
@@ -219,7 +304,8 @@ public final class WorldChecks {
     }
 
     private boolean impossibleWhileUsing(String what) {
-        if (p.movement().usingItem && p.movement().useUncertainTicks == 0 && p.strictMovement()) {
+        if (p.movement().usingItem && p.movement().useUncertainTicks == 0 && p.strictMovement()
+                && !p.checks().badPackets.allowed("Using")) {
             p.checks().badPackets.impossible("Using", what + " while using an item");
             return true;
         }
@@ -232,23 +318,21 @@ public final class WorldChecks {
         p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM_ON");
         if (!p.checks().inventory.action("placing/using a block")) return cancelPlace(use);
         if (impossibleWhileUsing("placing")) return cancelPlace(use);
-        if (digging && p.strictMovement()) {
-            int state = p.world().state(digX, digY, digZ);
-            if (state >= 0 && !VanillaData.isAir(state)) {
-                place.flag("WhileBreaking", 1.0, "placed while breaking a block");
-                return cancelPlace(use);
-            }
+        // Minecraft.startUseItem does nothing while gameMode.isDestroying()
+        if (p.strictMovement() && !place.allowed("WhileBreaking") && certainlyDigging()) {
+            place.flag("WhileBreaking", 1.0, "placed while breaking a block");
+            return cancelPlace(use);
         }
         for (Target t : targets) {
-            if (t.place && (t.x != pos.getX() || t.y != pos.getY() || t.z != pos.getZ() || t.face != hit.getDirection())) {
+            if (t.place && !place.allowed("Multi") && (t.x != pos.getX() || t.y != pos.getY() || t.z != pos.getZ() || t.face != hit.getDirection())) {
                 place.flag("Multi", 1.0, "two different placement targets in one tick");
                 return cancelPlace(use);
             }
         }
         placements++;
         BlockPos placed = pos.relative(hit.getDirection());
-        p.world().clientPredict(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
-        p.world().clientPredict(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
+        p.world().clientPredictPlace(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
+        p.world().clientPredictPlace(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
         targets.add(new Target("place", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true));
         p.cortex().onPlace(pos.getX(), pos.getY(), pos.getZ(), hit.getDirection().ordinal());
         return true;
@@ -263,9 +347,8 @@ public final class WorldChecks {
     public boolean onUseItem(ServerboundUseItemPacket use, TickData tick) {
         p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM");
         if (!p.checks().inventory.action("using an item")) return false;
-        if (digging && p.strictMovement()) {
-            int state = p.world().state(digX, digY, digZ);
-            if (state >= 0 && !VanillaData.isAir(state)) place.flag("WhileBreaking", 1.0, "used an item while breaking a block");
+        if (p.strictMovement() && !place.allowed("WhileBreaking") && certainlyDigging()) {
+            place.flag("WhileBreaking", 1.0, "used an item while breaking a block");
         }
         tick.useYaw = use.getYRot();
         tick.usePitch = use.getXRot();

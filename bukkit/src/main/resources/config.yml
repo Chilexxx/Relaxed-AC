@@ -47,6 +47,39 @@ debug: false
 # Worlds where nobody is checked
 exempt-worlds: []
 
+# ── Permission allowances (LuckPerms, or any permissions plugin) ─────────────────────────────────
+# Players who are ALLOWED to do something on your server are never flagged, set back or cancelled for
+# it. Grant one of these with LuckPerms (/lp user <name> permission set <node>, or on a group):
+#   relaxedac.bypass                     never checked at all
+#   relaxedac.bypass.<check>             one check off: simulation, envelope, groundspoof, timer, vehicle,
+#                                        badpackets, inventory, cortex, reach, hitbox, wallhit, multiaura,
+#                                        noswing, badattack, fastbreak, nuker, interact, place
+#   relaxedac.allow.<behaviour>          one behaviour allowed, whichever check would see it:
+#     movement (all of:) fly, speed, step, noslow, knockback, nofall, timer, vehicle, edgejump
+#     combat   (all of:) reach, killaura, criticals, autoclicker, aim
+#     world    (all of:) fastbreak, nuker, build, xray
+#     inventory, packets, autofish, bot, freecam
+# Below you can add permissions your OTHER plugins already use: anyone who has one of them is allowed
+# that behaviour too (example: everyone who may use /fly is never flagged for flying).
+# Changes apply instantly with LuckPerms, otherwise within refresh-seconds. Only permissions that are
+# explicitly granted count: being op alone never bypasses anything.
+permissions:
+  enabled: true
+  refresh-seconds: 5
+  # A player holding "*" (or relaxedac.*) has every node above. Keep this true so owners/admins with "*"
+  # are still checked; grant relaxedac.bypass explicitly AND set this to false if you want them exempt.
+  ignore-wildcard-permissions: true
+  allow:
+    fly:
+      - essentials.fly
+      - cmi.command.fly
+    speed:
+      - essentials.speed
+      - cmi.command.speed
+    # nofall: [ some.plugin.nofall ]
+    # fastbreak: [ mcmmo.ability.mining.superbreaker ]
+    # reach: [ some.plugin.longarms ]
+
 cortex:
   enabled: true
   calibration: true        # learn this server's normal behaviour before heuristics alert

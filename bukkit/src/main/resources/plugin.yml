@@ -5,7 +5,7 @@ api-version: "1.21"
 folia-supported: true
 description: Relaxed AC - 1:1 prediction anticheat with adaptive pattern detection
 authors: [Chilexxx]
-softdepend: [ViaVersion, floodgate, Geyser-Spigot, ClientGuard]
+softdepend: [ViaVersion, floodgate, Geyser-Spigot, ClientGuard, LuckPerms]
 commands:
   relaxedac:
     description: Relaxed AC commands
@@ -19,8 +19,41 @@ permissions:
     description: Receive flag alerts
     default: op
   relaxedac.exempt:
-    description: Never checked
+    description: Never checked (same as relaxedac.bypass)
     default: false
+  relaxedac.bypass:
+    description: Never checked. Per check relaxedac.bypass.<check>; per behaviour relaxedac.allow.<behaviour> (see config.yml)
+    default: false
+  relaxedac.allow.movement:
+    description: Allowed every movement behaviour (fly, speed, step, noslow, knockback, nofall, timer, vehicle, edgejump)
+    default: false
+    children:
+      relaxedac.allow.fly: true
+      relaxedac.allow.speed: true
+      relaxedac.allow.step: true
+      relaxedac.allow.noslow: true
+      relaxedac.allow.knockback: true
+      relaxedac.allow.nofall: true
+      relaxedac.allow.timer: true
+      relaxedac.allow.vehicle: true
+      relaxedac.allow.edgejump: true
+  relaxedac.allow.combat:
+    description: Allowed every combat behaviour (reach, killaura, criticals, autoclicker, aim)
+    default: false
+    children:
+      relaxedac.allow.reach: true
+      relaxedac.allow.killaura: true
+      relaxedac.allow.criticals: true
+      relaxedac.allow.autoclicker: true
+      relaxedac.allow.aim: true
+  relaxedac.allow.world:
+    description: Allowed every world behaviour (fastbreak, nuker, build, xray)
+    default: false
+    children:
+      relaxedac.allow.fastbreak: true
+      relaxedac.allow.nuker: true
+      relaxedac.allow.build: true
+      relaxedac.allow.xray: true
   relaxedac.verdict.self:
     description: Give a verdict on yourself (owners only)
     default: false

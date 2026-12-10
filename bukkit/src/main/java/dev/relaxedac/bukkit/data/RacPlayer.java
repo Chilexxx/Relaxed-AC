@@ -213,8 +213,26 @@ public final class RacPlayer {
     public void awaitProtocol(long millis) {
         strictPendingUntil = System.nanoTime() + millis * 1_000_000L;
     }
-    public boolean exempt() { return exempt; }
+    /** Exempt by /rac exempt, an exempt world, or the relaxedac.bypass permission. */
+    public boolean exempt() { return exempt || allowances.all(); }
+    /** The /rac exempt toggle (and exempt worlds) only. */
+    public boolean manuallyExempt() { return exempt; }
     public void setExempt(boolean e) { exempt = e; }
+
+    private volatile dev.relaxedac.bukkit.perm.Allowances allowances = dev.relaxedac.bukkit.perm.Allowances.NONE;
+
+    /** What this player is allowed to do (permissions; refreshed periodically and on LuckPerms changes). */
+    public dev.relaxedac.bukkit.perm.Allowances allowances() { return allowances; }
+
+    public void setAllowances(dev.relaxedac.bukkit.perm.Allowances a) {
+        dev.relaxedac.bukkit.perm.Allowances old = allowances;
+        allowances = a;
+        if (!old.equals(a) && plugin.config().debug) {
+            plugin.getLogger().info(name + " allowances: " + a.describe());
+        }
+    }
+
+    public boolean allows(dev.relaxedac.bukkit.perm.Behaviour b) { return allowances.allows(b); }
     public Latency latency() { return latency; }
     public Compensated compensated() { return compensated; }
     public EntityTracker entities() { return entities; }
@@ -577,7 +595,7 @@ public final class RacPlayer {
         if (pk instanceof ServerboundPlayerAbilitiesPacket ab) {
             bad.phase(BadPacketsCheck.PHASE_AISTEP, "abilities", passenger);
             boolean certain = compensated.uncertain().isEmpty();
-            if (ab.isFlying() && !compensated.env().mayfly) {
+            if (ab.isFlying() && !compensated.env().mayfly && !allows(dev.relaxedac.bukkit.perm.Behaviour.FLY)) {
                 PlayerEnv maybe = compensated.maybeEnv(compensated.uncertain());
                 if (maybe == null || !maybe.mayfly) {
                     bad.illegalFly();
@@ -945,6 +963,12 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundGameEventPacket ge && ge.getEvent() == ClientboundGameEventPacket.WIN_GAME) {
+            respawnExpected = true;
+            return;
+        }
+        // ServerPlayer.die sends this before the health 0 data (synced at the end of the tick); with immediate
+        // respawn the client answers it with a respawn request straight away (ClientPacketListener)
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundPlayerCombatKillPacket kill && kill.playerId() == entityId) {
             respawnExpected = true;
             return;
         }

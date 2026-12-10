@@ -1,6 +1,7 @@
 package dev.relaxedac.bukkit.compensation;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -29,14 +30,22 @@ public final class Latency {
     private long lastAnsweredSentNanos = System.nanoTime();
     private int outOfOrder;
 
+    /**
+     * Ids handed out but not written yet (a post-ping is deferred so every packet of a flush shares it).
+     * They are not answered: the client has not even been sent them.
+     */
+    private final IntOpenHashSet unwritten = new IntOpenHashSet();
+
     public int allocate() {
         int id = nextId--;
         if (nextId < -2_000_000_000) nextId = ID_START;
+        unwritten.add(id);
         return id;
     }
 
     /** Must be called right before the ping is written to the channel. */
     public void written(int id) {
+        unwritten.remove(id);
         inflight.addLast(new long[]{id, System.nanoTime()});
         lastWrittenId = id;
     }
@@ -57,6 +66,7 @@ public final class Latency {
     /** Whether the ping {@code id} (and therefore everything written before it) has been answered. */
     public boolean answered(int id) {
         if (id == Integer.MIN_VALUE) return true;
+        if (unwritten.contains(id)) return false;
         for (long[] p : inflight) if (p[0] == id) return false;
         return true;
     }

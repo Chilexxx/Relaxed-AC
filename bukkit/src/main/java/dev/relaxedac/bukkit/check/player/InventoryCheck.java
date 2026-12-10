@@ -210,6 +210,7 @@ public final class InventoryCheck extends Check {
     public boolean action(String what) {
         if (!settled()) return true;
         boolean xcarry = screen == Screen.PLAYER_INVENTORY && hasCarriedItems() && !player.compensated().env().instabuild;
+        if (allowed(xcarry ? "X-Carry" : "Action")) return true;
         violation(xcarry ? "X-Carry" : "Action", what + " with " + describe() + " open");
         if (xcarry && !forceCloseRequested) {
             forceCloseRequested = true;

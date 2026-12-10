@@ -141,6 +141,13 @@ public final class VehicleProcessor {
         double immediate = tolerant ? 0.25 : 0.03;
         double threshold = tolerant ? 0.4 : 0.02;
         if (grace > 0) grace--;
+        if (!uncertain && offset > 1.0E-4 && p.plugin().logVehicleOffsets) {
+            p.plugin().getLogger().info(String.format(Locale.ROOT,
+                    "[vehicle-offset] %s %s tick=%d off=%.6f d=(%.6f,%.6f,%.6f) pred=(%.5f,%.5f,%.5f) keys=%s%s%s%s%s%s ground=%s",
+                    p.name, kind.registryPath(), p.clientTicks(), offset, -dx, -dy, -dz, b.x, b.y, b.z,
+                    in.forward ? "F" : "", in.backward ? "B" : "", in.left ? "L" : "", in.right ? "R" : "",
+                    in.jump ? "J" : "", in.shift ? "S" : "", b.onGround));
+        }
         rememberInput();
 
         if (offset > tolerance && !uncertain && check.active()) {

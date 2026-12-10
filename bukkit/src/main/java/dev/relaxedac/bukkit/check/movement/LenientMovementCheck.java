@@ -41,7 +41,7 @@ public final class LenientMovementCheck extends Check {
             return;
         }
         PlayerEnv env = player.compensated().env();
-        if (env.mayfly || env.spectator || env.creative) {
+        if (env.mayfly || env.spectator || env.creative || player.allows(dev.relaxedac.bukkit.perm.Behaviour.FLY)) {
             reset(t);
             return;
         }

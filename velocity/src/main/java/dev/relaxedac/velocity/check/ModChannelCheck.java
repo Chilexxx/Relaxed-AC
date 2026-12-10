@@ -37,6 +37,7 @@ public final class ModChannelCheck {
             RelaxedConfig.ChannelCheck cfg = plugin.config().channels();
             Player player = event.getPlayer();
             if (!cfg.enabled() || plugin.bedrock().isBedrock(player.getUniqueId())) return;
+            if (dev.relaxedac.velocity.perm.ProxyAllowances.allowed(player, "ModChannels")) return;
             PlayerSession session = sessions.of(player);
             int seen = 0;
             for (ChannelIdentifier id : event.getChannels()) {

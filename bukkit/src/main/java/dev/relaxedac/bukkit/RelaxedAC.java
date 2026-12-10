@@ -72,6 +72,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private dev.relaxedac.bukkit.gui.HistoryMenus historyMenus;
     private dev.relaxedac.bukkit.gui.SettingsMenus settingsMenus;
     private ExecutorService io;
+    private dev.relaxedac.bukkit.perm.PermissionService permissions;
     private final Map<UUID, RacPlayer> players = new ConcurrentHashMap<>();
     private TaskScheduler.Cancellable ticker;
     private long tickCounter;
@@ -84,6 +85,9 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         reloadConfig();
         loadState();
         config = new RacConfig(getConfig());
+        logVehicleOffsets = getConfig().getBoolean("testing.log-vehicle-offsets", false);
+        String trace = getConfig().getString("testing.trace-movement", "");
+        traceMovementPrefix = trace == null || trace.isEmpty() ? null : trace;
         io = Executors.newFixedThreadPool(Math.max(1, config.workerThreads), r -> {
             Thread t = new Thread(r, "RelaxedAC-IO");
             t.setDaemon(true);
@@ -116,6 +120,9 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             }
         });
 
+        permissions = new dev.relaxedac.bukkit.perm.PermissionService(this);
+        permissions.load(getConfig());
+        permissions.registerNodes();
         historyMenus = new dev.relaxedac.bukkit.gui.HistoryMenus(this);
         settingsMenus = new dev.relaxedac.bukkit.gui.SettingsMenus(this);
         getServer().getPluginManager().registerEvents(this, this);
@@ -127,7 +134,10 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             cmd.setTabCompleter(rc);
         }
         // after every plugin is enabled: bind optional integrations
-        scheduler.runGlobal(() -> clientGuard.refresh());
+        scheduler.runGlobal(() -> {
+            clientGuard.refresh();
+            permissions.hookLuckPerms();
+        });
         for (Player p : Bukkit.getOnlinePlayers()) scheduler.runAtEntity(p, () -> inject(p, true));
         ticker = scheduler.repeatGlobal(this::tick, 1, 1);
 
@@ -175,10 +185,21 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         return cfg;
     }
 
+    /** Test servers: log every certain vehicle tick the simulator does not reproduce exactly. */
+    public volatile boolean logVehicleOffsets;
+    /** Test servers: per-tick movement trace for players whose name starts with this prefix. */
+    public volatile String traceMovementPrefix;
+
     public void reload() {
         reloadConfig();
         config = new RacConfig(getConfig());
+        logVehicleOffsets = getConfig().getBoolean("testing.log-vehicle-offsets", false);
+        String trace = getConfig().getString("testing.trace-movement", "");
+        traceMovementPrefix = trace == null || trace.isEmpty() ? null : trace;
         cortexEngine.reload(cortexConfig());
+        permissions.load(getConfig());
+        permissions.hookLuckPerms();
+        permissions.refreshAll();
         network.disable();
         network.enable();
         clientGuard.refresh();
@@ -200,6 +221,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     public XrayService xray() { return xray; }
     public dev.relaxedac.bukkit.gui.HistoryMenus historyMenus() { return historyMenus; }
     public dev.relaxedac.bukkit.gui.SettingsMenus settingsMenus() { return settingsMenus; }
+    public dev.relaxedac.bukkit.perm.PermissionService permissions() { return permissions; }
     public RacPlayer player(UUID uuid) { return players.get(uuid); }
     public Collection<RacPlayer> players() { return players.values(); }
 
@@ -279,7 +301,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         }
         RacPlayer rp = new RacPlayer(this, player, bedrock, strict, pc);
         if (network.active() && !forceStrict) rp.awaitProtocol(5000); // the proxy may be translating (ViaVersion on Velocity)
-        if (player.hasPermission("relaxedac.exempt")) rp.setExempt(true);
+        // permission allowances (LuckPerms / any permissions plugin); we are on the player's thread here
+        rp.setAllowances(permissions.compute(player));
         if (config.exemptWorlds.contains(player.getWorld().getName())) rp.setExempt(true);
         Channel ch = Nms.channel(player);
         if (ch == null) return;
@@ -372,6 +395,9 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
                 if (scheduler.isFolia()) scheduler.runAtEntity(p, () -> snapshot(rp));
                 else snapshot(rp);
             }
+            // permission allowances: every refresh-seconds, spread evenly over the ticks (3k players → a few per tick)
+            int period = permissions.refreshTicks();
+            if ((tickCounter + (rp.bukkit.getUniqueId().hashCode() & 0x7fffffff)) % period == 0) permissions.refresh(rp);
             if (tickCounter % 100 == 0 && clientGuard.present()) {
                 scheduler.runAtEntity(rp.bukkit, () -> {
                     ClientGuardBridge.Info info = clientGuard.info(rp.bukkit);

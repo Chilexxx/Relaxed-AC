@@ -17,6 +17,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import dev.relaxedac.bukkit.perm.Behaviour;
 import java.util.Set;
 
 /**
@@ -184,6 +185,10 @@ public final class MovementProcessor {
 
         long t0 = System.nanoTime();
         Compensated comp = p.compensated();
+        String trace = p.plugin().traceMovementPrefix;
+        boolean tracing = trace != null && p.name.startsWith(trace);
+        String pendingBefore = tracing ? comp.describePending() : null;
+        int altsBefore = alternates.size();
         comp.applyCertain(body, alternates);
         PlayerBody before = body.clone();
         List<Compensated.Change> uncertain = comp.uncertain();
@@ -224,6 +229,12 @@ public final class MovementProcessor {
             if (pc.offset < best.offset) best = pc;
         }
 
+        // Right after a stretch we did not simulate (spectator, vehicle, exemption, respawn...) the velocity
+        // the client carries is unknown: the estimate from positions is only approximate (spectator fly speed
+        // is changed client-side with the scroll wheel). These ticks are not judged; solve the velocity from
+        // the movement so the first judged tick starts from the client's real state.
+        if (graceTicks > 0) best = solved(best, d, base, env, envMaybe, uncertain);
+
         // Nothing explains the movement with the reported keys: brute-force the inputs (rare for legit
         // players; bounded for cheaters so it cannot be used to burn CPU).
         if (best.offset > 1.0E-3 && bruteForceCooldown-- <= 0) {
@@ -257,11 +268,32 @@ public final class MovementProcessor {
         if (graceTicks > 0) graceTicks--;
 
         double offset = best.offset;
+        if (tracing) {
+            p.plugin().getLogger().info(String.format(Locale.ROOT,
+                    "[trace] %s t=%d off=%.6f cand=%s start=%s alts=%d->%d unc=%s dims=%d d=(%.5f,%.5f,%.5f) v=(%.5f,%.5f,%.5f) pend=[%s]",
+                    p.name, p.clientTicks(), best.offset, best.label, best.start == body ? "main" : "alt", altsBefore, alternates.size(),
+                    uncertainTick, dims, d.x - lastX, d.y - lastY, d.z - lastZ, best.body.delta.x(), best.body.delta.y(),
+                    best.body.delta.z(), pendingBefore));
+        }
         double tolerance = p.strictMovement() ? TOLERANCE : TOLERANT_OFFSET;
-        if (offset <= tolerance || uncertainTick) {
+        // Allowed to fly (permission): whatever the player does off the ground is theirs to do. Walking on
+        // the ground is still judged, so a speed hack is caught unless speed is allowed too.
+        boolean flyAllowed = p.allows(Behaviour.FLY) && !(d.onGround && best.body.onGround);
+        String type = offset <= tolerance || uncertainTick || flyAllowed ? null : classify(best.body, d, best.mask);
+        if (type != null && p.checks().simulation.allowed(type)) type = null; // allowed by permission
+        if (type == null) {
+            // allowed movement that vanilla does not explain: carry on from the velocity it implies
+            if (offset > tolerance && !uncertainTick) {
+                if (d.hasPos) {
+                    best = solved(best, d, base, env, envMaybe, uncertain);
+                } else {
+                    // no position sent: the client did not move, whatever the prediction did
+                    best.body.setPos(lastX, lastY, lastZ);
+                    best.body.delta = Vec3d.ZERO;
+                }
+            }
             accept(best.body, d);
         } else {
-            String type = classify(best.body, d, best.mask);
             boolean setback = p.checks().simulation.handle(offset, type, best.label, d.hasPos);
             if (setback && allowSetback()) {
                 setback(best.body);
@@ -328,14 +360,40 @@ public final class MovementProcessor {
 
     private int pushersLastTick;
 
+    /**
+     * The same keys with the starting velocity the movement implies. Used on ticks that are accepted without
+     * being judged (grace, movement the player is allowed by permission): the next tick then starts from the
+     * client's real velocity instead of a prediction it did not follow.
+     */
+    private Candidate solved(Candidate best, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,
+                             List<Compensated.Change> uncertain) {
+        if (best.offset <= EXACT || !d.hasPos || best.label.startsWith("bruteforce")) return best;
+        Candidate sc = shifted(best, d, base, env, envMaybe, uncertain, 4.0, 4.0, "+solved");
+        if (sc.offset >= best.offset) return best;
+        Candidate again = shifted(sc, d, base, env, envMaybe, uncertain, 4.0, 4.0, "");
+        return again.offset < sc.offset ? again : sc;
+    }
+
     private Candidate pushed(Candidate ref, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,
                              List<Compensated.Change> uncertain, double limit) {
-        double px = McMath.clamp(d.x - ref.body.x, -limit, limit);
-        double pz = McMath.clamp(d.z - ref.body.z, -limit, limit);
+        return shifted(ref, d, base, env, envMaybe, uncertain, limit, 0.0, "+push");
+    }
+
+    /**
+     * Re-runs {@code ref} with its starting velocity shifted by the part of the movement it did not
+     * explain (clamped per axis). Without collisions the position is linear in the starting velocity, so
+     * one shift reproduces the movement exactly and the velocity carried into the next tick is the vanilla
+     * continuation of it.
+     */
+    private Candidate shifted(Candidate ref, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,
+                              List<Compensated.Change> uncertain, double limitH, double limitV, String suffix) {
+        double px = McMath.clamp(d.x - ref.body.x, -limitH, limitH);
+        double py = McMath.clamp(d.y - ref.body.y, -limitV, limitV);
+        double pz = McMath.clamp(d.z - ref.body.z, -limitH, limitH);
         PlayerBody start = ref.start.clone();
-        start.delta = start.delta.add(px, 0.0, pz);
+        start.delta = start.delta.add(px, py, pz);
         Candidate c = evaluate(start, d, base, ref.mask, env, envMaybe, uncertain);
-        return new Candidate(c.body, c.label + "+push", c.offset, c.uncertain, c.mask, c.env, c.input, start);
+        return new Candidate(c.body, c.label + suffix, c.offset, c.uncertain, c.mask, c.env, c.input, start);
     }
 
     private Candidate evaluate(PlayerBody start, TickData d, TickInput base, int mask, PlayerEnv env, PlayerEnv envMaybe,
@@ -481,7 +539,7 @@ public final class MovementProcessor {
         in.yRot = yaw;
         in.xRot = pitch;
         in.startFallFlying = d.startFallFlying;
-        in.flying = flyingClient && p.compensated().env().mayfly;
+        in.flying = flyingClient && (p.compensated().env().mayfly || p.allows(Behaviour.FLY));
         in.riptide = d.riptideRelease;
         return in;
     }

@@ -48,6 +48,7 @@ public final class ClientBrandCheck {
 
             RelaxedConfig.BrandCheck cfg = plugin.config().brand();
             if (!cfg.enabled() || plugin.bedrock().isBedrock(player.getUniqueId())) return;
+            if (dev.relaxedac.velocity.perm.ProxyAllowances.allowed(player, "ClientBrand")) return;
             Optional<String> hit = match(brand, cfg.blocklist());
             if (hit.isEmpty() || !session.flagOnce("brand:" + hit.get())) return;
 

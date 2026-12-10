@@ -78,7 +78,7 @@ public final class WorldChecks {
         firstDigKey = Long.MIN_VALUE;
         placements = 0;
         if (digging && tickIndex() > digStartTick) {
-            int state = p.world().state(digX, digY, digZ);
+            int state = solidState(digX, digY, digZ);
             if (state >= 0 && VanillaData.isAir(state)) {
                 digging = false; // continueDestroyBlock stops on air without sending anything
             } else {
@@ -127,7 +127,7 @@ public final class WorldChecks {
                     digging = false;
                     return true;
                 }
-                int state = p.world().state(x, y, z);
+                int state = solidState(x, y, z);
                 float first = state < 0 ? 0 : destroyStepAt(state);
                 if (first >= 1.0F || state < 0 || VanillaData.isAir(state)) {
                     digging = false; // instant break (or nothing there: the client sends START and stops)
@@ -137,7 +137,10 @@ public final class WorldChecks {
                     digY = y;
                     digZ = z;
                     digStartTick = tickIndex();
-                    progress = 0.0F;
+                    // A START from a click (startAttack) is followed by continueAttack in the SAME tick, which
+                    // already adds one step of progress; a START from holding on a new target is not. Both look
+                    // identical on the wire, so assume the faster one: a legit player is never flagged.
+                    progress = first;
                 }
                 p.cortex().onDigStart(x, y, z, state);
                 return true;
@@ -159,7 +162,7 @@ public final class WorldChecks {
                 digging = false;
                 lastStopTick = tickIndex();
                 int ticksTaken = tickIndex() - digStartTick;
-                int state = p.world().state(x, y, z);
+                int state = solidState(x, y, z);
                 if (progress < 1.0F - 1.0E-5F && !p.world().unstable(x, y, z)) {
                     float perTick = Math.max(1.0E-6F, state < 0 ? 0.0F : destroyStepAt(state));
                     int needed = (int) Math.ceil(1.0 / perTick);
@@ -194,6 +197,18 @@ public final class WorldChecks {
                 return true;
             }
         }
+    }
+
+    /**
+     * Block at a position as the client may have it: the confirmed state, or a pending server change
+     * (placed but not yet acknowledged) if that one is solid. Mining checks always take the solid one.
+     */
+    private int solidState(int x, int y, int z) {
+        int confirmed = p.world().state(x, y, z);
+        int pending = p.world().optimisticView().state(x, y, z);
+        if (confirmed >= 0 && !VanillaData.isAir(confirmed)) return confirmed;
+        if (pending >= 0 && !VanillaData.isAir(pending)) return pending;
+        return confirmed;
     }
 
     private float destroyStepAt(int state) {

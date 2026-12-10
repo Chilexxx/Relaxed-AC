@@ -1,0 +1,363 @@
+package dev.relaxedac.common.cortex;
+
+/**
+ * Signatures of pathing / macro clients (Baritone and anything that plays for the player). Every signal is a
+ * Bernoulli sub-test of the {@link Detector#BOT} detector: a trial is only counted in a situation where a
+ * human had the chance to behave differently, and a hit is something a hand on a mouse does not produce.
+ *
+ * <ul>
+ *   <li>{@link #JITTER} — the camera yaw twitches back and forth nearly every tick while the pitch never moves
+ *       (Baritone's per-tick random yaw offset; a mouse cannot move sideways that often without a single
+ *       vertical count, and a controller stick does not alternate direction tick by tick). While mining, where
+ *       people hold the camera still, the same twitching counts even though the pitch follows the targets.</li>
+ *   <li>{@link #AUTOWALK} — walking and turning for ten seconds without one pitch change (mouse players only:
+ *       needs a coherent sensitivity grid, so controllers are never tested).</li>
+ *   <li>{@link #LOCK} — digging starts with the crosshair exactly on the block centre or a face centre.</li>
+ *   <li>{@link #SNAP} — the whole re-aim between two different targets happens in a single tick.</li>
+ *   <li>{@link #ROT_REPEAT} — the rotation deltas repeat as an exact periodic sequence (macros, replays).</li>
+ *   <li>{@link #INPUT_REPEAT} — the movement keys repeat with tick-identical hold times (farm macros).</li>
+ *   <li>{@link #COMBINED} — several individually weak signs in the same minute: identical break or placement
+ *       intervals, a busy yaw with a frozen pitch, mostly centred digs, mostly one-tick re-aims.</li>
+ * </ul>
+ */
+final class AutomationSignals {
+    static final String JITTER = "bot.yawJitter", AUTOWALK = "bot.autoWalk", LOCK = "bot.targetLock",
+            SNAP = "bot.snap", ROT_REPEAT = "bot.rotationRepeat", INPUT_REPEAT = "bot.inputRepeat",
+            COMBINED = "bot.combined";
+
+    private static final int HISTORY = 64, REPEAT = 256, RUNS = 64;
+
+    private final PlayerCortex owner;
+    private final RotationTracker rt;
+
+    // ---- yaw jitter window
+    private int jTicks, jYaw, jSmallYaw, jPitch, jPairs, jFlips, jNear26, jClamped, jDig, jTarget;
+    private double jLastYawDelta;
+    // ---- auto-walk window
+    private int wTicks, wYaw, wPitch;
+    private double wAbsYaw;
+    // ---- rotation history (snaps)
+    private final float[] hYaw = new float[HISTORY], hPitch = new float[HISTORY];
+    private final boolean[] hBad = new boolean[HISTORY];
+    private long hTick = -1;
+    private long lastEventTick = Long.MIN_VALUE;
+    private long lastDigKey = Long.MIN_VALUE, lastPlaceKey = Long.MIN_VALUE;
+    private float lockYaw = Float.NaN, lockPitch = Float.NaN;
+    // ---- rotation repeat
+    private final float[] rYaw = new float[REPEAT], rPitch = new float[REPEAT];
+    private int rN;
+    // ---- input repeat
+    private final int[] runKeys = new int[RUNS], runLen = new int[RUNS];
+    private int runN, runsSinceCheck, curKeys = -1, curLen;
+    // ---- epoch (combined)
+    private int eTicks, eMoving, eYaw, ePitch, eDigs, eCentered, eSnapTrials, eSnapHits, eLockTrials, eLockHits;
+    private final int[] eBreakGaps = new int[64], ePlaceGaps = new int[64];
+    private int eBreakN, ePlaceN;
+    private long lastBreakTick = Long.MIN_VALUE, lastPlaceTick = Long.MIN_VALUE;
+
+    AutomationSignals(PlayerCortex owner, RotationTracker rt) {
+        this.owner = owner;
+        this.rt = rt;
+    }
+
+    private CortexConfig cfg() {
+        return owner.cfg();
+    }
+
+    private PlayerProfile profile() {
+        return owner.profile();
+    }
+
+    // ================================================================== per tick
+
+    /** After {@link RotationTracker#update} of this tick. Returns true if a trial was added. */
+    boolean onTick(long tick, int flags, boolean hasTarget) {
+        boolean vehicle = (flags & PlayerCortex.VEHICLE) != 0;
+        boolean eligible = rt.has && !rt.forced && rt.consecutive && !vehicle;
+        double dYaw = rt.yawDelta(), dPitch = rt.dPitch;
+        boolean moving = (flags & PlayerCortex.MOVING) != 0;
+        boolean added = false;
+
+        int slot = (int) Math.floorMod(tick, (long) HISTORY);
+        if (hTick >= 0 && tick - hTick > 1) {
+            // ticks without a rotation update are unknown: never part of a snap window
+            for (long t = Math.max(hTick + 1, tick - HISTORY + 1); t < tick; t++) hBad[(int) Math.floorMod(t, (long) HISTORY)] = true;
+        }
+        hYaw[slot] = (float) dYaw;
+        hPitch[slot] = (float) dPitch;
+        hBad[slot] = !eligible;
+        hTick = tick;
+
+        if (!eligible) {
+            jTicks = jYaw = jSmallYaw = jPitch = jPairs = jFlips = jNear26 = jClamped = jDig = jTarget = 0;
+            jLastYawDelta = 0;
+            rN = 0;
+        } else {
+            added |= jitterTick(dYaw, dPitch, (flags & PlayerCortex.DIGGING) != 0, hasTarget);
+            added |= walkTick(dYaw, dPitch, moving);
+            added |= repeatTick(dYaw, dPitch);
+            eTicks++;
+            if (moving) eMoving++;
+            if (dYaw != 0) eYaw++;
+            if (dPitch != 0) ePitch++;
+        }
+        if (eTicks >= cfg().botEpochTicks) added |= closeEpoch();
+        return added;
+    }
+
+    private boolean jitterTick(double dYaw, double dPitch, boolean digging, boolean hasTarget) {
+        CortexConfig cfg = cfg();
+        jTicks++;
+        if (digging) jDig++;
+        if (hasTarget) jTarget++;
+        if (dPitch != 0) jPitch++;
+        if (Math.abs(rt.lastPitch) >= 89.9f) jClamped++;
+        if (Math.abs(rt.lastPitch - 26.0f) <= 0.35f) jNear26++;
+        if (dYaw != 0) {
+            jYaw++;
+            if (Math.abs(dYaw) <= cfg.botJitterMaxDeg) jSmallYaw++;
+            if (jLastYawDelta != 0) {
+                jPairs++;
+                if ((dYaw > 0) != (jLastYawDelta > 0)) jFlips++;
+            }
+        }
+        jLastYawDelta = dYaw;
+        if (jTicks < cfg.botJitterWindowTicks) return false;
+        boolean trial = jSmallYaw >= cfg.botJitterMinYawTicks && jClamped == 0;
+        if (trial) {
+            boolean frozen = jPitch <= 2 && jPairs >= cfg.botJitterMinYawTicks / 2 && jFlips >= cfg.botJitterMinFlipShare * jPairs;
+            // mining, no entity anywhere near the crosshair: the yaw changes in nearly every tick and keeps reversing
+            boolean mining = jTarget == 0 && jDig >= jTicks / 5 && jYaw >= cfg.botJitterBusyShare * jTicks
+                    && jFlips >= cfg.botJitterBusyFlipShare * jPairs && jPitch <= 0.45 * jYaw;
+            profile().bern(JITTER).add(frozen || mining);
+            if (frozen) owner.observePlayer("bot.traversePitch", jNear26 >= jTicks * 0.8 ? 1 : 0);
+        }
+        jTicks = jYaw = jSmallYaw = jPitch = jPairs = jFlips = jNear26 = jClamped = jDig = jTarget = 0;
+        return trial;
+    }
+
+    private boolean walkTick(double dYaw, double dPitch, boolean moving) {
+        if (!moving || Math.abs(rt.lastPitch) >= 89.9f) return false;
+        CortexConfig cfg = cfg();
+        wTicks++;
+        if (dYaw != 0) {
+            wYaw++;
+            wAbsYaw += Math.abs(dYaw);
+        }
+        if (dPitch != 0) wPitch++;
+        if (wTicks < cfg.botWalkWindowTicks) return false;
+        // mouse players only: a controller stick moved sideways leaves the pitch untouched by design
+        boolean trial = rt.coherent && wYaw >= cfg.botWalkMinYawTicks && wAbsYaw >= cfg.botWalkMinYawDeg;
+        if (trial) profile().bern(AUTOWALK).add(wPitch == 0);
+        wTicks = wYaw = wPitch = 0;
+        wAbsYaw = 0;
+        return trial;
+    }
+
+    // ================================================================== repeated rotation
+
+    private boolean repeatTick(double dYaw, double dPitch) {
+        rYaw[rN] = (float) dYaw;
+        rPitch[rN] = (float) dPitch;
+        if (++rN < REPEAT) return false;
+        rN = 0;
+        int active = 0;
+        for (int i = 0; i < REPEAT; i++) if (rYaw[i] != 0 || rPitch[i] != 0) active++;
+        if (active < cfg().botRepeatMinActiveTicks) return false;
+        profile().bern(ROT_REPEAT).add(periodic(rYaw, rPitch, REPEAT));
+        return true;
+    }
+
+    /**
+     * True if the delta sequence is an exact repetition of a period of 2..64 ticks in which the camera goes back
+     * and forth (a constant pan or spin is not counted: held sticks and keyboard-look mods do that).
+     */
+    static boolean periodic(float[] yaw, float[] pitch, int n) {
+        final float tol = 2.0e-3f;
+        for (int p = 2; p <= 64; p++) {
+            int mismatches = 0;
+            for (int i = p; i < n && mismatches <= 4; i++) {
+                if (Math.abs(yaw[i] - yaw[i - p]) > tol || Math.abs(pitch[i] - pitch[i - p]) > tol) mismatches++;
+            }
+            if (mismatches > 4) continue;
+            boolean yawPos = false, yawNeg = false, pitchPos = false, pitchNeg = false;
+            for (int i = n - p; i < n; i++) {
+                if (yaw[i] > tol) yawPos = true;
+                else if (yaw[i] < -tol) yawNeg = true;
+                if (pitch[i] > tol) pitchPos = true;
+                else if (pitch[i] < -tol) pitchNeg = true;
+            }
+            if ((yawPos && yawNeg) || (pitchPos && pitchNeg)) return true;
+        }
+        return false;
+    }
+
+    // ================================================================== repeated input
+
+    /** Movement keys held this tick (bit set; any stable encoding). Returns true if a trial was added. */
+    boolean onInput(int keys) {
+        if (keys == curKeys) {
+            curLen++;
+            return false;
+        }
+        boolean added = false;
+        if (curKeys >= 0) {
+            if (runN == RUNS) {
+                System.arraycopy(runKeys, 1, runKeys, 0, RUNS - 1);
+                System.arraycopy(runLen, 1, runLen, 0, RUNS - 1);
+                runN--;
+            }
+            runKeys[runN] = curKeys;
+            runLen[runN] = curLen;
+            runN++;
+            if (++runsSinceCheck >= 8 && runN >= 16) {
+                runsSinceCheck = 0;
+                profile().bern(INPUT_REPEAT).add(inputPeriodic());
+                added = true;
+            }
+        }
+        curKeys = keys;
+        curLen = 1;
+        return added;
+    }
+
+    /** The newest runs are four exact repetitions of a 2..12-run cycle that lasts long enough to be deliberate. */
+    private boolean inputPeriodic() {
+        CortexConfig cfg = cfg();
+        for (int p = 2; p <= 12 && 4 * p <= runN; p++) {
+            boolean same = true;
+            int ticks = 0, longest = 0;
+            for (int i = runN - 3 * p; i < runN && same; i++) {
+                same = runKeys[i] == runKeys[i - p] && runLen[i] == runLen[i - p];
+            }
+            if (!same) continue;
+            for (int i = runN - 4 * p; i < runN; i++) {
+                ticks += runLen[i];
+                longest = Math.max(longest, runLen[i]);
+            }
+            if (ticks >= cfg.botInputMinTicks && longest >= cfg.botInputMinRunTicks) return true;
+        }
+        return false;
+    }
+
+    // ================================================================== interactions
+
+    /**
+     * Digging started. {@code canonYawError}/{@code canonPitchError}: rotation error to the nearest canonical aim
+     * point (block centre or a face centre), NaN if unknown; {@code centerError}: angle to the block centre.
+     */
+    boolean onDigStart(long tick, int x, int y, int z, float canonYawError, float canonPitchError, float centerError) {
+        CortexConfig cfg = cfg();
+        boolean added = false;
+        long key = key(x, y, z);
+        if (!Float.isNaN(centerError)) {
+            eDigs++;
+            if (centerError <= cfg.botEpochCenterDeg) eCentered++;
+        }
+        boolean newRotation = rt.lastYaw != lockYaw || rt.lastPitch != lockPitch;
+        if (!Float.isNaN(canonPitchError) && !Float.isNaN(canonYawError) && newRotation && Math.abs(rt.lastPitch) < 85f) {
+            double tol = Math.max(cfg.botLockPitchDeg, rt.coherent ? rt.step * 0.55 : 0);
+            boolean hit = Math.abs(canonPitchError) <= tol && Math.abs(canonYawError) <= cfg.botLockYawDeg;
+            profile().bern(LOCK).add(hit);
+            eLockTrials++;
+            if (hit) eLockHits++;
+            lockYaw = rt.lastYaw;
+            lockPitch = rt.lastPitch;
+            added = true;
+        }
+        if (key != lastDigKey) added |= snapTrial(tick);
+        lastDigKey = key;
+        lastEventTick = tick;
+        return added;
+    }
+
+    boolean onDigFinish(long tick) {
+        if (lastBreakTick != Long.MIN_VALUE) {
+            long gap = tick - lastBreakTick;
+            if (gap > 0 && gap <= 200 && eBreakN < eBreakGaps.length) eBreakGaps[eBreakN++] = (int) gap;
+        }
+        lastBreakTick = tick;
+        lastEventTick = tick;
+        return false;
+    }
+
+    boolean onPlace(long tick, int x, int y, int z, int face) {
+        if (lastPlaceTick != Long.MIN_VALUE) {
+            long gap = tick - lastPlaceTick;
+            if (gap > 0 && gap <= 100 && ePlaceN < ePlaceGaps.length) ePlaceGaps[ePlaceN++] = (int) gap;
+        }
+        lastPlaceTick = tick;
+        long key = key(x, y, z) * 6 + face;
+        boolean added = key != lastPlaceKey && snapTrial(tick);
+        lastPlaceKey = key;
+        lastEventTick = tick;
+        return added;
+    }
+
+    /**
+     * The re-aim since the previous interaction (at most 20 ticks ago). A trial needs a real change of aim; a hit
+     * is a change that took exactly one tick, with nothing but sub-jitter yaw noise around it.
+     */
+    private boolean snapTrial(long tick) {
+        CortexConfig cfg = cfg();
+        if (lastEventTick == Long.MIN_VALUE || hTick < 0) return false;
+        long from = Math.max(lastEventTick, tick - 20);
+        // rotation of the current tick has not arrived yet: the window ends at the last known tick
+        long to = Math.min(hTick, tick);
+        if (to - from < 1 || to - from > 20) return false;
+        double sumYaw = 0, sumPitch = 0;
+        int moves = 0;
+        for (long t = from + 1; t <= to; t++) {
+            int i = (int) Math.floorMod(t, (long) HISTORY);
+            if (hBad[i]) return false;
+            sumYaw += hYaw[i];
+            sumPitch += hPitch[i];
+            if (hPitch[i] != 0 || Math.abs(hYaw[i]) > cfg.botJitterMaxDeg) moves++;
+        }
+        if (Math.hypot(RotationTracker.wrap(sumYaw), sumPitch) < cfg.botSnapMinDeg) return false;
+        boolean hit = moves <= 1;
+        profile().bern(SNAP).add(hit);
+        eSnapTrials++;
+        if (hit) eSnapHits++;
+        return true;
+    }
+
+    private static long key(int x, int y, int z) {
+        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | (y & 0xFFF);
+    }
+
+    // ================================================================== combined
+
+    private boolean closeEpoch() {
+        CortexConfig cfg = cfg();
+        double breakMode = modeShare(eBreakGaps, eBreakN), placeMode = modeShare(ePlaceGaps, ePlaceN);
+        if (eBreakN >= 10) owner.observePlayer("bot.breakTiming", breakMode);
+        if (ePlaceN >= 10) owner.observePlayer("bot.placeTiming", placeMode);
+        boolean active = eBreakN + ePlaceN + eDigs >= 10 || eMoving >= eTicks / 2;
+        if (active) {
+            int signs = 0;
+            if (eBreakN >= 10 && breakMode >= cfg.botEpochTimingShare) signs++;
+            if (ePlaceN >= 10 && placeMode >= cfg.botEpochTimingShare) signs++;
+            if (eYaw >= 100 && (ePitch <= eYaw / 10 || (eYaw >= eTicks / 2 && ePitch <= 0.45 * eYaw))) signs++;
+            if (eDigs >= 8 && eCentered * 2 >= eDigs) signs++;
+            if (eSnapTrials >= 6 && eSnapHits * 2 >= eSnapTrials) signs++;
+            if (eLockTrials >= 8 && eLockHits * 10 >= eLockTrials) signs++;
+            profile().bern(COMBINED).add(signs >= cfg.botEpochMinSigns);
+        }
+        eTicks = eMoving = eYaw = ePitch = eDigs = eCentered = eSnapTrials = eSnapHits = eLockTrials = eLockHits = 0;
+        eBreakN = ePlaceN = 0;
+        return active;
+    }
+
+    /** Share of the most common value. */
+    private static double modeShare(int[] v, int n) {
+        if (n == 0) return 0;
+        int best = 0;
+        for (int i = 0; i < n; i++) {
+            int c = 0;
+            for (int k = 0; k < n; k++) if (v[k] == v[i]) c++;
+            best = Math.max(best, c);
+        }
+        return (double) best / n;
+    }
+}

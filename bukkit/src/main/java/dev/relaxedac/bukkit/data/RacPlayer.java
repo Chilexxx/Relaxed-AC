@@ -620,6 +620,7 @@ public final class RacPlayer {
         }
         if (pk instanceof ServerboundSetCarriedItemPacket slot) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "slot change", passenger);
+            bad.onSlotChange();
             int s = slot.getSlot();
             if (s < 0 || s > 8) {
                 bad.invalidSlot(s);
@@ -638,6 +639,7 @@ public final class RacPlayer {
         if (pk instanceof ServerboundPlayerActionPacket act) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "block action", passenger);
             if (act.getAction() == ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM) {
+                bad.onInteraction();
                 tick.releasedItem = true;
                 movement.usingItem = false;
                 movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
@@ -662,6 +664,7 @@ public final class RacPlayer {
         }
         if (pk instanceof ServerboundUseItemPacket use) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "use item", passenger);
+            bad.onInteraction();
             tick.usedItem = true;
             VanillaData.ItemInfo info = snapshot.slot(use.getHand() == InteractionHand.MAIN_HAND ? heldSlot : 9);
             if (info.usable()) {
@@ -677,16 +680,19 @@ public final class RacPlayer {
         }
         if (pk instanceof ServerboundUseItemOnPacket useOn) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "use item on", passenger);
+            bad.onInteraction();
             tick.placePackets++;
             return checks.world.onUseItemOn(useOn, tick) ? pk : null;
         }
         if (pk instanceof ServerboundAttackPacket atk) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "attack", passenger);
+            bad.onInteraction();
             tick.attacks++;
             return checks.combat.onAttack(atk.entityId(), tick) ? pk : null;
         }
         if (pk instanceof ServerboundInteractPacket it) {
             bad.phase(BadPacketsCheck.PHASE_ACTION, "interact", passenger);
+            bad.onInteraction();
             return checks.combat.onInteract(it, tick) ? pk : null;
         }
         if (pk instanceof ServerboundSwingPacket) {

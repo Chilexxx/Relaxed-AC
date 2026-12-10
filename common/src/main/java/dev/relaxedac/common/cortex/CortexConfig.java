@@ -172,6 +172,55 @@ public final class CortexConfig implements Cloneable {
     public double botCenterNullRate = 0.08;
     public int botMinDigs = 60;
     public int botMinHits = 15;
+    /** Yaw jitter: window length, yaw-change ticks a window needs, largest delta that counts as jitter. */
+    public int botJitterWindowTicks = 100;
+    public int botJitterMinYawTicks = 40;
+    public double botJitterMaxDeg = 2.5;
+    /** Share of consecutive yaw changes that reverse direction (random noise: 2/3, tracking a target: under 0.2). */
+    public double botJitterMinFlipShare = 0.4;
+    /** While mining: share of ticks with a yaw change, and share of those changes that reverse direction. */
+    public double botJitterBusyShare = 0.85;
+    public double botJitterBusyFlipShare = 0.3;
+    public double botJitterNullRate = 0.01;
+    public int botJitterMinWindows = 20;
+    public int botJitterMinHits = 10;
+    /** Auto-walk: moving ticks per window and the turning it must contain to be a trial. */
+    public int botWalkWindowTicks = 200;
+    public int botWalkMinYawTicks = 6;
+    public double botWalkMinYawDeg = 20;
+    public double botWalkNullRate = 0.03;
+    public int botWalkMinWindows = 30;
+    public int botWalkMinHits = 12;
+    /** Target lock: pitch/yaw error to the block centre or a face centre when digging starts. */
+    public double botLockPitchDeg = 0.1;
+    public double botLockYawDeg = 1.25;
+    public double botLockNullRate = 0.03;
+    public int botLockMinDigs = 40;
+    public int botLockMinHits = 12;
+    /** Snap: smallest re-aim between two targets that is tested. */
+    public double botSnapMinDeg = 15;
+    public double botSnapNullRate = 0.08;
+    public int botSnapMinTrials = 40;
+    public int botSnapMinHits = 15;
+    /** Repeated rotation: ticks with rotation a 256-tick window needs. */
+    public int botRepeatMinActiveTicks = 48;
+    public double botRepeatNullRate = 0.002;
+    public int botRepeatMinWindows = 6;
+    public int botRepeatMinHits = 4;
+    /** Repeated input: ticks four cycles must span and the longest key hold in a cycle. */
+    public int botInputMinTicks = 160;
+    public int botInputMinRunTicks = 6;
+    public double botInputNullRate = 0.003;
+    public int botInputMinTrials = 10;
+    public int botInputMinHits = 5;
+    /** Combined: epoch length, weak signs needed in one epoch, share of identical intervals, centred-dig angle. */
+    public int botEpochTicks = 1200;
+    public int botEpochMinSigns = 3;
+    public double botEpochTimingShare = 0.7;
+    public double botEpochCenterDeg = 1.5;
+    public double botCombinedNullRate = 0.01;
+    public int botCombinedMinEpochs = 15;
+    public int botCombinedMinHits = 8;
 
     // ---------------------------------------------------------------- edge jump
     /** Composite null: a human jumps at the very last tick in at most this fraction of edge jumps. */

@@ -198,6 +198,10 @@ public final class WorldChecks {
                 int state = solidState(x, y, z);
                 // the client's own state changed whether or not we let the packet through
                 if (!creative || modeUncertain) startDig(x, y, z, state, modeUncertain);
+                // creative and instant breaks remove the block on the client right away
+                if (act.getSequence() > 0 && (creative || (state >= 0 && !VanillaData.isAir(state) && destroyStepAt(state) >= 1.0F))) {
+                    p.world().predictBreak(x, y, z, act.getSequence());
+                }
                 if (!p.checks().inventory.action("mining")) return false;
                 if (impossibleWhileUsing("mining")) return false;
                 long key = BlockPos.asLong(x, y, z);
@@ -221,6 +225,7 @@ public final class WorldChecks {
                 float progress = d == null ? 0.0F : d.progress;
                 int ticksTaken = d == null ? 0 : tickIndex() - d.sinceTick;
                 boolean uncertain = d != null && d.uncertain;
+                if (d != null && act.getSequence() > 0) p.world().predictBreak(x, y, z, act.getSequence());
                 if (d != null) {
                     if (d == digs.get(0)) digging = false;
                     d.progress = 0.0F;

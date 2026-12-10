@@ -29,7 +29,11 @@ public final class CortexBridge {
     private long lastTargetTick = -1000;
     private int stationaryTicks;
     private double sx, sy, sz;
+    /** Position one tick earlier (pathing clients aim from where they stood before this tick's move). */
+    private double px, py, pz;
     private boolean forcedRotation;
+    private java.io.Writer trace;
+    private boolean traceChecked;
 
     public CortexBridge(RacPlayer p, PlayerCortex pc) {
         this.p = p;
@@ -58,16 +62,85 @@ public final class CortexBridge {
         digging = true;
         digStartNanos = System.nanoTime();
         digCenterError = (float) angleTo(x + 0.5, y + 0.5, z + 0.5);
+        double[] canon = canonicalError(x, y, z);
+        pc.onDigStart(tick(), x, y, z, (float) canon[0], (float) canon[1], digCenterError);
+        trace("D %d %d %d %d %.5f %.5f %.5f", tick(), x, y, z, canon[0], canon[1], digCenterError);
         interaction(Interaction.Kind.BLOCK_BREAK_START, x, y, z);
     }
 
     public void onDigFinish(int x, int y, int z, int state, int ticks, boolean legit) {
         digging = false;
+        if (!on()) return;
+        pc.onDigFinish(tick());
+        trace("F %d", tick());
     }
 
     public void onPlace(int x, int y, int z, int face) {
         if (!on()) return;
+        pc.onPlace(tick(), x, y, z, face);
+        trace("P %d %d %d %d %d", tick(), x, y, z, face);
         interaction(Interaction.Kind.BLOCK_PLACE, x, y, z);
+    }
+
+    /**
+     * {yaw error, pitch error} to the block's best "canonical" aim point: its centre or a face centre, seen from
+     * the eye of this tick or of the previous one. Pathing clients compute the rotation to exactly such a point.
+     */
+    private double[] canonicalError(int x, int y, int z) {
+        double[] best = {Double.NaN, Double.NaN};
+        double bestScore = Double.MAX_VALUE;
+        double eye = eyeY() - p.movement().lastY;
+        for (int e = 0; e < 2; e++) {
+            double ex = e == 0 ? sx : px, ey = (e == 0 ? sy : py) + eye, ez = e == 0 ? sz : pz;
+            if (e == 1 && ex == sx && ey - eye == sy && ez == sz) break;
+            for (int i = 0; i < 7; i++) {
+                double tx = x + (i == 5 ? 0 : i == 6 ? 1 : 0.5), ty = y + (i == 1 ? 0 : i == 2 ? 1 : 0.5),
+                        tz = z + (i == 3 ? 0 : i == 4 ? 1 : 0.5);
+                double dx = tx - ex, dy = ty - ey, dz = tz - ez;
+                double h = Math.sqrt(dx * dx + dz * dz);
+                if (h < 1.0E-4) continue;
+                double yawErr = MovementProcessor.wrap(Math.toDegrees(Math.atan2(dz, dx)) - 90.0 - p.movement().yaw);
+                double pitchErr = -Math.toDegrees(Math.atan2(dy, h)) - p.movement().pitch;
+                double score = Math.max(Math.abs(pitchErr) / 0.1, Math.abs(yawErr) / 1.25);
+                if (score < bestScore) {
+                    bestScore = score;
+                    best[0] = yawErr;
+                    best[1] = pitchErr;
+                }
+            }
+        }
+        return best;
+    }
+
+    private void trace(String format, Object... args) {
+        if (!traceChecked) {
+            traceChecked = true;
+            String prefix = p.plugin().traceMovementPrefix;
+            if (prefix != null && p.name.startsWith(prefix)) {
+                try {
+                    java.nio.file.Path dir = p.plugin().getDataFolder().toPath().resolve("cortex-trace");
+                    java.nio.file.Files.createDirectories(dir);
+                    trace = java.nio.file.Files.newBufferedWriter(dir.resolve(p.name + ".log"));
+                } catch (java.io.IOException ignored) {
+                }
+            }
+        }
+        if (trace == null) return;
+        try {
+            trace.write(String.format(java.util.Locale.ROOT, format, args));
+            trace.write('\n');
+        } catch (java.io.IOException e) {
+            trace = null;
+        }
+    }
+
+    public void close() {
+        if (trace == null) return;
+        try {
+            trace.close();
+        } catch (java.io.IOException ignored) {
+        }
+        trace = null;
     }
 
     public void onHiddenInteraction(int x, int y, int z) {
@@ -128,14 +201,25 @@ public final class CortexBridge {
         MovementProcessor m = p.movement();
         if (Math.abs(m.lastX - sx) + Math.abs(m.lastY - sy) + Math.abs(m.lastZ - sz) < 1.0E-6) stationaryTicks++;
         else stationaryTicks = 0;
+        boolean moved = Math.abs(m.lastX - sx) + Math.abs(m.lastZ - sz) > 1.0E-4;
+        px = sx;
+        py = sy;
+        pz = sz;
         sx = m.lastX;
         sy = m.lastY;
         sz = m.lastZ;
+        // an aborted dig ends without a finish: follow the dig state machine, not only our own events
+        digging &= p.checks().world.digging();
         int flags = 0;
         if (forcedRotation) flags |= PlayerCortex.FORCED;
         if (digging) flags |= PlayerCortex.DIGGING;
         if (p.vehicleId() >= 0) flags |= PlayerCortex.VEHICLE;
+        if (moved) flags |= PlayerCortex.MOVING;
         forcedRotation = false;
+        int keys = (m.kForward ? 1 : 0) | (m.kBackward ? 2 : 0) | (m.kLeft ? 4 : 0) | (m.kRight ? 8 : 0)
+                | (m.kJump ? 16 : 0) | (m.kShift ? 32 : 0) | (m.kSprint ? 64 : 0);
+        pc.onMovementInput(keys);
+        trace("R %d %s %s %d %d", tick(), Float.toString(m.yaw), Float.toString(m.pitch), flags, keys);
         EntityTracker.Tracked target = selectTarget();
         if (target == null) {
             pc.onRotation(tick(), m.yaw, m.pitch, flags);
@@ -173,6 +257,13 @@ public final class CortexBridge {
     public void everySecond() {
         if (!on()) return;
         for (Finding f : pc.drainFindings()) p.checks().cortex.onFinding(f);
+        if (trace != null) {
+            try {
+                trace.flush();
+            } catch (java.io.IOException e) {
+                trace = null;
+            }
+        }
         XrayTrialPlan plan = pc.pollXrayPlan(System.nanoTime());
         if (plan != null) p.plugin().xray().fill(p, plan);
     }

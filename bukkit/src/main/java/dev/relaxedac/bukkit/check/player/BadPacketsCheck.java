@@ -21,6 +21,7 @@ public final class BadPacketsCheck extends Check {
     // per tick
     private int phase;
     private int moves, inputs, sprints, abilities;
+    private boolean interacted;
     // movement-packet invariants (client's xLast / yRotLast / lastOnGround)
     private boolean sentKnown;
     private double sentX, sentY, sentZ;
@@ -64,6 +65,20 @@ public final class BadPacketsCheck extends Check {
     public void beginTick() {
         phase = PHASE_ACTION;
         moves = inputs = sprints = abilities = 0;
+        interacted = false;
+    }
+
+    /**
+     * Attack, interact, use item (on) and release-use: the client syncs its held slot right before each of them,
+     * and the slot can no longer change in that tick (hotbar keys are handled before the mouse buttons).
+     */
+    public void onInteraction() {
+        interacted = true;
+    }
+
+    /** A hotbar slot packet after such an interaction is a "silent" switch: swap, act and swap back in one tick. */
+    public void onSlotChange() {
+        if (strict() && interacted) violation("SilentSwitch", "hotbar slot changed after an interaction in the same tick");
     }
 
     /** Records a tick packet of the given phase; flags packets sent out of vanilla order. */

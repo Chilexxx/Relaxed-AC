@@ -19,6 +19,8 @@ public final class ReplicaWorld implements BlockView {
     private final Long2ObjectOpenHashMap<Section[]> columns = new Long2ObjectOpenHashMap<>();
     private final Long2IntOpenHashMap pending = new Long2IntOpenHashMap();
     private final Long2IntOpenHashMap predicted = new Long2IntOpenHashMap();
+    /** Action sequence of each entry in {@link #predicted}: the prediction ends with that acknowledgement. */
+    private final Long2IntOpenHashMap predictedSeq = new Long2IntOpenHashMap();
     /** In-flight change count per position; two or more means the client may be in any of several states. */
     private final Long2IntOpenHashMap inflight = new Long2IntOpenHashMap();
     private int unstableCount;
@@ -43,6 +45,7 @@ public final class ReplicaWorld implements BlockView {
         columns.clear();
         pending.clear();
         predicted.clear();
+        predictedSeq.clear();
         inflight.clear();
         unstableCount = 0;
         clientPredicted.clear();
@@ -129,6 +132,16 @@ public final class ReplicaWorld implements BlockView {
 
     /** ClientboundBlockChangedAck(sequence) confirmed: predictions up to it are resolved. */
     public void ackPredictions(int sequence) {
+        if (!predictedSeq.isEmpty()) {
+            var it = predictedSeq.long2IntEntrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                if (e.getIntValue() <= sequence) {
+                    predicted.remove(e.getLongKey());
+                    it.remove();
+                }
+            }
+        }
         if (clientPredicted.isEmpty()) return;
         clientPredicted.values().removeIf(seq -> seq <= sequence);
         if (!clientPlaced.isEmpty()) clientPlaced.values().removeIf(seq -> seq <= sequence);
@@ -177,8 +190,27 @@ public final class ReplicaWorld implements BlockView {
     // ---- client predictions (placing/breaking) ----
 
     public void predict(int x, int y, int z, int state) { predicted.put(posKey(x, y, z), state); }
-    public void clearPrediction(int x, int y, int z) { predicted.remove(posKey(x, y, z)); }
-    public void clearPredictions() { predicted.clear(); }
+
+    /**
+     * The client finished breaking this block and removed it locally. Until the server's acknowledgement for
+     * {@code sequence} reaches the client it sees air there (it even ignores block updates for the position), so
+     * the optimistic view has air: a player who mines the block under their feet starts falling in that same tick.
+     */
+    public void predictBreak(int x, int y, int z, int sequence) {
+        long k = posKey(x, y, z);
+        predicted.put(k, airId);
+        predictedSeq.put(k, sequence);
+    }
+
+    public void clearPrediction(int x, int y, int z) {
+        predicted.remove(posKey(x, y, z));
+        predictedSeq.remove(posKey(x, y, z));
+    }
+
+    public void clearPredictions() {
+        predicted.clear();
+        predictedSeq.clear();
+    }
     public Long2IntOpenHashMap predictedMap() { return predicted; }
 
     /** A view where every pending change and client prediction is applied. */

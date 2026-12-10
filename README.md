@@ -55,6 +55,7 @@ For a faster build without the tests, run `./gradlew build -x test`. The tests (
 |---|---|
 | `/rac alerts` | Toggle flag alerts for yourself |
 | `/rac info <player>` | Ping, client, prediction state, VLs, Cortex suspicion |
+| `/rac cortex <player>` | Every Cortex detector with its p-value and the evidence behind it |
 | `/rac history` | GUI: everyone who flagged in the last 1/3/7/30 days → per-check overview → timeline of every flag (zone, VL, details, ping, and the client they used at that moment) |
 | `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console) |
 | `/rac settings` | GUI: turn checks on/off, choose alert/setback/punish thresholds, Bedrock policy, heuristic sensitivity, presets. Applied live, saved to config.yml |
@@ -62,12 +63,29 @@ For a faster build without the tests, run `./gradlew build -x test`. The tests (
 | `/rac calibration` | Heuristic calibration progress |
 | `/rac exempt <player>`, `/rac debug <player>`, `/rac perf`, `/rac reload` | Admin tools |
 
-Permissions: `relaxedac.admin` (all commands), `relaxedac.alerts` (receive alerts), `relaxedac.exempt` (never checked), `relaxedac.verdict.self`.
+Permissions: `relaxedac.admin` (all commands), `relaxedac.alerts` (receive alerts), `relaxedac.verdict.self`.
+
+## Letting players do what they are allowed to do
+
+Nobody is flagged for something your server lets them do. Give the permission with LuckPerms (or any permission
+plugin); with LuckPerms the change applies the moment you make it, otherwise within a few seconds.
+
+| Permission | Effect |
+|---|---|
+| `relaxedac.bypass` | Not checked at all (`relaxedac.exempt` still works) |
+| `relaxedac.bypass.<check>` | One check off, e.g. `relaxedac.bypass.timer`, `relaxedac.bypass.reach` |
+| `relaxedac.allow.<behaviour>` | One behaviour allowed across every check that would flag it: `fly`, `speed`, `step`, `noslow`, `knockback`, `nofall`, `timer`, `vehicle`, `edgejump`, `reach`, `killaura`, `criticals`, `autoclicker`, `aim`, `fastbreak`, `nuker`, `build`, `xray`, `inventory`, `packets`, `autofish`, `bot`, `freecam` |
+| `relaxedac.allow.movement` / `.combat` / `.world` | The whole group |
+
+`essentials.fly`, `cmi.command.fly`, `essentials.speed` and `cmi.command.speed` count as `allow.fly` / `allow.speed`
+out of the box; add your own permission names under `permissions.allow` in config.yml. Being op or holding `*`
+does not count (set `permissions.ignore-wildcard-permissions: false` if you want `*` to count). `/rac info <player>`
+shows what a player is currently allowed.
 
 ## How it decides
 
 - **Exact checks** never guess. Movement is predicted 1:1 with the vanilla 26.2 client code. Combat and block interactions are replayed with the client's own crosshair raycast. Packets are checked against what the vanilla client is able to send at all (order inside a tick, duplicates, actions with a screen open, X-Carry, timer against our own transaction clock, held or reordered replies). These flag from minute one, need no calibration, and network lag cannot trigger them.
-- **Heuristics (Cortex)** look for patterns a human practically never produces: x-ray mining paths, autoclicker timing, aimbot rotations, auto-fishing, mining bots, edge-jump parkour, freecam interactions and fake-lag rhythms. They calibrate to each server for 48 hours (logging what they *would* flag), only flag on overwhelming statistical evidence, and never punish on their own by default.
+- **Heuristics (Cortex)** look for patterns a human practically never produces: x-ray mining paths, autoclicker timing, aimbot rotations, auto-fishing, pathing and mining bots such as Baritone (yaw that twitches every tick while the pitch never moves, digs that start exactly on a block or face centre, re-aims that take a single tick, rotation or key sequences that repeat tick for tick), edge-jump parkour, freecam interactions and fake-lag rhythms. They calibrate to each server for 48 hours (logging what they *would* flag), only flag on overwhelming statistical evidence, and never punish on their own by default.
 - **Bedrock (Geyser/Floodgate)** and clients joining through a protocol translator (ViaVersion on the backend or proxy) get lenient envelope checks instead of 1:1 prediction, so they are not false-flagged.
 - **ClientGuard** (optional): when installed, every flag records which client the player was using at that moment (Vanilla, modded, or a recognised cheat client).
 

@@ -44,6 +44,17 @@ abstract class Analyzer {
         return Math.min(1, min * tests.length);
     }
 
+    /**
+     * Combined p over a family of anytime-valid sub-tests: each p is 1/E of an e-process, the mean of e-values is
+     * an e-value whatever the dependence between the tests, so {@code n / ΣE} is a valid p-value. Never larger
+     * than {@link #bonferroni}; tests without evidence (p = 1) contribute nothing.
+     */
+    static double averageE(SubTest... tests) {
+        double sum = 0;
+        for (SubTest t : tests) if (t.p() < 1) sum += 1 / Math.max(t.p(), 1e-300);
+        return sum <= 0 ? 1 : Math.min(1, tests.length / sum);
+    }
+
     static SubTest strongest(SubTest... tests) {
         SubTest best = tests[0];
         for (SubTest t : tests) if (t.p() < best.p()) best = t;

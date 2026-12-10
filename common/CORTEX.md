@@ -120,7 +120,7 @@ Players with suspicion ≥ `suspectedThreshold`, or any detector p ≤ `suspecte
 | **AutoClicker** | in-burst inter-click delays (ticks), windows of 100 | per window "machine tell": sd ≤ 0.3 ticks, or narrow band without pauses, or no double-clicks/pauses with flat dispersion. Null rate 0.25. | cps, skew, kurtosis, entropy, duplicates, lag-1 autocorrelation |
 | **Aim** | per-tick rotation plus target error | `LOCK` (per 40 ticks tracking a target moving ≥ 1°/tick: median error ≤ 8 % of the hitbox angular radius **and** ≤ 0.6°; null 0.15), `SNAP` (acquisition from ≥ 15° landing ≤ 0.35° in one ≥ 10° rotation; null 0.10), `FLICK` (attack bracketed by a ≥ 10° rotation and its reversal within 15 %; null 0.05), `ATTACK_ROT` (per 60 engaged ticks: rotates on ≥ 80 % of attack ticks but ≤ 10 % of other ticks; null 0.10), `SWITCH` (attacks on targets ≥ 40° apart within 2 ticks; null 0.20), `OFFGRID` (10-tick segments with deltas off the player's own mouse-sensitivity grid, engaged vs no-target; floor 0.10) | zero-pitch tracking, constant angular velocity, engaged-acceleration kurtosis, hitbox misses |
 | **AutoFish** | reel − bite, corrected by the min of the last 8 RTTs (favours the player) | `fast` (< 80 ms, null 0.25), `const` (robust SD of 12 reactions < 15 ms, null 0.08), `recast` (robust SD of recast delay < 30 ms, null 0.10) | stillness while fishing |
-| **Bot** | dig start aim | `CENTER` (dig start ≤ 0.5° from block centre, null 0.08), `OFFGRID` (off-grid rotations while digging vs not) | dig cadence CV, stillness while digging, repeated 8-step path segments, hours active per 24 h |
+| **Bot** | dig start aim, per-tick rotation and movement keys, dig/place events | `CENTER` (dig start ≤ 0.5° from block centre, null 0.08), `OFFGRID` (off-grid rotations while digging vs not), `yawJitter` (yaw twitches back and forth nearly every tick while the pitch never moves, null 0.01), `autoWalk` (mouse players: 10 s of walking and turning without one pitch change, null 0.03), `targetLock` (dig starts exactly on the block centre or a face centre, null 0.03), `snap` (the whole re-aim between two targets takes one tick, null 0.08), `rotationRepeat` (rotation deltas are an exact periodic back-and-forth sequence, null 0.002), `inputRepeat` (movement keys repeat with tick-identical hold times, null 0.003), `combined` (≥ 3 weak signs in the same minute, null 0.01). Combined as the mean of the sub-tests' e-values (valid under any dependence, never weaker than Bonferroni). | identical break / place intervals, share of jitter windows at a 26° pitch, dig cadence CV, stillness while digging, repeated 8-step path segments, hours active per 24 h |
 | **EdgeJump** | jumps with ≥ 3 ground ticks, speed ≥ 0.15, not sneaking, walk-off within 2 ticks | hit = jumped on the last possible tick (`walkOffTicks == 0`), null 0.70 | — |
 | **Freecam** | interactions | `noLos` (no line of sight and (stationary or ≥ 20° off); attacks need both), `offAngle` (in LOS but ≥ 60° off where the player looks); hits thinned to 1 per 2 s; null 0.08 | hidden containers opened |
 
@@ -262,7 +262,21 @@ Keys are field names matched ignoring case and `.-_`. For example, `xray.alterna
   * `fishWindow 12`, `fishConstSdMs 15`, `fishConstNullRate 0.08`.
   * `fishRecastSdMs 30`, `fishRecastNullRate 0.10`.
   * `fishMaxReactionMs 2000`, `fishMaxRecastMs 5000`, `fishMinCatches 30`, `fishMinHits 6`.
-* **Bot**: `botCenterDeg 0.5`, `botCenterNullRate 0.08`, `botMinDigs 60`, `botMinHits 15`.
+* **Bot**
+  * Centre: `botCenterDeg 0.5`, `botCenterNullRate 0.08`, `botMinDigs 60`, `botMinHits 15`.
+  * Yaw jitter: `botJitterWindowTicks 100`, `botJitterMinYawTicks 40`, `botJitterMaxDeg 2.5`,
+    `botJitterMinFlipShare 0.4`, `botJitterBusyShare 0.85`, `botJitterBusyFlipShare 0.3`, `botJitterNullRate 0.01`, `botJitterMinWindows 20`, `botJitterMinHits 10`.
+  * Auto-walk: `botWalkWindowTicks 200`, `botWalkMinYawTicks 6`, `botWalkMinYawDeg 20`, `botWalkNullRate 0.03`,
+    `botWalkMinWindows 30`, `botWalkMinHits 12`.
+  * Target lock: `botLockPitchDeg 0.1`, `botLockYawDeg 1.25`, `botLockNullRate 0.03`, `botLockMinDigs 40`,
+    `botLockMinHits 12`.
+  * Snap: `botSnapMinDeg 15`, `botSnapNullRate 0.08`, `botSnapMinTrials 40`, `botSnapMinHits 15`.
+  * Repeated rotation: `botRepeatMinActiveTicks 48`, `botRepeatNullRate 0.002`, `botRepeatMinWindows 6`,
+    `botRepeatMinHits 4`.
+  * Repeated input: `botInputMinTicks 160`, `botInputMinRunTicks 6`, `botInputNullRate 0.003`,
+    `botInputMinTrials 10`, `botInputMinHits 5`.
+  * Combined: `botEpochTicks 1200`, `botEpochMinSigns 3`, `botEpochTimingShare 0.7`, `botEpochCenterDeg 1.5`,
+    `botCombinedNullRate 0.01`, `botCombinedMinEpochs 15`, `botCombinedMinHits 8`.
 * **Edge**: `edgeNullRate 0.70`, `edgeMinGroundTicks 3`, `edgeMinSpeed 0.15`, `edgeMinJumps 30`,
   `edgeMinHits 20`.
 * **Freecam**: `freecamAngleDeg 20`, `freecamOffAngleDeg 60`, `freecamNullRate 0.08`,

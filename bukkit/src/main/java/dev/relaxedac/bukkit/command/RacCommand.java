@@ -23,7 +23,7 @@ import java.util.Locale;
 public final class RacCommand implements TabExecutor, TabCompleter {
     private static final String P = "§8[§b§lRelaxed§3§lAC§8] §7";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
-    private static final List<String> SUBS = List.of("alerts", "info", "history", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload");
+    private static final List<String> SUBS = List.of("alerts", "info", "cortex", "history", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload");
     private final RelaxedAC plugin;
 
     public RacCommand(RelaxedAC plugin) {
@@ -68,6 +68,14 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 s.sendMessage(vl.toString());
                 PlayerCortex pc = rp.cortex().cortex();
                 if (pc != null) s.sendMessage(String.format(Locale.ROOT, "§7 Cortex suspicion: §f%.0f%%", pc.suspicion() * 100));
+            }
+            case "cortex" -> {
+                RacPlayer rp = target(s, a);
+                if (rp == null) return true;
+                // reads cached evaluations only, so it is safe from the command thread
+                PlayerCortex pc = rp.cortex().cortex();
+                String report = pc == null ? "Cortex is off for this player." : pc.report();
+                for (String line : report.split("\n")) s.sendMessage("§7" + line);
             }
             case "history" -> history(s, a);
             case "settings" -> {

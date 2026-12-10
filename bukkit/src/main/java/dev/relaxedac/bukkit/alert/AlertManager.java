@@ -86,7 +86,7 @@ public final class AlertManager {
         Flag f = new Flag(p.uuid, p.name, check, type, "behaviour", 0, 0, "[calibrating] " + details, p.ping(), p.bedrock(),
                 p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), false, null);
         worker.execute(() -> {
-            writeLog(f, "[calibrating] " + check + " " + type + " " + details);
+            writeLog(f, "[RelaxedAC] " + plugin.config().serverName + " ▸ " + p.name + " ○ " + cap(check) + " (" + type + ") [calibrating, not alerted] │ " + details);
             plugin.history().record(f);
         });
     }

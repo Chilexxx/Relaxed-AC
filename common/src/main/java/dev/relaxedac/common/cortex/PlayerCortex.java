@@ -24,6 +24,8 @@ public final class PlayerCortex {
     public static final int DIGGING = 2;
     /** {@link #onRotation} flag: the player is riding a vehicle. */
     public static final int VEHICLE = 4;
+    /** {@link #onRotation} flag: the player's horizontal position changed this tick. */
+    public static final int MOVING = 8;
 
     private final CortexEngine engine;
     private final PlayerProfile profile;
@@ -108,7 +110,7 @@ public final class PlayerCortex {
         fish.onRotationTick(rotation.magnitude());
         if (!bedrock) {
             if (cfg.aimEnabled) aim.onTick(clientTick, flags, targetId, yawError, pitchError, hitboxRadius);
-            if (cfg.botEnabled) bot.onTick(flags, targetId >= 0);
+            if (cfg.botEnabled) bot.onTick(clientTick, flags, targetId >= 0);
         }
         if (++ticksSinceActivity >= 1200) {
             ticksSinceActivity = 0;
@@ -144,6 +146,39 @@ public final class PlayerCortex {
         profile.markActive(engine.wallMillis());
         if (cfg.xrayEnabled) xray.onBreak(b);
         if (cfg.botEnabled && !bedrock) bot.onBreak(b);
+    }
+
+    /**
+     * Digging started (START_DESTROY), before the rotation of this tick arrives.
+     *
+     * @param canonYawError   yaw error (degrees) to the nearest "canonical" aim point of the block: its centre or
+     *                        the centre of one of its faces; NaN if unknown
+     * @param canonPitchError pitch error to the same point; NaN if unknown
+     * @param centerError     angle between the look vector and the eye→block-centre vector; NaN if unknown
+     */
+    public void onDigStart(long clientTick, int x, int y, int z, float canonYawError, float canonPitchError,
+                           float centerError) {
+        if (botOn()) bot.onDigStart(clientTick, x, y, z, canonYawError, canonPitchError, centerError);
+    }
+
+    /** The player finished breaking a block (STOP_DESTROY), in client ticks. */
+    public void onDigFinish(long clientTick) {
+        if (botOn()) bot.onDigFinish(clientTick);
+    }
+
+    /** A block was placed against {@code face} (0..5) of the block at x, y, z. */
+    public void onPlace(long clientTick, int x, int y, int z, int face) {
+        if (botOn()) bot.onPlace(clientTick, x, y, z, face);
+    }
+
+    /** Once per client tick: the movement keys held (any stable bit encoding of forward/back/left/right/jump/sneak/sprint). */
+    public void onMovementInput(int keys) {
+        if (botOn()) bot.onInput(keys);
+    }
+
+    private boolean botOn() {
+        CortexConfig cfg = engine.config();
+        return cfg.enabled && cfg.botEnabled && !bedrock;
     }
 
     public void onFishCast(long nanoTime) {

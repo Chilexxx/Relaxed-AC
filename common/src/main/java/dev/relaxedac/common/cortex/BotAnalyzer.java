@@ -1,7 +1,9 @@
 package dev.relaxedac.common.cortex;
 
 /**
- * Auto-mining bots (Baritone-style). Decisions use two sub-tests (Bonferroni):
+ * Auto-mining / pathing bots and macros (Baritone-style). Decisions combine the e-values of the sub-tests
+ * (their average is an e-value under any dependence, so several moderate signals add up while the
+ * false-positive bound of every single test is kept):
  * <ul>
  *   <li>{@code bot.center} — digging starts with the look vector within {@link CortexConfig#botCenterDeg} of
  *       the block centre (bots compute the rotation to the centre; human crosshairs land anywhere on the
@@ -16,6 +18,7 @@ package dev.relaxedac.common.cortex;
 final class BotAnalyzer extends Analyzer {
     static final String CENTER = "bot.center", OFFGRID = "bot.offgridMining";
     private final RotationTracker rt;
+    private final AutomationSignals auto;
     private long lastBreakNanos = -1;
     private final double[] gaps = new double[30];
     private int gapN;
@@ -29,6 +32,23 @@ final class BotAnalyzer extends Analyzer {
     BotAnalyzer(PlayerCortex owner, RotationTracker rt) {
         super(owner);
         this.rt = rt;
+        this.auto = new AutomationSignals(owner, rt);
+    }
+
+    void onDigStart(long tick, int x, int y, int z, float canonYawError, float canonPitchError, float centerError) {
+        if (auto.onDigStart(tick, x, y, z, canonYawError, canonPitchError, centerError)) owner.check(this);
+    }
+
+    void onDigFinish(long tick) {
+        auto.onDigFinish(tick);
+    }
+
+    void onPlace(long tick, int x, int y, int z, int face) {
+        if (auto.onPlace(tick, x, y, z, face)) owner.check(this);
+    }
+
+    void onInput(int keys) {
+        if (auto.onInput(keys)) owner.check(this);
     }
 
     @Override
@@ -84,8 +104,9 @@ final class BotAnalyzer extends Analyzer {
         hasLast = true;
     }
 
-    void onTick(int flags, boolean hasTarget) {
+    void onTick(long tick, int flags, boolean hasTarget) {
         CortexConfig cfg = cfg();
+        if (auto.onTick(tick, flags, hasTarget)) owner.check(this);
         boolean digging = (flags & PlayerCortex.DIGGING) != 0;
         segTicks++;
         if (digging) {
@@ -119,19 +140,56 @@ final class BotAnalyzer extends Analyzer {
     @Override
     Evaluation evaluate() {
         CortexConfig cfg = cfg();
-        SubTest center = owner.bernTest(CENTER, cfg.botCenterNullRate, cfg.botMinDigs, cfg.botMinHits);
-        SubTest off = owner.diffTest(OFFGRID, cfg.aimOffGridFloor, cfg.aimMinBaselineSegments, 20, cfg.botMinHits);
-        if (center.trials() == 0 && off.trials() == 0) return Evaluation.NONE;
-        double p = bonferroni(center, off);
+        SubTest[] tests = {
+                owner.bernTest(CENTER, cfg.botCenterNullRate, cfg.botMinDigs, cfg.botMinHits),
+                owner.diffTest(OFFGRID, cfg.aimOffGridFloor, cfg.aimMinBaselineSegments, 20, cfg.botMinHits),
+                owner.bernTest(AutomationSignals.JITTER, cfg.botJitterNullRate, cfg.botJitterMinWindows, cfg.botJitterMinHits),
+                owner.bernTest(AutomationSignals.AUTOWALK, cfg.botWalkNullRate, cfg.botWalkMinWindows, cfg.botWalkMinHits),
+                owner.bernTest(AutomationSignals.LOCK, cfg.botLockNullRate, cfg.botLockMinDigs, cfg.botLockMinHits),
+                owner.bernTest(AutomationSignals.SNAP, cfg.botSnapNullRate, cfg.botSnapMinTrials, cfg.botSnapMinHits),
+                owner.bernTest(AutomationSignals.ROT_REPEAT, cfg.botRepeatNullRate, cfg.botRepeatMinWindows, cfg.botRepeatMinHits),
+                owner.bernTest(AutomationSignals.INPUT_REPEAT, cfg.botInputNullRate, cfg.botInputMinTrials, cfg.botInputMinHits),
+                owner.bernTest(AutomationSignals.COMBINED, cfg.botCombinedNullRate, cfg.botCombinedMinEpochs, cfg.botCombinedMinHits)};
+        boolean any = false;
+        for (SubTest t : tests) any |= t.trials() > 0;
+        if (!any) return Evaluation.NONE;
+        double p = averageE(tests);
+        SubTest top = strongest(tests);
+        if (top.p() >= 1) for (SubTest t : tests) if (t.trials() > top.trials()) top = t; // nothing suspicious: the busiest test
+        StringBuilder sb = new StringBuilder();
+        if (top.p() < 1) sb.append(label(top.key())).append(": ");
+        sb.append(top.describe());
+        for (SubTest t : tests) {
+            if (t != top && t.p() < 0.05) sb.append("; ").append(t.describe());
+        }
         double cv = profile().featureMean("bot.gapCv");
         double still = profile().featureMean("bot.digStillness");
         double repeat = profile().featureMean("bot.pathRepeat");
+        double breakTiming = profile().featureMean("bot.breakTiming");
+        double placeTiming = profile().featureMean("bot.placeTiming");
+        double traverse = profile().featureMean("bot.traversePitch");
         int hours = profile().maxActiveHours24(owner.engine().wallMillis());
-        String details = center.describe() + "; " + off.describe()
-                + (Double.isNaN(cv) ? "" : "; dig cadence cv " + CortexStats.f2(cv))
-                + (Double.isNaN(still) ? "" : "; still while digging " + pct(still))
-                + (Double.isNaN(repeat) ? "" : "; repeated path segments " + pct(repeat))
-                + "; active " + hours + "h of 24";
-        return new Evaluation(p, true, details);
+        if (!Double.isNaN(traverse) && traverse >= 0.3) sb.append("; pitch held at 26° in ").append(pct(traverse)).append(" of jitter windows");
+        if (!Double.isNaN(breakTiming)) sb.append("; identical break intervals ").append(pct(breakTiming));
+        if (!Double.isNaN(placeTiming)) sb.append("; identical place intervals ").append(pct(placeTiming));
+        if (!Double.isNaN(cv)) sb.append("; dig cadence cv ").append(CortexStats.f2(cv));
+        if (!Double.isNaN(still)) sb.append("; still while digging ").append(pct(still));
+        if (!Double.isNaN(repeat)) sb.append("; repeated path segments ").append(pct(repeat));
+        sb.append("; active ").append(hours).append("h of 24");
+        return new Evaluation(p, true, sb.toString());
+    }
+
+    /** Name staff see for the strongest signal. */
+    private static String label(String key) {
+        if (key.startsWith(OFFGRID)) return "Rotation";
+        return switch (key) {
+            case CENTER, AutomationSignals.LOCK -> "TargetLock";
+            case AutomationSignals.SNAP -> "TargetLock (snap)";
+            case AutomationSignals.JITTER, AutomationSignals.AUTOWALK -> "AutoWalk";
+            case AutomationSignals.ROT_REPEAT -> "Repeated rotation";
+            case AutomationSignals.INPUT_REPEAT -> "Repeated movement";
+            case AutomationSignals.COMBINED -> "Combined";
+            default -> "Bot";
+        };
     }
 }

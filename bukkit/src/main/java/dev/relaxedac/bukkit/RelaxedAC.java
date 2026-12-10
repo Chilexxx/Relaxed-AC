@@ -361,6 +361,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         alerts.forget(rp.uuid);
         network.sendProfile(rp);
         PlayerCortex pc = rp.cortex().cortex();
+        rp.cortex().close();
         if (pc != null) {
             Runnable save = () -> {
                 pc.onQuit();

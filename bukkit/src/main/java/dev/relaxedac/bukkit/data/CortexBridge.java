@@ -23,8 +23,11 @@ public final class CortexBridge {
     private PlayerCortex pc;
 
     private boolean digging;
+    private long creativeSwingUntil = Long.MIN_VALUE;
     private long digStartNanos = -1;
     private float digCenterError = Float.NaN;
+    /** Rotation at the previous dig start: a centre hit without re-aiming says nothing about the aim. */
+    private float lastDigYaw = Float.NaN, lastDigPitch = Float.NaN;
     private int lastTarget = -1;
     private long lastTargetTick = -1000;
     private int stationaryTicks;
@@ -61,11 +64,23 @@ public final class CortexBridge {
         if (!on()) return;
         digging = true;
         digStartNanos = System.nanoTime();
-        digCenterError = (float) angleTo(x + 0.5, y + 0.5, z + 0.5);
+        float yaw = p.movement().yaw, pitch = p.movement().pitch;
+        // Not evidence of aiming: looking (nearly) straight up/down, where the pitch clamp at ±90° pins the view
+        // and a centred player looks through every block centre below, or the same rotation as the previous
+        // dig, where the hit or miss is decided by where the player stands, not by an aim.
+        boolean aimed = Math.abs(pitch) < 85f && (yaw != lastDigYaw || pitch != lastDigPitch);
+        lastDigYaw = yaw;
+        lastDigPitch = pitch;
+        digCenterError = aimed ? (float) angleTo(x + 0.5, y + 0.5, z + 0.5) : Float.NaN;
         double[] canon = canonicalError(x, y, z);
         pc.onDigStart(tick(), x, y, z, (float) canon[0], (float) canon[1], digCenterError);
         trace("D %d %d %d %d %.5f %.5f %.5f", tick(), x, y, z, canon[0], canon[1], digCenterError);
         interaction(Interaction.Kind.BLOCK_BREAK_START, x, y, z);
+    }
+
+    /** A block broken at once in creative: the client's destroy delay (5 ticks) follows, swinging each tick. */
+    public void onCreativeBreak() {
+        creativeSwingUntil = tick() + 6;
     }
 
     public void onDigFinish(int x, int y, int z, int state, int ticks, boolean legit) {
@@ -183,6 +198,8 @@ public final class CortexBridge {
 
     public void onSwing() {
         if (!on() || digging) return; // the client swings every tick while digging
+        // a held button in creative breaks a block every 6 ticks and swings in each tick between
+        if (tick() <= creativeSwingUntil) return;
         pc.onSwing(tick());
     }
 

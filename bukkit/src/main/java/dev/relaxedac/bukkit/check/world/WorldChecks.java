@@ -344,6 +344,7 @@ public final class WorldChecks {
                 targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, unknownToUs(x, y, z)));
                 if (creative) {
                     digging = false;
+                    p.cortex().onCreativeBreak();
                     return true;
                 }
                 p.cortex().onDigStart(x, y, z, state);

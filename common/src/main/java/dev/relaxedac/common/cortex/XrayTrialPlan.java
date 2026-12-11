@@ -29,6 +29,7 @@ public final class XrayTrialPlan {
     final boolean[] rejected;
     private final int footprint;
     private int cursor;
+    private int anchorBiome = Integer.MIN_VALUE, endBiome = Integer.MIN_VALUE;
     boolean evaluated;
 
     XrayTrialPlan(PlayerCortex owner, int session, String world, Dimension dimension, int ax, int ay, int az,
@@ -127,6 +128,11 @@ public final class XrayTrialPlan {
                 cursor = (c + 1) * footprint;
                 continue;
             }
+            if (j == 0 && !sameBiome(probe, c)) {
+                rejected[c] = true;
+                cursor = (c + 1) * footprint;
+                continue;
+            }
             int x = ax + fx[j] + cdx[c], y = ay + fy[j], z = az + fz[j] + cdz[c];
             int code = BlockClass.classifyWithExposure(probe, x, y, z);
             codes[cursor] = (byte) code;
@@ -138,6 +144,24 @@ public final class XrayTrialPlan {
             if ((++ops & 31) == 0 && System.nanoTime() >= deadline) break;
         }
         return cursor >= codes.length;
+    }
+
+    /** Whether a candidate lies in the same biome as the real dig at its start and at its path end. */
+    private boolean sameBiome(BlockProbe probe, int c) {
+        int last = Math.max(0, pathCount - 1);
+        if (anchorBiome == Integer.MIN_VALUE) {
+            anchorBiome = probe.biome(ax + fx[0], ay + fy[0], az + fz[0]);
+            endBiome = probe.biome(ax + fx[last], ay + fy[last], az + fz[last]);
+        }
+        if (anchorBiome >= 0) {
+            int b = probe.biome(ax + fx[0] + cdx[c], ay + fy[0], az + fz[0] + cdz[c]);
+            if (b >= 0 && b != anchorBiome) return false;
+        }
+        if (endBiome >= 0) {
+            int b = probe.biome(ax + fx[last] + cdx[c], ay + fy[last], az + fz[last] + cdz[c]);
+            if (b >= 0 && b != endBiome) return false;
+        }
+        return true;
     }
 
     /**

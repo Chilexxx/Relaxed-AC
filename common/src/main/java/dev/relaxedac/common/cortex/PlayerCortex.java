@@ -324,7 +324,10 @@ public final class PlayerCortex {
      */
     public void importNetwork(double suspicion, Map<String, Double> checkVl, double xrayChiSquare, int xrayTrials,
                               double combatScore) {
-        if (xrayTrials > profile.xrayTrials && Double.isFinite(xrayChiSquare) && xrayChiSquare >= 0) {
+        // a session adds at most -2·ln(1/(N+1)) (≈ 10.6 for N = 199) to the Fisher sum: anything beyond that
+        // or an absurd session count is a corrupt or forged message
+        if (xrayTrials > profile.xrayTrials && xrayTrials <= PlayerProfile.MAX_XRAY_TRIALS
+                && Double.isFinite(xrayChiSquare) && xrayChiSquare >= 0 && xrayChiSquare <= 16.0 * xrayTrials) {
             profile.xrayFisherSum = xrayChiSquare;
             profile.xrayTrials = xrayTrials;
         }

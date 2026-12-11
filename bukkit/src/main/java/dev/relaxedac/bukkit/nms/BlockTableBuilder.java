@@ -92,6 +92,13 @@ public final class BlockTableBuilder {
                 if (s.blocksMotion()) g |= BlockTable.G_BLOCKS_MOTION;
                 if (s.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)) g |= BlockTable.G_FULL_COLLISION;
                 if (s.isSuffocating(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)) g |= BlockTable.G_SUFFOCATING;
+                if (b instanceof net.minecraft.world.level.block.PotentSulfurBlock) {
+                    var st = s.getValue(net.minecraft.world.level.block.PotentSulfurBlock.STATE);
+                    if (st == net.minecraft.world.level.block.state.properties.PotentSulfurState.ERUPTING
+                            || st == net.minecraft.world.level.block.state.properties.PotentSulfurState.CONTINUOUS) {
+                        g |= BlockTable.G_GEYSER;
+                    }
+                }
                 flags2[id] = g;
                 int sf = 0;
                 for (Direction d : dirs) if (s.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, d)) sf |= 1 << d.ordinal();

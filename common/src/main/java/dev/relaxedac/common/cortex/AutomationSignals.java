@@ -69,6 +69,9 @@ final class AutomationSignals {
     private final long[] sCell = new long[STEP_SLOTS], sTick = {Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE, Long.MIN_VALUE};
     private final int[] sClicks = new int[STEP_SLOTS];
     private final float[] sPhase = new float[STEP_SLOTS];
+    /** Whether a step's click came exactly one held-button repeat after the previous block-face click. */
+    private final boolean[] sHeld = new boolean[STEP_SLOTS];
+    private long lastCellTick = Long.MIN_VALUE;
     private int sNext, useClicks, stepClicks;
     private long stepTick = Long.MIN_VALUE, sneakTick = Long.MIN_VALUE;
     private float stepPhase = Float.NaN;
@@ -382,6 +385,8 @@ final class AutomationSignals {
         sTick[i] = tick;
         sClicks[i] = useClicks;
         sPhase[i] = towerPhase;
+        sHeld[i] = lastCellTick != Long.MIN_VALUE && tick - lastCellTick == HELD_USE_TICKS;
+        lastCellTick = tick;
     }
 
     /**
@@ -402,12 +407,15 @@ final class AutomationSignals {
             long placed = sTick[i];
             int clicks = sClicks[i];
             float phase = sPhase[i];
+            boolean held = sHeld[i];
             sTick[i] = Long.MIN_VALUE;
             if (tick - placed > cfg.botStepMaxLandTicks) continue;
             boolean tower = !Float.isNaN(phase);
             int maxGap = tower ? cfg.botTowerMaxGapTicks : cfg.botBridgeMaxGapTicks;
             boolean added = false;
-            if (stepTick != Long.MIN_VALUE && placed > stepTick && placed - stepTick <= maxGap && sneakTick < stepTick) {
+            // a held use button repeats every 4 ticks by itself: one click per step is then no evidence
+            if (!held && stepTick != Long.MIN_VALUE && placed > stepTick && placed - stepTick <= maxGap
+                    && sneakTick < stepTick) {
                 boolean single = clicks - stepClicks == 1;
                 if (!tower) {
                     profile().bern(BRIDGE).add(single);

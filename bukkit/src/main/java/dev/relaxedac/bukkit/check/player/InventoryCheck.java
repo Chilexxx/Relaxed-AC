@@ -45,6 +45,8 @@ public final class InventoryCheck extends Check {
     private Input lastInput = Input.EMPTY;
     private int clicksThisTick;
     private int clicksThisSecond;
+    private int quickMovesThisTick;
+    private double lastScreenH;
     /** Shift-clicks of the tick being handled: the slots, and the kinds of item they moved. */
     private final IntOpenHashSet quickSlots = new IntOpenHashSet();
     private final java.util.Set<Object> quickItems = new java.util.HashSet<>();
@@ -125,8 +127,16 @@ public final class InventoryCheck extends Check {
     /** Returns false to drop the packet. */
     public boolean onClick(ServerboundContainerClickPacket click, TickData tick) {
         int id = click.containerId();
-        clicksThisTick++;
-        clicksThisSecond++;
+        // One mouse release in vanilla sends a whole batch in one frame: every slot of a drag (QUICK_CRAFT, one
+        // packet per slot between the start and end packets) and every stack a shift-double-click moves
+        // (QUICK_MOVE per slot). Those count as the one click they are; a QUICK_MOVE stealer is quickMoved's job.
+        boolean batched = click.containerInput() == ContainerInput.QUICK_CRAFT
+                ? (click.buttonNum() & 3) == 1
+                : click.containerInput() == ContainerInput.QUICK_MOVE && quickMovesThisTick++ > 0;
+        if (!batched) {
+            clicksThisTick++;
+            clicksThisSecond++;
+        }
         boolean allow = true;
         if (screen == Screen.NONE) {
             if (id == 0) {
@@ -274,6 +284,7 @@ public final class InventoryCheck extends Check {
     /** Movement continued long after a screen opened (clients without input packets, e.g. via translators). */
     public void afterTick(TickData t) {
         clicksThisTick = 0;
+        quickMovesThisTick = 0;
         if (!quickSlots.isEmpty()) {
             quickSlots.clear();
             quickItems.clear();
@@ -281,9 +292,14 @@ public final class InventoryCheck extends Check {
             sweepFlagged = false;
         }
         if (!settled() || player.strictMovement() || !t.hasPos) return;
+        double h = Math.hypot(t.x - player.movement().lastX, t.z - player.movement().lastZ);
+        double prevH = lastScreenH;
+        lastScreenH = h;
+        // carried, not walked: gliding, a vehicle, knockback
+        if (player.movement().body.fallFlying || player.vehicleId() >= 0 || player.recentlyKnockedBack()) return;
         if (player.clientTicks() - openedAtTick > 10) {
-            double h = Math.hypot(t.x - player.movement().lastX, t.z - player.movement().lastZ);
-            if (h > 0.15) {
+            // momentum (ice, a jump) only fades with the keys released; walking keeps the speed up
+            if (h > 0.15 && h > prevH * 0.95) {
                 buffer += 1;
                 if (buffer > 10) {
                     violation("Move", String.format(java.util.Locale.ROOT, "moving %.2f b/t with %s open", h, describe()));

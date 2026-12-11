@@ -283,6 +283,10 @@ public final class BadPacketsCheck extends Check {
     public void afterTick(TickData t) {
         if (!player.tickEndMode() || player.vehicleId() >= 0 || !sentKnown || !player.clientLoaded()) return;
         if (t.hasPos) return;
+        if (player.cameraElsewhere()) {
+            reminder = 0; // sendPosition only runs while the player is its own camera
+            return;
+        }
         reminder++;
         if (reminder >= 20) {
             if (strict()) violation("NoReminder", "no position packet for " + reminder + " ticks");
@@ -380,7 +384,10 @@ public final class BadPacketsCheck extends Check {
         if (now - lastTimeoutCheck < 1_000_000_000L) return;
         lastTimeoutCheck = now;
         long oldest = player.latency().oldestPendingMillis();
-        long limit = (long) Math.max(config().num("max-transaction-delay-ms", 8000), player.latency().rttMillis() * 4 + 1500);
+        // The round trip is measured with our own pings, which a pong-holder controls: it may widen the limit
+        // for a truly slow connection, but never past one and a half times the configured limit.
+        double base = config().num("max-transaction-delay-ms", 8000);
+        long limit = (long) Math.max(base, Math.min(player.latency().rttMillis() * 4 + 1500, base * 1.5));
         if (oldest > limit && player.timer().millisSinceTick() < 200) {
             if (++transactionWarnings >= 3) {
                 flag("PingSpoof", 1.0, "holding transactions for " + oldest + "ms while ticking");

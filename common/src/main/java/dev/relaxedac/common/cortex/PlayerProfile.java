@@ -38,6 +38,8 @@ public final class PlayerProfile {
     // x-ray: Fisher statistic over all tested sessions (same semantics as NetMessage xrayChiSquare/xrayTrials)
     double xrayFisherSum;
     int xrayTrials;
+    /** Upper bound on stored/imported x-ray session counts (far beyond any real player). */
+    static final int MAX_XRAY_TRIALS = 100_000;
     /** e-CUSUM log-wealth (ln), floored at 0. */
     double xrayWealth;
     int xrayValuableVeins;
@@ -286,32 +288,39 @@ public final class PlayerProfile {
             String key = in.readUTF();
             double[] a = new double[7];
             for (int j = 0; j < 7; j++) a[j] = in.readDouble();
-            p.features.put(key, RunningStats.fromArray(a));
+            if (RunningStats.valid(a)) p.features.put(key, RunningStats.fromArray(a));
         }
-        p.xrayFisherSum = Math.max(0, in.readDouble());
-        p.xrayTrials = Math.max(0, in.readInt());
-        p.xrayWealth = Math.max(0, in.readDouble());
-        p.xrayValuableVeins = in.readInt();
-        p.xrayVisibleValuable = in.readInt();
-        p.xrayBlindBlocks = in.readLong();
-        p.xraySignificantSessions = in.readInt();
-        p.xrayMinP = in.readDouble();
+        p.xrayFisherSum = finite(in.readDouble(), 0);
+        p.xrayTrials = Math.min(MAX_XRAY_TRIALS, Math.max(0, in.readInt()));
+        p.xrayFisherSum = Math.min(p.xrayFisherSum, 16.0 * p.xrayTrials);
+        p.xrayWealth = finite(in.readDouble(), 0);
+        p.xrayValuableVeins = Math.max(0, in.readInt());
+        p.xrayVisibleValuable = Math.max(0, in.readInt());
+        p.xrayBlindBlocks = Math.max(0, in.readLong());
+        p.xraySignificantSessions = Math.min(p.xrayTrials, Math.max(0, in.readInt()));
+        double minP = in.readDouble();
+        p.xrayMinP = Double.isFinite(minP) && minP >= 0 && minP <= 1 ? minP : 1;
         int detectors = checkCount(in.readInt());
         for (int i = 0; i < detectors; i++) {
             double v = in.readDouble();
             long t = in.readLong();
             double lp = in.readDouble();
             if (i < Detector.COUNT) {
-                p.vl[i] = v;
+                p.vl[i] = finite(v, 0);
                 p.lastFlagMillis[i] = t;
-                p.lastFlagP[i] = lp;
+                p.lastFlagP[i] = Double.isFinite(lp) && lp >= 0 && lp <= 1 ? lp : 1;
             }
         }
         p.activityHour0 = in.readLong();
         for (int i = 0; i < ACTIVITY_LONGS; i++) p.activityBits[i] = in.readLong();
-        p.externalSuspicion = in.readDouble();
-        p.externalCombatScore = in.readDouble();
+        p.externalSuspicion = Math.min(1, finite(in.readDouble(), 0));
+        p.externalCombatScore = finite(in.readDouble(), 0);
         return p;
+    }
+
+    /** Non-negative finite value, or {@code fallback} for NaN, infinities and negatives. */
+    private static double finite(double v, double fallback) {
+        return Double.isFinite(v) && v >= 0 ? v : fallback;
     }
 
     private static int checkCount(int n) throws IOException {

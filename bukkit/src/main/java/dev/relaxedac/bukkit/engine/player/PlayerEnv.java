@@ -34,6 +34,8 @@ public final class PlayerEnv implements Cloneable {
     public boolean slowFalling;
     public boolean dolphinsGrace;
     public boolean weaving;
+    /** An active geyser (potent sulfur) is somewhere under the player: the simulator looks for its column. */
+    public boolean geyserNear;
     public int haste = -1;
     public int conduitPower = -1;
     public int miningFatigue = -1;

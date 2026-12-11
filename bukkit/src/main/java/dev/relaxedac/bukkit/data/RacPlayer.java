@@ -88,6 +88,7 @@ public final class RacPlayer {
     // inbound tick buffering
     private final List<Packet<?>> buffered = new ArrayList<>(16);
     private boolean tickEndMode;
+    private int movesWithoutTickEnd;
     private long bufferStartNanos;
     private boolean flushScheduled;
     private final TickData frame = new TickData(); // scratch for packets sent between ticks
@@ -106,6 +107,8 @@ public final class RacPlayer {
      * answers): what a dismount, removal or vehicle packet written now refers to.
      */
     private int sentVehicleId = -1;
+    /** The hotbar slot the client last sent (-1: none yet this connection). */
+    private int clientSentSlot = -1;
     private int vehicleChanges; // in-flight SetPassengers involving us
     private boolean clientLoaded;
     private volatile boolean dead;
@@ -138,10 +141,18 @@ public final class RacPlayer {
      */
     public boolean effectExpiring() {
         if (effectExpiry.isEmpty()) return false;
+        int late = lateTicks();
         for (int at : effectExpiry.values()) {
-            if (at >= 0 && clientTicks >= at - 2) return true;
+            // bounded: the removal arrives a round trip after the server's expiry at the latest; a client that
+            // holds our pongs beyond that does not keep its ticks unjudged
+            if (at >= 0 && clientTicks >= at - 2 && clientTicks <= at + late) return true;
         }
         return false;
+    }
+
+    /** Ticks a server change may take to reach the client: one second plus the round trip, at most five seconds. */
+    private int lateTicks() {
+        return 20 + (int) Math.min(80, latency.rttMillis() / 50);
     }
     public volatile String brand = "unknown";
     /** Client label from ClientGuard (or the brand), refreshed every few seconds. */
@@ -295,7 +306,11 @@ public final class RacPlayer {
     public boolean tickEndMode() { return tickEndMode; }
     public VanillaData.Snapshot snapshot() { return snapshot; }
     public int fireworkBoosts() { return movement.body.fallFlying ? compensated.env().fireworks : 0; }
-    public boolean fireworkUncertain() { return fireworkRemovalsPending > 0; }
+    public boolean fireworkUncertain() {
+        return fireworkRemovalsPending > 0 && clientTicks - lastFireworkRemovalTick <= lateTicks();
+    }
+
+    private int lastFireworkRemovalTick = -1000;
 
     /**
      * Pistons move entities during the client's block-entity tick, outside the player's own movement, and
@@ -503,6 +518,19 @@ public final class RacPlayer {
         }
     }
 
+    /**
+     * Whether the item in the selected hotbar slot certainly has this property: the snapshot is fresh, the client
+     * moved nothing into its hand we have not seen, and every item it may be holding there agrees.
+     */
+    public boolean heldCertainly(java.util.function.Predicate<VanillaData.ItemInfo> test) {
+        if (!snapshot.fresh() || handUnknown()) return false;
+        boolean[] all = {true};
+        handOptions(heldSlot, i -> {
+            if (!test.test(i)) all[0] = false;
+        });
+        return all[0];
+    }
+
     // a snapshot taken two ticks from now is certainly from after the server handled what it was sent before
     private void handTouched() { handUnknownUntil = snapshotGen + 2; }
 
@@ -682,7 +710,12 @@ public final class RacPlayer {
             ctx.executor().schedule(() -> {
                 flushScheduled = false;
                 if (detached) return; // the handler was removed: what it held went on unchecked
-                if (!buffered.isEmpty() && System.nanoTime() - bufferStartNanos > 1_000_000_000L) processTick(ctx);
+                if (!buffered.isEmpty() && System.nanoTime() - bufferStartNanos > 1_000_000_000L) {
+                    // a native client ends every tick: tick packets a second old with no end are one that stopped
+                    // sending ends (whatever it sends then would go through unsimulated)
+                    if (strictMovement() && settled()) checks.badPackets.missingTickEnd();
+                    processTick(ctx);
+                }
             }, 1100, TimeUnit.MILLISECONDS);
         }
     }
@@ -777,6 +810,14 @@ public final class RacPlayer {
         }
 
         checks.badPackets.endTick(hasTickEnd);
+        if (!tickEndMode && move != null && strictMovement() && settled()) {
+            // a native 26.2 client sends a tick end every tick from the start; one that never does would have
+            // every movement packet judged as a tick of its own, and the timer would not count it at all
+            if (++movesWithoutTickEnd > 40) {
+                checks.badPackets.missingTickEnd();
+                movesWithoutTickEnd = 0;
+            }
+        }
         if (hasTickEnd || !tickEndMode) {
             if (tick.startFallFlying) {
                 try {
@@ -788,7 +829,10 @@ public final class RacPlayer {
             clientTicks++;
             try {
                 entities.tick();
-                checks.timer.onTick(hasTickEnd);
+                // older Java clients (no tick ends) send at most one movement packet a tick: counting those is a
+                // lower bound of their ticks, so the timer still catches a faster clock without ever over-counting.
+                // Bedrock (Geyser) is left to its own slack rules.
+                checks.timer.onTick(hasTickEnd || (!tickEndMode && move != null && !bedrock));
                 if (tickEndMode || move != null) {
                     movement.tick(tick, tickResult);
                     if (moveIndex >= 0 && out[moveIndex] != null && move != null) {
@@ -930,7 +974,10 @@ public final class RacPlayer {
                 bad.invalidSlot(s);
                 return null;
             }
-            if (s == heldSlot) bad.sameSlot();
+            // vanilla sends a slot only when it differs from the last one it sent itself (its carriedIndex); a
+            // slot the server chose (pick-block, a plugin) is echoed once, equal to ours, and that is legit
+            if (s == clientSentSlot) bad.sameSlot();
+            clientSentSlot = s;
             if (!checks.inventory.action("changing hotbar slot")) return null;
             if (s != heldSlot) tick.slotChanged = true; // the same slot again ends nothing on the server
             heldSlot = s;
@@ -1685,6 +1732,7 @@ public final class RacPlayer {
                 }
                 if (fireworks.rem(id)) {
                     fireworkRemovalsPending++;
+                    lastFireworkRemovalTick = clientTicks;
                     compensated.add(pre(), postId, e -> e.fireworks = Math.max(0, e.fireworks - 1), null, "firework-");
                     latency.onAnswer(postId, () -> fireworkRemovalsPending--);
                 }
@@ -1714,6 +1762,33 @@ public final class RacPlayer {
                 movement.unpinUse();
                 movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
             });
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundInitializeBorderPacket ib) {
+            double cx = ib.getNewCenterX(), cz = ib.getNewCenterZ(), a = ib.getOldSize(), b = ib.getNewSize();
+            latency.onAnswer(post(ctx), () -> border(cx, cz, a, b));
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetBorderCenterPacket bc) {
+            double cx = bc.getNewCenterX(), cz = bc.getNewCenterZ();
+            latency.onAnswer(post(ctx), () -> border(cx, cz, borderSizeA, borderSizeB));
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetBorderSizePacket bs) {
+            double size = bs.getSize();
+            latency.onAnswer(post(ctx), () -> border(borderCX, borderCZ, size, size));
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetBorderLerpSizePacket bl) {
+            double a = bl.getOldSize(), b = bl.getNewSize();
+            latency.onAnswer(post(ctx), () -> border(borderCX, borderCZ, a, b));
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetCameraPacket cam) {
+            // spectating an entity (or a plugin's camera): the client sends no movement while the camera is
+            // not its own player
+            int id = cameraId(cam);
+            latency.onAnswer(post(ctx), () -> cameraElsewhere = id != entityId);
+            return;
         }
         if (pk instanceof ClientboundSetHeldSlotPacket held) {
             int s = held.slot();
@@ -1940,6 +2015,7 @@ public final class RacPlayer {
             clientLoaded = false;
             loadDeadline = System.nanoTime() + 5_000_000_000L;
             dead = false;
+            cameraElsewhere = false; // a new player entity is its own camera
             vehicleId = -1;
             vehicles.reset();
             lastInput = Input.EMPTY;
@@ -1982,6 +2058,59 @@ public final class RacPlayer {
     }
 
     private boolean detached;
+
+    private volatile boolean cameraElsewhere;
+
+    // The world border as the client has it (vanilla's default until the server sends one). While it moves, the
+    // client's edge is anywhere between the two sizes.
+    private double borderCX, borderCZ, borderSizeA = 5.9999968E7, borderSizeB = 5.9999968E7;
+
+    private void border(double cx, double cz, double a, double b) {
+        if (!Double.isFinite(cx) || !Double.isFinite(cz) || !Double.isFinite(a) || !Double.isFinite(b)) return;
+        borderCX = cx;
+        borderCZ = cz;
+        borderSizeA = a;
+        borderSizeB = b;
+    }
+
+    /**
+     * The box is within {@code margin} of the world border's edge (or past it). The client collides with the
+     * border there; we do not model it, so it counts as something that may stop the player (never one that
+     * moves them further).
+     */
+    public boolean nearWorldBorder(dev.relaxedac.bukkit.engine.math.Box box, double margin) {
+        return nearBorder(box, margin, borderSizeA) || nearBorder(box, margin, borderSizeB);
+    }
+
+    private boolean nearBorder(dev.relaxedac.bukkit.engine.math.Box box, double margin, double size) {
+        double half = size / 2.0;
+        return box.minX() - (borderCX - half) < margin || (borderCX + half) - box.maxX() < margin
+                || box.minZ() - (borderCZ - half) < margin || (borderCZ + half) - box.maxZ() < margin;
+    }
+
+    /** The client's camera is another entity: it sends no position packets meanwhile. */
+    public boolean cameraElsewhere() { return cameraElsewhere; }
+
+    private static final java.lang.reflect.Field CAMERA_ID;
+
+    static {
+        java.lang.reflect.Field f = null;
+        try {
+            f = net.minecraft.network.protocol.game.ClientboundSetCameraPacket.class.getDeclaredField("cameraId");
+            f.setAccessible(true);
+        } catch (Throwable ignored) {
+        }
+        CAMERA_ID = f;
+    }
+
+    /** The camera entity id (MIN_VALUE when it cannot be read: then treated as "not the player"). */
+    private static int cameraId(net.minecraft.network.protocol.game.ClientboundSetCameraPacket cam) {
+        try {
+            if (CAMERA_ID != null) return CAMERA_ID.getInt(cam);
+        } catch (Throwable ignored) {
+        }
+        return Integer.MIN_VALUE;
+    }
 
     /**
      * Our handler is being removed (plugin disabled or reloaded, or replaced by a fresh one): a partial client

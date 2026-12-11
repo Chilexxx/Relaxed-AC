@@ -87,8 +87,7 @@ public final class CombatChecks {
             badAttack.flag("Using", 1.0, "attacked while using an item");
             return false;
         }
-        VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
-        if (held.piercing() && p.snapshot().fresh()) {
+        if (p.heldCertainly(VanillaData.ItemInfo::piercing)) {
             badAttack.flag("Spear", 1.0, "attack packet while holding a spear (vanilla stabs)");
             return false;
         }
@@ -96,7 +95,8 @@ public final class CombatChecks {
             // A Bedrock touch screen can tap two mobs within one tick; three is no hand.
             if (tick.attacked.size() >= (int) multiAura.config().num("bedrock-targets", 3)
                     && multiAura.flag("Bedrock", 1.0, tick.attacked.size() + " different targets in one tick (Bedrock)")) return false;
-        } else if (tick.attacked.size() > 1) {
+        } else if (tick.attacked.size() > 1 && p.tickEndMode()) {
+            // (a client without tick ends can bundle several real ticks into one of ours: not judged per tick)
             multiAura.flag("Targets", 1.0, tick.attacked.size() + " different targets in one tick");
             return false;
         }
@@ -113,7 +113,8 @@ public final class CombatChecks {
         tick.interacted = it.entityId();
         tick.interactLocation = it.location();
         EntityTracker.Tracked t = p.entities().get(it.entityId());
-        if (t != null) {
+        // the point is measured against 26.2's hitboxes: older clients (via a translator) have other sizes
+        if (t != null && p.strictMovement()) {
             Vec3 l = it.location();
             // the point is given from the entity's place: a frame's or painting's is the middle of its box, a
             // leash knot's the middle of its foot, any other the place the server sent
@@ -194,8 +195,9 @@ public final class CombatChecks {
         double maxDist = Math.max(blockRange, entityRange);
         if (custom != null) maxDist = Math.max(maxDist, Math.max(custom.maxReach(), custom.maxCreativeReach()) + custom.hitboxMargin());
 
+        float sc = (float) p.compensated().env().scale; // the scale attribute scales the eye height too
         double[] eyes = p.strictMovement() ? new double[]{eyeY}
-                : new double[]{p.movement().lastY + Pose.STANDING.eye(1f), p.movement().lastY + Pose.CROUCHING.eye(1f), p.movement().lastY + Pose.SWIMMING.eye(1f)};
+                : new double[]{p.movement().lastY + Pose.STANDING.eye(sc), p.movement().lastY + Pose.CROUCHING.eye(sc), p.movement().lastY + Pose.SWIMMING.eye(sc)};
         Box pb = e.possibleBox();
         if (dragonPart) pb = pb.inflate(DRAGON_REACH);
         // The client's own piston block entities shove entities along as the piston moves, ahead of (and
@@ -236,6 +238,8 @@ public final class CombatChecks {
             // the client could not have been pointing at any position of this entity
             if (hitbox.buffered(1.0, p.strictMovement() ? 1.0 : 3.0, "Ray", 1.0, String.format(Locale.ROOT,
                     "%s %s not under the crosshair (%.2f blocks away)", what, e.type, closest)) && attack) cancelAttacks = true;
+            // the flag waits for a second miss; a native client clearly off the target does not get the hit meanwhile
+            if (attack && p.strictMovement() && closest > 0.25) cancelAttacks = true;
             p.cortex().onAimMiss(id, closest);
             return;
         }
@@ -246,6 +250,7 @@ public final class CombatChecks {
                     String.format(Locale.ROOT, "%s %s at %.3f blocks (max %.2f)", what, e.type, bestHit, limit)) && attack) {
                 cancelAttacks = true;
             }
+            if (attack && p.strictMovement() && bestHit >= limit + 0.03) cancelAttacks = true;
             return;
         }
         if (custom != null && attack && !handMixed[0]) {
@@ -276,7 +281,8 @@ public final class CombatChecks {
         if (env.creative) base = Math.max(base, 5.0);
         double limit = base + rc.num("bedrock-margin", 0.6);
         double feet = p.movement().lastY;
-        double[] eyes = {feet + 1.62, feet + 1.54, feet + Pose.CROUCHING.eye(1f), feet + Pose.SWIMMING.eye(1f)};
+        float bsc = (float) p.compensated().env().scale;
+        double[] eyes = {feet + 1.62 * bsc, feet + 1.54 * bsc, feet + Pose.CROUCHING.eye(bsc), feet + Pose.SWIMMING.eye(bsc)};
         double closest = Math.sqrt(minEyeDistanceSqr(pb, eyes));
         String tracePrefix = p.plugin().traceMovementPrefix;
         if (tracePrefix != null && p.name.startsWith(tracePrefix)) {
@@ -289,7 +295,7 @@ public final class CombatChecks {
                 cancelAttacks = true;
             }
         } else if (attack) {
-            reach.relax(0.25);
+            reach.relax(0.05); // a little per fair hit: four fair hits no longer hide one long one
         }
     }
 

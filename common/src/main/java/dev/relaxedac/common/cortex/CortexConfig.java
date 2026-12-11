@@ -112,7 +112,7 @@ public final class CortexConfig implements Cloneable {
     public double clickConstSd = 0.3;
     /** Tell 2: phase-locked (cumulative tick residual band &le; this) with no pauses. */
     public double clickLockBand = 1.25;
-    /** Tell 3: no double clicks, no pauses and tempo dispersion index &le; this. */
+    /** Unused: the dispersion index is only recorded as a feature (steady human clickers match it too). */
     public double clickDispersionMax = 1.25;
     /** Composite null: a human's long-run rate of machine-like windows is at most this. */
     public double clickNullRate = 0.25;
@@ -364,16 +364,25 @@ public final class CortexConfig implements Cloneable {
             else if (s.equalsIgnoreCase("true") || s.equalsIgnoreCase("false")) f.setBoolean(this, Boolean.parseBoolean(s));
             else throw new IllegalArgumentException(s);
         } else if (t == int.class) {
-            f.setInt(this, v instanceof Number n ? n.intValue() : (int) Double.parseDouble(s));
+            double d = v instanceof Number n ? n.doubleValue() : Double.parseDouble(s);
+            if (!Double.isFinite(d) || d < 0 || d > Integer.MAX_VALUE) throw new IllegalArgumentException(s);
+            f.setInt(this, (int) d);
         } else if (t == long.class) {
-            f.setLong(this, v instanceof Number n ? n.longValue() : (long) Double.parseDouble(s));
+            double d = v instanceof Number n ? n.doubleValue() : Double.parseDouble(s);
+            if (!Double.isFinite(d) || d < 0 || d > Long.MAX_VALUE) throw new IllegalArgumentException(s);
+            f.setLong(this, v instanceof Number n && !(v instanceof Double || v instanceof Float) ? n.longValue() : (long) d);
         } else if (t == double.class) {
             double d = v instanceof Number n ? n.doubleValue() : Double.parseDouble(s);
-            if (!Double.isFinite(d)) throw new IllegalArgumentException(s);
+            // every tunable is a non-negative amount; rates, shares and p-values are also at most 1
+            if (!Double.isFinite(d) || d < 0 || (isFraction(f.getName()) && d > 1)) throw new IllegalArgumentException(s);
             f.setDouble(this, d);
         } else {
             throw new IllegalArgumentException("unsupported type " + t);
         }
+    }
+
+    private static boolean isFraction(String name) {
+        return name.endsWith("NullRate") || name.endsWith("Share") || name.equals("flagP") || name.endsWith("FlagP");
     }
 
     private static String normalize(String key) {

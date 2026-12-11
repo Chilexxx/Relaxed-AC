@@ -344,6 +344,8 @@ public final class WorldChecks {
                     if (!digKeysThisTick.contains(key)) digKeysThisTick.add(key);
                     if (!creative && digKeysThisTick.size() >= (int) nuker.config().num("bedrock-blocks", 3)
                             && nuker.flag("Bedrock", 1.0, "started breaking " + digKeysThisTick.size() + " blocks in one tick (Bedrock)")) return false;
+                } else if (!p.tickEndMode()) {
+                    // without tick ends one of our ticks may be several of the client's: not judged per tick
                 } else if (firstDigKey == Long.MIN_VALUE) firstDigKey = key;
                 else if (key != firstDigKey && !creative && !nuker.allowed("Multi")) {
                     nuker.flag("Multi", 1.0, "started breaking two different blocks in one tick");
@@ -456,8 +458,7 @@ public final class WorldChecks {
             }
             case STAB -> {
                 if (!p.checks().inventory.action("stabbing")) return false;
-                VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
-                if (!held.piercing() && p.snapshot().fresh()) p.checks().badPackets.impossible("Stab", "stab attack without a spear");
+                if (p.heldCertainly(i -> !i.piercing())) p.checks().badPackets.impossible("Stab", "stab attack without a spear");
                 return true;
             }
             default -> {

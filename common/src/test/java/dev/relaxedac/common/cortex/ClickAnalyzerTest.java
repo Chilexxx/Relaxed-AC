@@ -97,18 +97,26 @@ class ClickAnalyzerTest {
     }
 
     @Test
-    void uniformJitterClickerIsFlagged() {
-        Random r = new Random(8);
-        PlayerCortex p = feed(clicks(r, 3000, 100, 100, (rr, tempo) -> 60 + rr.nextDouble() * 80), "uniform");
-        System.out.println("[clicks] uniform 60-140ms: " + p.explain(Detector.AUTO_CLICKER));
-        assertTrue(flagged(p), "uniform-jitter clicker not flagged, p=" + p.pValue(Detector.AUTO_CLICKER));
+    void constantClickersAtOtherRatesAreFlagged() {
+        // fixed-period clocks at 8, 10, 14 and 16.7 cps (tick-quantised phase patterns differ per rate)
+        double[] periods = {125, 100, 1000.0 / 14, 60};
+        for (int i = 0; i < periods.length; i++) {
+            double period = periods[i];
+            Random r = new Random(20 + i);
+            PlayerCortex p = feed(clicks(r, 3000, period, period, (rr, tempo) -> period), "const" + i);
+            System.out.println("[clicks] constant " + CortexStats.f1(1000 / period) + "cps: " + p.explain(Detector.AUTO_CLICKER));
+            assertTrue(flagged(p), "constant clicker " + period + "ms not flagged, p=" + p.pValue(Detector.AUTO_CLICKER));
+        }
     }
 
+    /**
+     * Independent random delays (uniform or gaussian jitter) are not judged by tempo statistics alone: a
+     * perfectly steady human produces the same tick-quantised picture, so flagging it would risk false flags.
+     */
     @Test
-    void gaussianJitterClickerIsFlagged() {
-        Random r = new Random(9);
-        PlayerCortex p = feed(clicks(r, 3000, 90, 90, (rr, tempo) -> Math.max(40, 90 + rr.nextGaussian() * 15)), "gauss");
-        System.out.println("[clicks] gaussian 90±15ms: " + p.explain(Detector.AUTO_CLICKER));
-        assertTrue(flagged(p), "gaussian-jitter clicker not flagged, p=" + p.pValue(Detector.AUTO_CLICKER));
+    void steadyIidClickingIsNotFlaggedOnTempoAlone() {
+        Random r = new Random(8);
+        PlayerCortex p = feed(clicks(r, 3000, 100, 100, (rr, tempo) -> tempo * Math.exp(rr.nextGaussian() * 0.15)), "iid");
+        assertFalse(flagged(p), "steady i.i.d. clicking flagged");
     }
 }

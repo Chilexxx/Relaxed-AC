@@ -88,6 +88,67 @@ public final class PlayerSimulator {
                     look.y() * 0.1 + (look.y() * 1.5 - m.y()) * 0.5,
                     look.z() * 0.1 + (look.z() * 1.5 - m.z()) * 0.5);
         }
+        // PotentSulfurBlockEntity.LAUNCH_ENTITY_TICKER: block entities tick after the entities, so a geyser
+        // under the player's new place adds to the velocity of the next tick
+        if (env.geyserNear && !b.flying) geyserLaunch();
+    }
+
+    /** Highest a geyser column can reach: 4 water blocks (findNoxiousGasSourceBlock), 6 blocks of force per water block. */
+    private static final int GEYSER_REACH = 1 + 5 + 6 * 4;
+
+    private void geyserLaunch() {
+        ctx();
+        dev.relaxedac.bukkit.engine.math.Box box = b.box(scale);
+        int x0 = McMath.floor(box.minX()), x1 = McMath.floor(box.maxX());
+        int z0 = McMath.floor(box.minZ()), z1 = McMath.floor(box.maxZ());
+        int yTop = McMath.floor(box.maxY()), yLow = McMath.floor(box.minY()) - GEYSER_REACH;
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                for (int y = yTop; y >= yLow; y--) {
+                    int s = w.state(x, y, z);
+                    if (!t.has2(s, BlockTable.G_GEYSER)) continue;
+                    geyserAt(x, y, z, box);
+                }
+            }
+        }
+    }
+
+    private boolean geyserPassable(int s) {
+        return t.has(s, BlockTable.F_AIR) || t.has(s, BlockTable.F_WATER) || t.boxes(s).length == 0;
+    }
+
+    private void geyserAt(int gx, int gy, int gz, dev.relaxedac.bukkit.engine.math.Box box) {
+        // findNoxiousGasSourceBlock: up through water sources (at most 4) to the first block that is not one
+        int source = Integer.MIN_VALUE;
+        for (int y = gy + 1; y <= gy + 5; y++) {
+            int s = w.state(gx, y, gz);
+            boolean waterSource = t.has(s, BlockTable.F_WATER) && t.fluidAmount(s) == 8;
+            boolean isWater = s == t.waterSourceId() || t.name(s).equals("water");
+            if (!waterSource || (!isWater && !(t.boxes(s).length == 0))) {
+                if (t.has(s, BlockTable.F_AIR) || t.boxes(s).length == 0) source = y;
+                break;
+            }
+        }
+        if (source == Integer.MIN_VALUE) return;
+        int waterBlocks = source - gy - 1;
+        // getUnobstructedBlockCount
+        int force = 6 * waterBlocks, height = force;
+        for (int i = 0; i < force; i++) {
+            if (!geyserPassable(w.state(gx, gy + 1 + i, gz))) {
+                height = i;
+                break;
+            }
+        }
+        // new AABB(pos.above()).expandTowards(0, height - 1, 0)
+        double minY = gy + 1, maxY = gy + 2;
+        if (height - 1 >= 0) maxY += height - 1;
+        else minY += height - 1;
+        boolean hit = box.maxX() > gx && box.minX() < gx + 1 && box.maxZ() > gz && box.minZ() < gz + 1
+                && box.maxY() > minY && box.minY() < maxY;
+        if (!hit) return;
+        // Entity.checkFallDistanceAccumulation
+        if (b.delta.y() > -0.5 && b.fallDistance > 1.0) b.fallDistance = 1.0;
+        if (b.delta.y() < 0.3F + waterBlocks * 0.1) b.delta = b.delta.add(0.0, 0.2F, 0.0);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -227,7 +288,12 @@ public final class PlayerSimulator {
         playerTravel(b.xxa, 0.0F, b.zza);
         applyEffectsFromBlocks();
 
-        if (b.autoSpinAttackTicks > 0) b.autoSpinAttackTicks--;
+        if (b.autoSpinAttackTicks > 0) {
+            b.autoSpinAttackTicks--;
+            // LivingEntity.checkAutoSpinAttack: running into a wall ends the spin there and then (hitting a
+            // living entity does too, with a bounce the caller covers through its uncertain colliders)
+            if (b.horizontalCollision) b.autoSpinAttackTicks = 0;
+        }
     }
 
     /** LocalPlayer.applyInput + modifyInput + modifyInputSpeedForSquareMovement. */
@@ -983,14 +1049,17 @@ public final class PlayerSimulator {
     }
 
     private void entityInside(int state, int f, int x, int y, int z, boolean precise) {
+        // Player.makeStuckInBlock and the bubble column hooks do nothing while flying (abilities)
         if ((f & BlockTable.F_COBWEB) != 0) {
+            if (b.flying) return;
             b.fallDistance = 0.0;
             b.stuck = env.weaving ? new Vec3d(0.5, 0.25, 0.5) : new Vec3d(0.25, 0.05F, 0.25);
         } else if ((f & BlockTable.F_BERRY_BUSH) != 0) {
+            if (b.flying) return;
             b.fallDistance = 0.0;
             b.stuck = new Vec3d(0.8F, 0.75, 0.8F);
         } else if ((f & BlockTable.F_POWDER_SNOW) != 0) {
-            if (t.has(inBlockState(), BlockTable.F_POWDER_SNOW)) {
+            if (!b.flying && t.has(inBlockState(), BlockTable.F_POWDER_SNOW)) {
                 b.fallDistance = 0.0;
                 b.stuck = new Vec3d(0.9F, 1.5, 0.9F);
             }
@@ -998,10 +1067,11 @@ public final class PlayerSimulator {
         } else if ((f & BlockTable.F_HONEY) != 0) {
             honeySlide(x, y, z);
         } else if ((f & BlockTable.F_BUBBLE_COLUMN) != 0) {
-            if (!precise) return;
+            if (!precise || b.flying) return;
             int above = w.state(x, y + 1, z);
             ctx();
-            boolean nothingAbove = t.boxes(above).length == 0 && !t.isFluid(above);
+            // the empty-context shape: powder snow has none there (its collision depends on the entity)
+            boolean nothingAbove = (t.boxes(above).length == 0 || t.has(above, BlockTable.F_POWDER_SNOW)) && !t.isFluid(above);
             boolean down = (f & BlockTable.F_BUBBLE_DRAG_DOWN) != 0;
             Vec3d m = b.delta;
             if (nothingAbove) {

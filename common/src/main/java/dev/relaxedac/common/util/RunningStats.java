@@ -62,6 +62,13 @@ public final class RunningStats {
 
     public double[] toArray() { return new double[]{n, mean, m2, m3, m4, min, max}; }
 
+    /** Whether a serialised array is usable: 7 finite values, a non-negative count and variance sum. */
+    public static boolean valid(double[] a) {
+        if (a == null || a.length < 7) return false;
+        for (int i = 0; i < 7; i++) if (!Double.isFinite(a[i])) return false;
+        return a[0] >= 0 && a[2] >= 0 && (a[0] == 0 || a[5] <= a[6]);
+    }
+
     public static RunningStats fromArray(double[] a) {
         RunningStats s = new RunningStats();
         if (a == null || a.length < 7) return s;

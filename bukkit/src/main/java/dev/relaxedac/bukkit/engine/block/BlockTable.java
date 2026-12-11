@@ -45,6 +45,8 @@ public final class BlockTable {
     public static final int G_BLOCKS_MOTION = 1;
     public static final int G_FULL_COLLISION = 1 << 1;
     public static final int G_SUFFOCATING = 1 << 2;
+    /** Potent sulfur erupting or flowing continuously: a geyser that launches entities above it. */
+    public static final int G_GEYSER = 1 << 3;
 
     private static final double[] EMPTY = new double[0];
     /** Full cube boxes. */

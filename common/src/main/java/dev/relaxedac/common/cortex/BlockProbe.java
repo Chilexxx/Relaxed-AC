@@ -9,4 +9,12 @@ package dev.relaxedac.common.cortex;
 public interface BlockProbe {
     /** Base {@link BlockClass} code of the block at the position (no {@link BlockClass#EXPOSED} flag). */
     int classify(int x, int y, int z);
+
+    /**
+     * Id of the biome at the position, or -1 if unknown/unsupported. Alternatives in another biome than the
+     * real dig are not comparable (badlands gold, mountain emeralds), so the x-ray test rejects them.
+     */
+    default int biome(int x, int y, int z) {
+        return -1;
+    }
 }

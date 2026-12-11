@@ -428,7 +428,10 @@ public final class MovementProcessor {
         PlayerBody before = body.clone();
         List<Compensated.Change> uncertain = comp.uncertain();
         PlayerEnv env = comp.env();
+        // a quick look for an active geyser under the player, so the simulator only searches its column then
+        env.geyserNear = geyserNear(body);
         PlayerEnv envMaybe = comp.maybeEnv(uncertain);
+        if (envMaybe != null) envMaybe.geyserNear = env.geyserNear;
         if (p.bootsUnsure()) {
             if (envMaybe == null) envMaybe = env.clone();
             envMaybe.leatherBoots = !env.leatherBoots;
@@ -557,7 +560,8 @@ public final class MovementProcessor {
         // or mob overlapping us (vanilla entity pushing), a shulker box lid, a block change still in flight.
         // That explains being stopped or held up, not moving further than the prediction: anything beyond
         // comes out of a small budget, so none of these can be used as cover for flying or speeding.
-        boolean blockerUncertain = (best.uncertain && !best.hard) || p.entities().uncertainColliderNear(predictedBox.inflate(1.0));
+        boolean blockerUncertain = (best.uncertain && !best.hard) || p.entities().uncertainColliderNear(predictedBox.inflate(1.0))
+                || p.nearWorldBorder(predictedBox, 1.0);
         boolean entityUncertain = blockerUncertain || pushersLastTick > 0;
         // A boat or a shulker may stop the player dead. A player or mob only pushes: 0.05 a tick on each axis
         // for every one that overlaps (Entity.push), in a direction we cannot know. An offset beyond that is
@@ -826,9 +830,28 @@ public final class MovementProcessor {
         p.world().unstableTouched = false;
         sim.tick(b, in, e, w);
         double off = offset(b, d);
-        boolean hard = sim.pushedOut || w.touchedUnloaded;
-        boolean unc = hard || w.touchedUncertain || p.world().unstableTouched;
+        // the push out of a block (moveTowardsClosestSpace) is simulated exactly: it is not a reason to leave the
+        // tick unjudged (that let a client step into a wall and then claim any position from inside it), only
+        // the small budget of an uncertain blocker
+        boolean hard = w.touchedUnloaded;
+        boolean unc = hard || sim.pushedOut || w.touchedUncertain || p.world().unstableTouched;
         return new Candidate(b, label(mask), off, unc, hard, mask, e, in, start);
+    }
+
+    private boolean geyserNear(PlayerBody b) {
+        var t = p.plugin().blockTable();
+        var w = p.world();
+        int x0 = McMath.floor(b.x) - 1, x1 = McMath.floor(b.x) + 1;
+        int z0 = McMath.floor(b.z) - 1, z1 = McMath.floor(b.z) + 1;
+        int yTop = McMath.floor(b.y) + 2, yLow = McMath.floor(b.y) - 31;
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                for (int y = yTop; y >= yLow; y--) {
+                    if (t.has2(w.state(x, y, z), dev.relaxedac.bukkit.engine.block.BlockTable.G_GEYSER)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private int groundTicks;
@@ -880,9 +903,9 @@ public final class MovementProcessor {
                             sim.tick(b, in, e, w);
                             double off = offset(b, d);
                             if (best == null || off < best.offset) {
-                                boolean hard = sim.pushedOut || w.touchedUnloaded;
+                                boolean hard = w.touchedUnloaded;
                                 best = new Candidate(b, "bruteforce:" + in.describe(), off,
-                                        hard || w.touchedUncertain || p.world().unstableTouched, hard, ref.mask, e, in, ref.start);
+                                        hard || sim.pushedOut || w.touchedUncertain || p.world().unstableTouched, hard, ref.mask, e, in, ref.start);
                                 if (off < EXACT) return best;
                             }
                         }

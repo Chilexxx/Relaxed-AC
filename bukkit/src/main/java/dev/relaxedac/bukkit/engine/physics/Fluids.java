@@ -151,7 +151,8 @@ public final class Fluids {
 
     private static boolean isSolidFace(BlockTable t, int s, int type, int dirOrdinal) {
         if (isType(t, s, type)) return false;
-        if (t.has(s, BlockTable.F_ICE) && t.name(s).equals("ice")) return false; // IceBlock instances only
+        // IceBlock instances only: ice and frosted ice (FrostedIceBlock extends IceBlock)
+        if (t.has(s, BlockTable.F_ICE) && (t.name(s).equals("ice") || t.name(s).equals("frosted_ice"))) return false;
         return t.sturdy(s, dirOrdinal);
     }
 }

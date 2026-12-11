@@ -39,11 +39,25 @@ public final class XrayService {
 
     /** Block probe over a server world; must only be used on the thread owning the probed region. */
     public BlockProbe probe(World w) {
-        return (x, y, z) -> {
-            if (y < w.getMinHeight() || y >= w.getMaxHeight()) return BlockClass.UNKNOWN;
-            if (!w.isChunkLoaded(x >> 4, z >> 4)) return BlockClass.UNKNOWN;
-            Block b = w.getBlockAt(x, y, z);
-            return classify(b.getType());
+        return new BlockProbe() {
+            @Override
+            public int classify(int x, int y, int z) {
+                if (y < w.getMinHeight() || y >= w.getMaxHeight()) return BlockClass.UNKNOWN;
+                if (!w.isChunkLoaded(x >> 4, z >> 4)) return BlockClass.UNKNOWN;
+                Block b = w.getBlockAt(x, y, z);
+                return XrayService.this.classify(b.getType());
+            }
+
+            @Override
+            public int biome(int x, int y, int z) {
+                if (y < w.getMinHeight() || y >= w.getMaxHeight()) return -1;
+                if (!w.isChunkLoaded(x >> 4, z >> 4)) return -1;
+                try {
+                    return w.getBiome(x, y, z).getKey().toString().hashCode() & 0x7FFFFFFF;
+                } catch (Throwable t) {
+                    return -1;
+                }
+            }
         };
     }
 

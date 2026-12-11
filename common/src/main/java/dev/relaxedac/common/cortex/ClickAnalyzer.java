@@ -13,12 +13,12 @@ import dev.relaxedac.common.util.StatMath;
  * never produces over ~100 clicks:
  * <ol>
  *   <li>constant: delay SD &le; {@link CortexConfig#clickConstSd} ticks;</li>
- *   <li>phase-locked: the cumulative tick index stays within a band of {@link CortexConfig#clickLockBand}
- *       ticks around a straight line (a fixed-period clock) and there is no pause;</li>
- *   <li>synthetic jitter: no double clicks, no pauses and a tempo dispersion index &le;
- *       {@link CortexConfig#clickDispersionMax} — i.i.d. bounded noise, where humans drift in tempo between
- *       and within bursts and produce occasional double clicks and hesitations.</li>
+ *   <li>phase-locked: within every burst of 16+ clicks the cumulative tick index stays within a band of
+ *       {@link CortexConfig#clickLockBand} ticks around its fitted straight line (a fixed-period clock), and
+ *       there is no pause;</li>
  * </ol>
+ * The tempo dispersion index is recorded as a feature only: a steady human clicker also looks like i.i.d.
+ * tick-quantised noise without double clicks or pauses, so it is not evidence on its own.
  * Evidence is the per-player rate of machine-like windows against the composite null rate
  * {@link CortexConfig#clickNullRate} (anytime-valid mixture e-process).
  */
@@ -26,6 +26,9 @@ final class ClickAnalyzer extends Analyzer {
     static final String KEY = "click.machine";
     private long lastTick = Long.MIN_VALUE;
     private int[] window = new int[100];
+    /** Whether a delay is the first one after a burst gap (its burst's phase is unrelated to the one before). */
+    private boolean[] burstStart = new boolean[100];
+    private boolean newBurst = true;
     private int size;
     private String lastWindow = "";
     static final String CADENCE = "click.cadence";
@@ -49,11 +52,16 @@ final class ClickAnalyzer extends Analyzer {
         CortexConfig cfg = cfg();
         if (window.length != cfg.clickWindow) {
             window = new int[Math.max(20, cfg.clickWindow)];
+            burstStart = new boolean[window.length];
             size = 0;
         }
         if (lastTick != Long.MIN_VALUE) {
             long d = clientTick - lastTick;
-            if (d >= 0 && d <= cfg.clickBurstGapTicks) {
+            if (d < 0 || d > cfg.clickBurstGapTicks) {
+                newBurst = true;
+            } else {
+                burstStart[size] = newBurst || size == 0;
+                newBurst = false;
                 window[size++] = (int) d;
                 if (size == window.length) {
                     processWindow(cfg);
@@ -120,16 +128,22 @@ final class ClickAnalyzer extends Analyzer {
             if (v == 0) zeros++;
             if (v >= pauseAt) pauses++;
         }
-        // phase lock: residual of the cumulative tick index around the best constant-period line
-        double slope = (double) sumOf(window) / n;
-        double cum = 0, minR = 0, maxR = 0;
-        for (int i = 0; i < n; i++) {
-            cum += window[i];
-            double r = cum - slope * (i + 1);
-            minR = Math.min(minR, r);
-            maxR = Math.max(maxR, r);
+        // phase lock: within each burst of at least LOCK_MIN_RUN delays, the cumulative tick index stays in a
+        // narrow band around its least-squares straight line (a fixed-period clock, tick-quantised). Bursts are
+        // judged apart: the pause between two bursts shifts the phase. Every judged burst must be locked and
+        // judged bursts must cover most of the window.
+        double band = 0;
+        int covered = 0;
+        for (int start = 0; start < n; ) {
+            int end = start + 1;
+            while (end < n && !burstStart[end]) end++;
+            if (end - start >= LOCK_MIN_RUN) {
+                band = Math.max(band, lockBand(start, end));
+                covered += end - start;
+            }
+            start = end;
         }
-        double band = maxR - minR;
+        if (covered < n * 0.6) band = Double.POSITIVE_INFINITY;
         // tempo dispersion index over 10 sub-windows (≈1 for i.i.d. delays, larger with tempo drift)
         int sub = 10, per = n / sub;
         double var = rs.variance();
@@ -149,8 +163,7 @@ final class ClickAnalyzer extends Analyzer {
 
         boolean constant = sd <= cfg.clickConstSd;
         boolean locked = band <= cfg.clickLockBand && pauses == 0;
-        boolean synthetic = zeros == 0 && pauses == 0 && dispersion <= cfg.clickDispersionMax;
-        boolean machine = constant || locked || synthetic;
+        boolean machine = constant || locked;
         profile().bern(KEY).add(machine);
 
         owner.observeFeature("click.cps", cps);
@@ -165,15 +178,36 @@ final class ClickAnalyzer extends Analyzer {
                 + CortexStats.f2(dup) + ", entropy " + CortexStats.f2(entropy) + "b, lag1 " + CortexStats.f2(ac)
                 + ", pauses " + pauses + ", double-clicks " + zeros + ", phase band " + CortexStats.f2(band)
                 + "t, dispersion " + CortexStats.f2(dispersion)
-                + (machine ? " → machine-like (" + (constant ? "constant " : "") + (locked ? "phase-locked " : "")
-                + (synthetic ? "synthetic-jitter" : "") + ")" : " → human-like");
+                + (machine ? " → machine-like (" + (constant ? "constant" : "") + (constant && locked ? " " : "")
+                + (locked ? "phase-locked" : "") + ")" : " → human-like");
         owner.check(this);
     }
 
-    private static long sumOf(int[] a) {
-        long s = 0;
-        for (int v : a) s += v;
-        return s;
+    private static final int LOCK_MIN_RUN = 16;
+
+    /** Spread of the cumulative tick index of delays [from, to) around its least-squares line. */
+    private double lockBand(int from, int to) {
+        int m = to - from + 1; // points 0..len, the first at cumulative 0
+        double sx = 0, sy = 0, sxx = 0, sxy = 0, cum = 0;
+        for (int k = 0; k < m; k++) {
+            if (k > 0) cum += window[from + k - 1];
+            sx += k;
+            sy += cum;
+            sxx += (double) k * k;
+            sxy += k * cum;
+        }
+        double den = m * sxx - sx * sx;
+        double slope = den == 0 ? 0 : (m * sxy - sx * sy) / den;
+        double icpt = (sy - slope * sx) / m;
+        double minR = Double.POSITIVE_INFINITY, maxR = Double.NEGATIVE_INFINITY;
+        cum = 0;
+        for (int k = 0; k < m; k++) {
+            if (k > 0) cum += window[from + k - 1];
+            double r = cum - (icpt + slope * k);
+            minR = Math.min(minR, r);
+            maxR = Math.max(maxR, r);
+        }
+        return maxR - minR;
     }
 
     @Override

@@ -110,16 +110,39 @@ public final class PopulationBaselines {
         }
     }
 
+    private static final long MAX_TABLE_BYTES = 16L << 20;
+
     private static Map<String, double[]> decompress(byte[] data) throws IOException {
         Map<String, double[]> out = new TreeMap<>();
-        try (DataInputStream in = new DataInputStream(new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(data)))) {
+        // bounded inflate: a small forged message must not expand into gigabytes
+        java.io.InputStream inflated = new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(data));
+        java.io.InputStream bounded = new java.io.FilterInputStream(inflated) {
+            private long left = MAX_TABLE_BYTES;
+
+            @Override
+            public int read() throws IOException {
+                if (left <= 0) throw new IOException("baseline table too large");
+                int b = super.read();
+                if (b >= 0) left--;
+                return b;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (left <= 0) throw new IOException("baseline table too large");
+                int r = super.read(b, off, (int) Math.min(len, left));
+                if (r > 0) left -= r;
+                return r;
+            }
+        };
+        try (DataInputStream in = new DataInputStream(bounded)) {
             int n = in.readInt();
             if (n < 0 || n > 100_000) throw new IOException("corrupt baseline table");
             for (int i = 0; i < n; i++) {
                 String key = in.readUTF();
                 double[] a = new double[7];
                 for (int j = 0; j < 7; j++) a[j] = in.readDouble();
-                out.put(key, a);
+                if (RunningStats.valid(a)) out.put(key, a);
             }
         }
         return out;
@@ -165,7 +188,7 @@ public final class PopulationBaselines {
             String key = in.readUTF();
             double[] a = new double[7];
             for (int j = 0; j < 7; j++) a[j] = in.readDouble();
-            loaded.put(key, RunningStats.fromArray(a));
+            if (RunningStats.valid(a)) loaded.put(key, RunningStats.fromArray(a));
         }
         stats.clear();
         stats.putAll(loaded);

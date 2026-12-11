@@ -112,8 +112,18 @@ public final class CortexConfig implements Cloneable {
     public double clickConstSd = 0.3;
     /** Tell 2: phase-locked (cumulative tick residual band &le; this) with no pauses. */
     public double clickLockBand = 1.25;
-    /** Unused: the dispersion index is only recorded as a feature (steady human clickers match it too). */
+    /**
+     * Tell 3, even tempo: no double click, no pause and a tempo dispersion index at or below this in a window.
+     * Steady humans can match it too, so it is a separate sub-test that stays silent until the server's own
+     * players have set how often they produce it (see {@link #clickEvenMinPlayers}).
+     */
     public double clickDispersionMax = 1.25;
+    /** Players (each with 30+ judged windows) the even-tempo population rate needs before that test may flag. */
+    public int clickEvenMinPlayers = 30;
+    /** Floor of the even-tempo null rate; the server's players raise it to their mean + populationSdMult·sd. */
+    public double clickEvenNullRate = 0.35;
+    public int clickEvenMinWindows = 30;
+    public int clickEvenMinHits = 20;
     /** Composite null: a human's long-run rate of machine-like windows is at most this. */
     public double clickNullRate = 0.25;
     public int clickMinWindows = 8;

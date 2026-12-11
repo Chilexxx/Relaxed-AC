@@ -446,11 +446,20 @@ public final class PlayerCortex {
     }
 
     Analyzer.SubTest bernTest(String key, double prior, long minTrials, long minHits) {
+        return bernTest(key, prior, minTrials, minHits, engine.config().populationMinPlayers);
+    }
+
+    Analyzer.SubTest bernTest(String key, double prior, long minTrials, long minHits, int minPlayers) {
         CortexConfig cfg = engine.config();
         BernoulliEvidence b = profile.bernoulli(key);
-        double r0 = engine.baselines().adaptiveNullRate(key, prior, cfg.populationMinPlayers, cfg.populationSdMult);
+        double r0 = engine.baselines().adaptiveNullRate(key, prior, minPlayers, cfg.populationSdMult);
         if (b == null) return new Analyzer.SubTest(key, 1, 0, 0, r0);
         return new Analyzer.SubTest(key, b.p(r0, minTrials, minHits), b.hits(), b.trials(), r0);
+    }
+
+    /** Players whose long-run rate of a Bernoulli sub-test has been measured (this zone or the network). */
+    long populationPlayers(String key) {
+        return engine.baselines().snapshot("rate." + key).n();
     }
 
     Analyzer.SubTest diffTest(String key, double floor, long minBaseline, long minExposed, long minHits) {

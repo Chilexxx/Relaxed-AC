@@ -17,13 +17,17 @@ import dev.relaxedac.common.util.StatMath;
  *       {@link CortexConfig#clickLockBand} ticks around its fitted straight line (a fixed-period clock), and
  *       there is no pause;</li>
  * </ol>
- * The tempo dispersion index is recorded as a feature only: a steady human clicker also looks like i.i.d.
- * tick-quantised noise without double clicks or pauses, so it is not evidence on its own.
+ * A third, separate test covers human-model clickers (butterfly, jitter): windows with no double click, no
+ * pause and a flat tempo (dispersion index &le; {@link CortexConfig#clickDispersionMax}). A steady person can
+ * produce those too, so this test is judged only against the rate the server's own players show (population
+ * mean + {@link CortexConfig#populationSdMult}·sd, never below {@link CortexConfig#clickEvenNullRate}) and stays
+ * silent until {@link CortexConfig#clickEvenMinPlayers} players have been measured.
  * Evidence is the per-player rate of machine-like windows against the composite null rate
  * {@link CortexConfig#clickNullRate} (anytime-valid mixture e-process).
  */
 final class ClickAnalyzer extends Analyzer {
     static final String KEY = "click.machine";
+    static final String EVEN = "click.even";
     private long lastTick = Long.MIN_VALUE;
     private int[] window = new int[100];
     /** Whether a delay is the first one after a burst gap (its burst's phase is unrelated to the one before). */
@@ -165,6 +169,9 @@ final class ClickAnalyzer extends Analyzer {
         boolean locked = band <= cfg.clickLockBand && pauses == 0;
         boolean machine = constant || locked;
         profile().bern(KEY).add(machine);
+        // even tempo: judged against how often this server's own players produce it (see evaluate)
+        boolean even = zeros == 0 && pauses == 0 && dispersion <= cfg.clickDispersionMax;
+        profile().bern(EVEN).add(even);
 
         owner.observeFeature("click.cps", cps);
         owner.observeFeature("click.sdMs", sd * 50);
@@ -179,7 +186,7 @@ final class ClickAnalyzer extends Analyzer {
                 + ", pauses " + pauses + ", double-clicks " + zeros + ", phase band " + CortexStats.f2(band)
                 + "t, dispersion " + CortexStats.f2(dispersion)
                 + (machine ? " → machine-like (" + (constant ? "constant" : "") + (constant && locked ? " " : "")
-                + (locked ? "phase-locked" : "") + ")" : " → human-like");
+                + (locked ? "phase-locked" : "") + ")" : " → human-like") + (even ? " (even tempo)" : "");
         owner.check(this);
     }
 
@@ -215,11 +222,28 @@ final class ClickAnalyzer extends Analyzer {
         CortexConfig cfg = cfg();
         SubTest t = owner.bernTest(KEY, cfg.clickNullRate, cfg.clickMinWindows, cfg.clickMinHits);
         SubTest c = owner.bernTest(CADENCE, cfg.cadenceNullRate, cfg.cadenceMinRuns, cfg.cadenceMinRuns);
-        if (t.trials() == 0 && c.trials() == 0) return Evaluation.NONE;
-        if (c.trials() > 0 && (t.trials() == 0 || c.p() < t.p())) {
-            return new Evaluation(Math.min(1.0, c.p() * 2), true, "clock-timed attack runs " + c.describe() + "; " + lastCadence);
+        // even tempo only counts once the server knows how evenly its real players click: until then it would
+        // be a guess about humans, and a steady human must never be flagged on a guess
+        long calibrated = owner.populationPlayers(EVEN);
+        boolean evenOn = calibrated >= cfg.clickEvenMinPlayers;
+        SubTest e = evenOn ? owner.bernTest(EVEN, cfg.clickEvenNullRate, cfg.clickEvenMinWindows, cfg.clickEvenMinHits,
+                cfg.clickEvenMinPlayers) : null;
+        boolean any = t.trials() > 0 || c.trials() > 0 || e != null && e.trials() > 0;
+        if (!any) return Evaluation.NONE;
+        int family = 1 + (c.trials() > 0 ? 1 : 0) + (e != null ? 1 : 0);
+        SubTest best = t;
+        String why = "machine-like click windows " + t.describe() + "; " + lastWindow;
+        if (c.trials() > 0 && c.p() < best.p()) {
+            best = c;
+            why = "clock-timed attack runs " + c.describe() + "; " + lastCadence;
         }
-        if (c.trials() > 0) return new Evaluation(Math.min(1.0, t.p() * 2), true, "machine-like click windows " + t.describe() + "; " + lastWindow);
-        return new Evaluation(t.p(), true, "machine-like click windows " + t.describe() + "; " + lastWindow);
+        if (e != null && e.trials() > 0 && e.p() < best.p()) {
+            best = e;
+            why = "even-tempo click windows " + e.describe() + " (null set by " + calibrated + " players); " + lastWindow;
+        }
+        if (e == null) {
+            why += " [even-tempo test waiting: " + calibrated + "/" + cfg.clickEvenMinPlayers + " players measured]";
+        }
+        return new Evaluation(Math.min(1.0, best.p() * family), true, why);
     }
 }

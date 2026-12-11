@@ -215,6 +215,7 @@ public final class AlertManager {
         String prefix = uuid + "|";
         merge.keySet().removeIf(k -> k.startsWith(prefix));
         mergeCount.keySet().removeIf(k -> k.startsWith(prefix));
+        punished.keySet().removeIf(k -> k.startsWith(prefix));
     }
 
     public void shutdown() {

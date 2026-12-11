@@ -145,12 +145,17 @@ public final class FlagStore {
 
     /** Queue a flag (any thread, never blocks; drops only if 200k flags are waiting). */
     public void record(AlertManager.Flag f) {
-        if (!plugin.getConfig().getBoolean("history.enabled", true)) return;
+        // only while the store is running: otherwise nothing would ever drain the queue
+        if (!enabled || !plugin.getConfig().getBoolean("history.enabled", true)) return;
         queue.offer(f);
     }
 
     private void flush() {
-        if (!enabled || queue.isEmpty()) return;
+        if (!enabled) return;
+        if (queue.isEmpty()) {
+            // a quiet server: the held row of the last burst still goes out once its merge window has passed
+            if (pending == null || System.currentTimeMillis() - pending.time() < 3000) return;
+        }
         List<AlertManager.Flag> batch = new ArrayList<>(Math.min(queue.size(), 5000));
         queue.drainTo(batch, 5000);
         List<Row> rows = new ArrayList<>(batch.size());

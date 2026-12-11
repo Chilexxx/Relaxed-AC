@@ -35,7 +35,8 @@ public final class PopulationBaselines {
         RunningStats s = stats.computeIfAbsent(key, k -> new RunningStats());
         synchronized (s) {
             if (s.count() >= 100) {
-                double sd = s.stdDev();
+                // a floor on the spread: 100 identical values (a rate of 0, say) would otherwise lock it for good
+                double sd = Math.max(s.stdDev(), Math.max(1.0E-3, Math.abs(s.mean()) * 0.05));
                 value = Math.max(s.mean() - 6 * sd, Math.min(s.mean() + 6 * sd, value));
             }
             s.add(value);

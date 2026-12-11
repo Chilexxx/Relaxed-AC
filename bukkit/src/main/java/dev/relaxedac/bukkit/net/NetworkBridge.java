@@ -24,7 +24,13 @@ public final class NetworkBridge implements PluginMessageListener {
     private volatile NetCodec codec;
     private volatile String networkName;
     private volatile boolean helloSent;
-    private final Map<UUID, NetMessage.ProfileLoad> loads = new ConcurrentHashMap<>();
+    /** Profiles that arrived before the player's join was handled, with their arrival time. */
+    private final Map<UUID, Held> loads = new ConcurrentHashMap<>();
+
+    private record Held(NetMessage.ProfileLoad load, long at) {}
+
+    /** How long a profile waits for its player's join: it is sent about a second after the proxy connects them. */
+    private static final long HOLD_MS = 30_000L;
 
     public NetworkBridge(RelaxedAC plugin) {
         this.plugin = plugin;
@@ -102,7 +108,13 @@ public final class NetworkBridge implements PluginMessageListener {
     }
 
     /** Profile the player built up in other zones (null if none arrived). */
-    public NetMessage.ProfileLoad takeLoad(UUID uuid) { return loads.remove(uuid); }
+    public NetMessage.ProfileLoad takeLoad(UUID uuid) {
+        Held h = loads.remove(uuid);
+        return h == null || System.currentTimeMillis() - h.at() > HOLD_MS ? null : h.load();
+    }
+
+    /** The player left: a profile still waiting for them is stale by their next join. */
+    public void forget(UUID uuid) { loads.remove(uuid); }
 
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] message) {
@@ -122,9 +134,14 @@ public final class NetworkBridge implements PluginMessageListener {
                 // unreadable: keep using local calibration
             }
         } else if (msg instanceof NetMessage.ProfileLoad load) {
-            loads.put(load.player(), load);
             RacPlayer rp = plugin.player(load.player());
-            if (rp != null) rp.execute(() -> plugin.applyProfile(rp, load));
+            if (rp != null) {
+                rp.execute(() -> plugin.applyProfile(rp, load)); // already joined: applied now, never kept
+            } else {
+                long now = System.currentTimeMillis();
+                loads.values().removeIf(h -> now - h.at() > HOLD_MS);
+                loads.put(load.player(), new Held(load, now));
+            }
         }
     }
 }

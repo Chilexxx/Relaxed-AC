@@ -166,6 +166,7 @@ public final class RacPlayer {
         this.entityId = player.getEntityId();
         this.heldSlot = player.getInventory().getHeldItemSlot();
         teleportMarkers.defaultReturnValue(Integer.MIN_VALUE);
+        latency.onError(t -> plugin.debugError(name, t));
         VanillaData.initEnv(Nms.handle(player), compensated.env());
         abilitiesFlying = compensated.env().serverFlying;
         movement.flyingClient = abilitiesFlying;
@@ -218,7 +219,12 @@ public final class RacPlayer {
         strictPendingUntil = System.nanoTime() + millis * 1_000_000L;
     }
     /** Exempt by /rac exempt, an exempt world, or the relaxedac.bypass permission. */
-    public boolean exempt() { return exempt || allowances.all(); }
+    public boolean exempt() { return exempt || worldExempt || allowances.all(); }
+
+    /** In a world listed under exempt-worlds (updated on every world change and on reload). */
+    private volatile boolean worldExempt;
+
+    public void setWorldExempt(boolean e) { worldExempt = e; }
     /** The /rac exempt toggle (and exempt worlds) only. */
     public boolean manuallyExempt() { return exempt; }
     public void setExempt(boolean e) { exempt = e; }
@@ -349,14 +355,33 @@ public final class RacPlayer {
         return collision.withEntities(entities.collidersNear(area, vehicle, entityId));
     }
 
-    public void attach(ChannelHandlerContext ctx) { this.ctx = ctx; }
+    public void attach(ChannelHandlerContext ctx) {
+        this.ctx = ctx;
+        drainEarly();
+    }
+
+    /** Tasks handed over before the handler was in the pipeline (the hook is added asynchronously at join). */
+    private final java.util.concurrent.ConcurrentLinkedQueue<Runnable> early = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    private void drainEarly() {
+        ChannelHandlerContext c = ctx;
+        if (c == null) return;
+        for (Runnable r; (r = early.poll()) != null; ) {
+            Runnable task = r;
+            c.executor().execute(() -> safe(task));
+        }
+    }
 
     public ChannelHandlerContext context() { return ctx; }
 
     /** Runs a task on this player's Netty thread (where all state lives). */
     public void execute(Runnable r) {
         ChannelHandlerContext c = ctx;
-        if (c == null) return;
+        if (c == null) {
+            if (early.size() < 64) early.add(r);
+            drainEarly(); // attached meanwhile: nothing else would run it
+            return;
+        }
         if (c.executor().inEventLoop()) safe(r);
         else c.executor().execute(() -> safe(r));
     }
@@ -713,7 +738,18 @@ public final class RacPlayer {
                     tick.pitch = m.getXRot(movement.pitch);
                     tick.onGround = m.isOnGround();
                     tick.horizontalCollision = m.horizontalCollision();
-                    if (!checks.badPackets.checkMove(tick)) out[i] = null;
+                    if (!checks.badPackets.checkMove(tick)) {
+                        // rejected (non-finite, outside the world, impossible pitch): dropped, and it does not move us
+                        out[i] = null;
+                        move = null;
+                        moveIndex = -1;
+                        tick.hasMove = tick.hasPos = tick.hasRot = false;
+                        tick.x = movement.lastX;
+                        tick.y = movement.lastY;
+                        tick.z = movement.lastZ;
+                        tick.yaw = movement.yaw;
+                        tick.pitch = movement.pitch;
+                    }
                 } else if (pk instanceof ServerboundClientTickEndPacket) {
                     hasTickEnd = true;
                 } else {
@@ -1144,13 +1180,37 @@ public final class RacPlayer {
 
     private int pre() { return latency.lastWrittenId(); }
 
+    private static final long PING_TIMEOUT_MS = 60_000L;
+    private static final int MAX_PENDING_PINGS = 4_096;
+
+    /** Tells the client why, then closes the connection (the close does not wait for a client that is not reading). */
+    private void close(ChannelHandlerContext c, String message, String reason) {
+        floodClosed = true;
+        plugin.getLogger().warning(name + " was disconnected: " + reason);
+        try {
+            c.writeAndFlush(new net.minecraft.network.protocol.common.ClientboundDisconnectPacket(
+                    net.minecraft.network.chat.Component.literal(message)));
+        } catch (Throwable t) {
+            plugin.debugError(name, t);
+        }
+        c.channel().close();
+    }
+
     /** Keeps RTT, interpolation timing and timeout checks fresh while nothing else is sent. */
     public void heartbeat() {
         ChannelHandlerContext c = ctx;
         if (c == null) return;
         c.executor().execute(() -> {
+            if (floodClosed) return;
             if (deferredPing == Integer.MIN_VALUE) post(c);
             checks.badPackets.checkTransactionTimeout();
+            // Pings answered in order with everything else: a client still connected that has answered none of
+            // them for this long is not playing (vanilla itself times out at 30 s). Without this, the pings and
+            // every change waiting on them would pile up for as long as it stays connected.
+            if (latency.oldestPendingMillis() > PING_TIMEOUT_MS || latency.pending() > MAX_PENDING_PINGS) {
+                close(c, "Timed out", "unanswered pings for " + latency.oldestPendingMillis() + " ms ("
+                        + latency.pending() + " pending)");
+            }
         });
     }
 
@@ -1271,8 +1331,9 @@ public final class RacPlayer {
             // accept still missing is a client that read the teleport and chose to ignore it (the server then
             // holds the player in place: hovering, or refusing a setback).
             latency.onAnswer(post(ctx), () -> {
-                if (teleportMarkers.containsKey(teleportId) && strictMovement()) {
-                    teleportMarkers.remove(teleportId);
+                // removed whoever the client is: a translated client that never accepts would otherwise add one
+                // entry per vanilla teleport resend for the whole session
+                if (teleportMarkers.remove(teleportId) != Integer.MIN_VALUE && strictMovement()) {
                     checks.badPackets.impossible("Teleport", "read a teleport and did not accept it");
                 }
             });
@@ -1543,8 +1604,16 @@ public final class RacPlayer {
                 double nx = tp.relatives().contains(net.minecraft.world.entity.Relative.X) ? t.x + pos.x : pos.x;
                 double ny = tp.relatives().contains(net.minecraft.world.entity.Relative.Y) ? t.y + pos.y : pos.y;
                 double nz = tp.relatives().contains(net.minecraft.world.entity.Relative.Z) ? t.z + pos.z : pos.z;
-                entities.moveTo(tp.id(), nx, ny, nz, post(ctx));
+                int postId = post(ctx);
+                entities.moveTo(tp.id(), nx, ny, nz, postId);
                 if (t.shapeByBlock) reshape(ctx, t, 0); // a frame, painting or knot: its box follows the block it is in
+                if (tp.id() == vehicleId) {
+                    // a plugin teleported the vehicle we ride: the client continues from there once it has it
+                    int vid = tp.id();
+                    latency.onAnswer(postId, () -> {
+                        if (vehicleId == vid) vehicles.onServerMove(nx, ny, nz);
+                    });
+                }
             }
             return;
         }
@@ -1559,6 +1628,20 @@ public final class RacPlayer {
             int postId = post(ctx);
             for (int id : rm.getEntityIds()) {
                 entities.remove(id, postId);
+                if (id == vehicleId) {
+                    // the vehicle we ride is gone (broken, killed, despawned): vanilla sends no SetPassengers, the
+                    // client simply dismounts. Without this the player would stay "riding" and unsimulated.
+                    vehicleChanges++;
+                    lastVehicleChangeTick = clientTicks;
+                    latency.onAnswer(postId, () -> {
+                        vehicleChanges--;
+                        lastVehicleChangeTick = clientTicks;
+                        if (vehicleId == id) {
+                            vehicleId = -1;
+                            vehicles.reset();
+                        }
+                    });
+                }
                 if (fireworks.rem(id)) {
                     fireworkRemovalsPending++;
                     compensated.add(pre(), postId, e -> e.fireworks = Math.max(0, e.fireworks - 1), null, "firework-");

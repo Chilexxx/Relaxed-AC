@@ -82,10 +82,8 @@ public final class VehicleProcessor {
                 p.plugin().getLogger().info("[vehicle-unknown] " + p.name + " vid=" + vid + " type=" + (tracked == null ? "untracked" : tracked.type)
                         + " stable=" + p.vehicleStable() + " tick=" + p.clientTicks());
             }
-            if (tracked != null && p.vehicleStable() && check.active()) {
-                check.flag("Control", 1.0, "moved a " + tracked.type + " the client never controls");
-                return snapBack(pos);
-            }
+            // A type we do not model (one added in a later version, say) is not judged: vanilla itself ignores
+            // vehicle moves for a vehicle the player does not control, so there is nothing to gain from faking one.
             resync(pos, mv);
             return true;
         }

@@ -44,14 +44,17 @@ public final class ConnectionThrottle {
             InetSocketAddress remote = event.getConnection().getRemoteAddress();
             InetAddress addr = remote == null ? null : remote.getAddress();
             if (addr != null && (t.exemptIps().contains(addr.getHostAddress()))) return;
-            boolean checkIp = addr != null && !(t.exemptLoopback() && addr.isLoopbackAddress()) && !bedrockShared(event);
+            boolean checkIp = addr != null && !(t.exemptLoopback() && addr.isLoopbackAddress());
+            // Bedrock players behind one Geyser share its address, but the UUID that marks them is the client's own
+            // claim at this point: a raised limit for them, never none (a bot could claim it too)
+            int perIpLimit = bedrockShared(event) ? t.perIpLogins() * 8 : t.perIpLogins();
             long now = System.currentTimeMillis();
 
             ArrayDeque<Long> times = checkIp ? perIp.computeIfAbsent(addr, a -> new ArrayDeque<>()) : null;
             if (times != null) {
                 synchronized (times) {
                     while (!times.isEmpty() && now - times.peekFirst() >= t.perIpWindowMillis()) times.pollFirst();
-                    if (times.size() >= t.perIpLogins()) {
+                    if (times.size() >= perIpLimit) {
                         deniedIp.incrementAndGet();
                         if (deniedAddresses.size() < 100_000) deniedAddresses.add(addr);
                         event.setResult(PreLoginEvent.PreLoginComponentResult.denied(

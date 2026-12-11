@@ -348,6 +348,8 @@ public final class BadPacketsCheck extends Check {
     public void impossible(String type, String details) { violation(type, details); }
 
     /** Not a judgement of the client: the connection is closed whoever it is. */
+    private long lastTimeoutCheck;
+
     public void flood(String what) {
         flag("Flood", 5.0, what + ", connection closed");
     }
@@ -373,6 +375,10 @@ public final class BadPacketsCheck extends Check {
     /** Ticks keep arriving while our pings stay unanswered: pongs are being held (backtrack / ping spoof). */
     public void checkTransactionTimeout() {
         if (!active() || player.packGrace()) return;
+        // judged once a second (the heartbeat runs every server tick): three slow checks are three seconds
+        long now = System.nanoTime();
+        if (now - lastTimeoutCheck < 1_000_000_000L) return;
+        lastTimeoutCheck = now;
         long oldest = player.latency().oldestPendingMillis();
         long limit = (long) Math.max(config().num("max-transaction-delay-ms", 8000), player.latency().rttMillis() * 4 + 1500);
         if (oldest > limit && player.timer().millisSinceTick() < 200) {

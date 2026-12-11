@@ -27,12 +27,16 @@ final class XrayAnalyzer extends Analyzer {
         return Detector.XRAY;
     }
 
+    private static final int MAX_SESSION_BREAKS = 4096;
+
     void onBreak(BlockBreak b) {
         CortexConfig cfg = cfg();
         if (current != null && current.shouldSplit(b, cfg)) closeSession();
         if (current == null) current = new MiningSession(sessionCounter++, b.world(), b.dimension(), b.nanoTime());
         current.record(b, cfg);
-        if (current.pathLen >= cfg.xrayMaxPathBlocks) closeSession();
+        // also closed after many distinct breaks: building or tree felling adds no path, and the session would
+        // otherwise hold every block it ever saw for as long as the player keeps at it
+        if (current.pathLen >= cfg.xrayMaxPathBlocks || current.minedCount() >= MAX_SESSION_BREAKS) closeSession();
     }
 
     /** Closes the current session and queues its plan if it is eligible. */

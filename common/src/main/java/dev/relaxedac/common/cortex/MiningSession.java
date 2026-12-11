@@ -41,6 +41,8 @@ final class MiningSession {
     private long[] minedList = new long[256];
     private int minedCount;
 
+    int minedCount() { return minedCount; }
+
     int breaks, oreBreaks, maskedBreaks, otherBreaks, visibleValuableBlocks;
 
     record OreObs(int x, int y, int z, int cls, boolean blind, int pathIndex, long nanos) {

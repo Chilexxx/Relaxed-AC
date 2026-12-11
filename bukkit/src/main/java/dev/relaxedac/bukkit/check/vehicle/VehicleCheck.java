@@ -15,8 +15,11 @@ public final class VehicleCheck extends Check {
 
     /** Returns false to drop the packet. */
     public boolean onMoveVehicle(ServerboundMoveVehiclePacket mv) {
-        if (!Double.isFinite(mv.position().x) || !Double.isFinite(mv.position().y) || !Double.isFinite(mv.position().z)) {
-            if (active()) flag("Invalid", 1.0, "non-finite vehicle position");
+        double x = mv.position().x, y = mv.position().y, z = mv.position().z;
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                || Math.abs(x) > 3.0E7 || Math.abs(z) > 3.0E7 || Math.abs(y) > 2.0E7) {
+            // vanilla's own limits: beyond them block loops would overflow int coordinates
+            if (active()) flag("Invalid", 1.0, "non-finite or out-of-world vehicle position");
             return false;
         }
         if (player.vehicleId() < 0 && player.vehicleConfirmedAbsent()) {

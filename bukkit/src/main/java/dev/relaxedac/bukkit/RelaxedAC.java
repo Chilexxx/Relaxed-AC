@@ -162,25 +162,47 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         if (ticker != null) ticker.cancel();
-        // profiles go to the proxy while we can still send (before Bukkit marks us disabled)
+        // Profiles are not sent from here: Bukkit refuses plugin messages from a disabled plugin. The proxy keeps
+        // the last periodic update (at most a minute old).
+        closeMenus();
         for (RacPlayer p : players.values()) {
             try {
-                network.sendProfile(p);
-            } catch (Throwable ignored) {
+                eject(p, true);
+            } catch (Throwable t) {
+                getLogger().warning("Could not unhook " + p.name + ": " + t);
             }
         }
-        for (RacPlayer p : players.values()) eject(p, true);
         players.clear();
+        if (alerts != null) alerts.shutdown(); // first: flags still queued there are recorded into the history
         if (history != null) history.shutdown();
-        if (alerts != null) alerts.shutdown();
         if (network != null) network.disable();
+        if (io != null) {
+            io.shutdown(); // the periodic engine save may be running: let it finish before the final one
+            try {
+                io.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (cortexEngine != null) {
             try {
                 cortexEngine.saveState(getDataFolder().toPath().resolve("cortex").resolve("engine.bin"));
             } catch (Throwable ignored) {
             }
         }
-        if (io != null) io.shutdown();
+    }
+
+    /** Menus stay open when the plugin goes away, and nothing would then stop items being taken out of them. */
+    private void closeMenus() {
+        for (Player online : getServer().getOnlinePlayers()) {
+            try {
+                if (online.getOpenInventory().getTopInventory().getHolder() instanceof dev.relaxedac.bukkit.gui.Menu) {
+                    online.closeInventory();
+                }
+            } catch (Throwable ignored) {
+                // Folia: not this player's thread; the listener below still cancels clicks until we are gone
+            }
+        }
     }
 
     private CortexConfig cortexConfig() {
@@ -212,6 +234,9 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         network.disable();
         network.enable();
         clientGuard.refresh();
+        for (RacPlayer rp : players.values()) {
+            scheduler.runAtEntity(rp.bukkit, () -> rp.setWorldExempt(config.exemptWorlds.contains(rp.bukkit.getWorld().getName())));
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -291,6 +316,13 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         network.onJoin(e.getPlayer());
     }
 
+    /** exempt-worlds follow the player: walking through a portal out of an exempt world ends the exemption. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onWorldChange(org.bukkit.event.player.PlayerChangedWorldEvent e) {
+        RacPlayer rp = players.get(e.getPlayer().getUniqueId());
+        if (rp != null) rp.setWorldExempt(config.exemptWorlds.contains(e.getPlayer().getWorld().getName()));
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent e) {
         RacPlayer p = players.remove(e.getPlayer().getUniqueId());
@@ -312,7 +344,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         if (network.active() && !forceStrict) rp.awaitProtocol(5000); // the proxy may be translating (ViaVersion on Velocity)
         // permission allowances (LuckPerms / any permissions plugin); we are on the player's thread here
         rp.setAllowances(permissions.compute(player));
-        if (config.exemptWorlds.contains(player.getWorld().getName())) rp.setExempt(true);
+        rp.setWorldExempt(config.exemptWorlds.contains(player.getWorld().getName()));
         Channel ch = Nms.channel(player);
         if (ch == null) return;
         players.put(player.getUniqueId(), rp);
@@ -332,16 +364,19 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         UUID id = player.getUniqueId();
         if (pc != null) {
             Path dir = getDataFolder().toPath().resolve("cortex").resolve("profiles");
+            rp.cortex().loadStarted();
             io.execute(() -> {
+                PlayerCortex restored = null;
                 try {
                     PlayerProfile saved = CortexEngine.loadProfile(dir, id);
                     if (saved != null) {
-                        PlayerCortex restored = cortexEngine.newPlayer(saved);
+                        restored = cortexEngine.newPlayer(saved);
                         restored.setBedrock(bedrock);
-                        rp.execute(() -> rp.cortex().restore(restored));
                     }
                 } catch (Throwable ignored) {
                 }
+                PlayerCortex done = restored;
+                rp.execute(() -> rp.cortex().restore(done)); // also ends the loading state when nothing was saved
             });
         }
         NetMessage.ProfileLoad load = network.takeLoad(id);
@@ -368,11 +403,14 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             });
         }
         alerts.forget(rp.uuid);
+        network.forget(rp.uuid);
         network.sendProfile(rp);
-        PlayerCortex pc = rp.cortex().cortex();
-        rp.cortex().close();
-        if (pc != null) {
+        if (rp.cortex().cortex() != null) {
             Runnable save = () -> {
+                // read here, on the player's thread, where restore() swaps it
+                PlayerCortex pc = rp.cortex().cortex();
+                rp.cortex().close();
+                if (pc == null || rp.cortex().loading()) return; // the stored profile was never read: keep it
                 pc.onQuit();
                 PlayerProfile snap = pc.exportProfile();
                 Path dir = getDataFolder().toPath().resolve("cortex").resolve("profiles");
@@ -390,8 +428,17 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
                     });
                 }
             };
-            if (disabling) save.run();
-            else rp.execute(save);
+            if (disabling) {
+                try {
+                    save.run();
+                } catch (Throwable t) {
+                    getLogger().warning("Could not save " + rp.name + "'s Cortex profile: " + t);
+                }
+            } else {
+                rp.execute(save);
+            }
+        } else {
+            rp.cortex().close();
         }
     }
 

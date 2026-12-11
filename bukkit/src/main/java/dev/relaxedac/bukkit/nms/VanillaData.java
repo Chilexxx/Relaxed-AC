@@ -528,7 +528,7 @@ public final class VanillaData {
     // entity types
     // ------------------------------------------------------------------------------------------
 
-    private static final Map<EntityType<?>, String> NAMES = new HashMap<>();
+    private static final Map<EntityType<?>, String> NAMES = new java.util.concurrent.ConcurrentHashMap<>(); // network threads
 
     public static String typeName(EntityType<?> type) {
         return NAMES.computeIfAbsent(type, t -> BuiltInRegistries.ENTITY_TYPE.getKey(t).getPath());

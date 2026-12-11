@@ -173,6 +173,7 @@ public final class CollisionWorld {
         int x0 = McMath.floor(area.minX() - 1.0E-7) - 1, x1 = McMath.floor(area.maxX() + 1.0E-7) + 1;
         int y0 = McMath.floor(area.minY() - 1.0E-7) - 1, y1 = McMath.floor(area.maxY() + 1.0E-7) + 1;
         int z0 = McMath.floor(area.minZ() - 1.0E-7) - 1, z1 = McMath.floor(area.maxZ() + 1.0E-7) + 1;
+        if (tooLarge(area, x0, x1, y0, y1, z0, z1)) return out;
         for (int x = x0; x <= x1; x++) {
             for (int z = z0; z <= z1; z++) {
                 for (int y = y0; y <= y1; y++) {
@@ -203,11 +204,29 @@ public final class CollisionWorld {
         return out;
     }
 
+    /** Blocks any one sweep may visit: far beyond any movement vanilla allows in a tick (elytra, riptide included). */
+    private static final long MAX_SWEEP = 1L << 18;
+
+    /**
+     * A box no legitimate tick can sweep (non-finite, or a delta the client forced into our state): not scanned, so
+     * the netty thread is never stuck on it. The tick counts as touching unloaded ground, so it is not judged.
+     */
+    private boolean tooLarge(Box area, int x0, int x1, int y0, int y1, int z0, int z1) {
+        if (!Double.isFinite(area.minX() + area.minY() + area.minZ() + area.maxX() + area.maxY() + area.maxZ())
+                || (long) (x1 - x0 + 1) * (long) (z1 - z0 + 1) * (long) (y1 - y0 + 1) > MAX_SWEEP
+                || x1 < x0 || y1 < y0 || z1 < z0) {
+            touchedUnloaded = true;
+            return true;
+        }
+        return false;
+    }
+
     public boolean noCollision(Box area) {
         for (Box e : entityBoxes) if (e.intersects(area)) return false;
         int x0 = McMath.floor(area.minX() - 1.0E-7) - 1, x1 = McMath.floor(area.maxX() + 1.0E-7) + 1;
         int y0 = McMath.floor(area.minY() - 1.0E-7) - 1, y1 = McMath.floor(area.maxY() + 1.0E-7) + 1;
         int z0 = McMath.floor(area.minZ() - 1.0E-7) - 1, z1 = McMath.floor(area.maxZ() + 1.0E-7) + 1;
+        if (tooLarge(area, x0, x1, y0, y1, z0, z1)) return true;
         for (int x = x0; x <= x1; x++) {
             for (int z = z0; z <= z1; z++) {
                 for (int y = y0; y <= y1; y++) {

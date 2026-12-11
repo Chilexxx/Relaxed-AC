@@ -21,6 +21,7 @@ public final class SimulationCheck extends Check {
     /** Returns true if the player should be set back. */
     public boolean handle(double offset, String type, String candidate, boolean hasPos) {
         if (!active() || allowed(type)) return false; // allowed behaviour builds no advantage either
+        if (!Double.isFinite(offset)) return false; // never reached with a valid tick; NaN would disable the check
         boolean tolerant = !player.strictMovement();
         double immediate = tolerant ? config().num("tolerant-immediate-offset", 0.25) : config().num("immediate-offset", 0.03);
         double threshold = tolerant ? config().num("tolerant-advantage-threshold", 0.4) : config().num("advantage-threshold", 0.02);

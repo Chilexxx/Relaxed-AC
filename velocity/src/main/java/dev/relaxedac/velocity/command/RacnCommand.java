@@ -305,6 +305,10 @@ public final class RacnCommand implements SimpleCommand {
             if (d != Durations.INVALID) {
                 duration = d;
                 reasonStart = 3;
+            } else if (Character.isDigit(args[2].charAt(0))) {
+                // a mistyped duration ("7days") must not turn into a permanent ban
+                send(src, S + "cUnknown duration " + S + "f" + Text.name(args[2]) + S + "c. Use e.g. 30m, 12h, 7d, 4w, or leave it out for permanent.");
+                return;
             }
         }
         String reason = args.length > reasonStart

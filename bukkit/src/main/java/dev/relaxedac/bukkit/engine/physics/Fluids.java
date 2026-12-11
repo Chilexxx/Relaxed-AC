@@ -72,6 +72,13 @@ public final class Fluids {
         int x0 = McMath.floor(box.minX()), y0 = McMath.floor(box.minY()), z0 = McMath.floor(box.minZ());
         int x1 = McMath.ceil(box.maxX()) - 1, y1 = McMath.ceil(box.maxY()) - 1, z1 = McMath.ceil(box.maxZ()) - 1;
         double entityY = bb.minY();
+        // a box no entity can have (non-finite, or so far out the int loop bounds overflow): nothing to scan
+        if (!Double.isFinite(box.minX() + box.maxX() + box.minY() + box.maxY() + box.minZ() + box.maxZ())
+                || Math.abs(box.minX()) > 3.1E7 || Math.abs(box.maxX()) > 3.1E7 || Math.abs(box.minZ()) > 3.1E7
+                || Math.abs(box.maxZ()) > 3.1E7 || Math.abs(box.minY()) > 2.1E7 || Math.abs(box.maxY()) > 2.1E7
+                || (long) (x1 - x0 + 1) * (z1 - z0 + 1) * (y1 - y0 + 1) > 4096) {
+            return out;
+        }
         for (int x = x0; x <= x1; x++) {
             for (int y = y0; y <= y1; y++) {
                 for (int z = z0; z <= z1; z++) {

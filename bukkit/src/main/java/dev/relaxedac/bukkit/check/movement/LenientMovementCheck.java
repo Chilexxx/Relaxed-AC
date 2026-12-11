@@ -74,12 +74,10 @@ public final class LenientMovementCheck extends Check {
                 || player.fireworkBoosts() > 0 || env.riptideStrength > 0;
         if (player.bedrock()) bedrockModel(t, dx, dy, dz, h, env, exemptMotion);
         if (!exemptMotion && h > maxH) {
-            flag("Speed", Math.min(5, (h - maxH) * 4 + 1), String.format(Locale.ROOT, "moved %.2f b/t (max %.2f)", h, maxH));
-            if (config().bool("setback", !player.bedrock())) setback();
+            if (flag("Speed", Math.min(5, (h - maxH) * 4 + 1), String.format(Locale.ROOT, "moved %.2f b/t (max %.2f)", h, maxH)) && (config().bool("setback", !player.bedrock()))) setback(); // alert-only settings and allowances hold
         }
         if (!exemptMotion && dy > maxUp && env.levitation < 0) {
-            flag("Vertical", Math.min(5, (dy - maxUp) * 4 + 1), String.format(Locale.ROOT, "rose %.2f blocks in a tick", dy));
-            if (config().bool("setback", !player.bedrock())) setback();
+            if (flag("Vertical", Math.min(5, (dy - maxUp) * 4 + 1), String.format(Locale.ROOT, "rose %.2f blocks in a tick", dy)) && (config().bool("setback", !player.bedrock()))) setback(); // alert-only settings and allowances hold
         }
         // NoFall: onGround claimed with nothing to stand on (exact collision shapes of the replica)
         if (t.onGround && !nothingBelowIsUncertain(t) && nothingBelow(t)) {
@@ -95,9 +93,9 @@ public final class LenientMovementCheck extends Check {
         // Jesus: standing on a fluid surface, with no block, boat or other entity to stand on
         if (t.onGround && !player.world().hasPending() && fluidBelow(t) && nothingBelow(t) && !entityBelow(t)) {
             if (++waterGround >= (player.bedrock() ? 10 : 5)) {
-                flag("Jesus", 1.0, String.format(Locale.ROOT, "stood on a fluid surface for %d ticks", waterGround));
+                boolean sb = flag("Jesus", 1.0, String.format(Locale.ROOT, "stood on a fluid surface for %d ticks", waterGround));
                 groundOverride = 0;
-                if (config().bool("setback", !player.bedrock()) || player.bedrock() && config().bool("bedrock-setback", true)) setback();
+                if (sb && (config().bool("setback", !player.bedrock()) || player.bedrock() && config().bool("bedrock-setback", true))) setback();
                 waterGround = 5;
             }
         } else {
@@ -115,8 +113,7 @@ public final class LenientMovementCheck extends Check {
             int limit = player.bedrock() ? 40 : 20;
             boolean special = nearClimbableOrFluid();
             if (risingAirTicks > limit && !special) {
-                flag("Fly", 1.0, "hovered/rose for " + risingAirTicks + " ticks in the air");
-                if (config().bool("setback", !player.bedrock())) setback();
+                if (flag("Fly", 1.0, "hovered/rose for " + risingAirTicks + " ticks in the air") && (config().bool("setback", !player.bedrock()))) setback(); // alert-only settings and allowances hold
                 risingAirTicks = limit / 2;
             }
             // gravity: in free fall every tick is faster downwards than the last (until terminal speed)
@@ -125,8 +122,7 @@ public final class LenientMovementCheck extends Check {
                 else noGravityTicks = Math.max(0, noGravityTicks - 2);
                 int gLimit = player.bedrock() ? 16 : 8;
                 if (noGravityTicks > gLimit) {
-                    flag("Gravity", 1.0, String.format(Locale.ROOT, "fell without accelerating for %d ticks (dy=%.3f)", noGravityTicks, dy));
-                    if (config().bool("setback", !player.bedrock())) setback();
+                    if (flag("Gravity", 1.0, String.format(Locale.ROOT, "fell without accelerating for %d ticks (dy=%.3f)", noGravityTicks, dy)) && (config().bool("setback", !player.bedrock()))) setback(); // alert-only settings and allowances hold
                     noGravityTicks = gLimit / 2;
                 }
             } else {

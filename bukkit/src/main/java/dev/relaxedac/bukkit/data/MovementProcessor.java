@@ -342,6 +342,13 @@ public final class MovementProcessor {
     public Result tick(TickData d, Result out) {
         out.dropMove = false;
         out.groundOverride = -1;
+        if (d.hasPos && !(Double.isFinite(d.x) && Double.isFinite(d.y) && Double.isFinite(d.z))) {
+            d.hasPos = false; // never reached: BadPackets rejects these first; a NaN must not reach the simulation
+            d.x = lastX; d.y = lastY; d.z = lastZ;
+        }
+        if (!(Double.isFinite(body.delta.x()) && Double.isFinite(body.delta.y()) && Double.isFinite(body.delta.z()))) {
+            body.delta = Vec3d.ZERO;
+        }
         if (d.hasRot) {
             yaw = d.yaw;
             pitch = d.pitch;
@@ -360,6 +367,7 @@ public final class MovementProcessor {
                 || p.compensated().env().spectator || p.exempt() || !p.predicts();
         if (skip) {
             slotKeyOwed = false;
+            p.compensated().dropAnswered(); // nothing else consumes them while ticks are not simulated
             endKnown0();
             resync(d);
             return out;
@@ -973,7 +981,9 @@ public final class MovementProcessor {
             double dx = d.x - lastX, dy = d.y - lastY, dz = d.z - lastZ;
             if (initialized) {
                 // estimate velocity so a later strict tick starts from a sensible state
-                body.delta = new Vec3d(dx * 0.91, (dy - 0.08) * 0.98, dz * 0.91);
+                // clamped: the jump is whatever the client says it was (a teleport it made up, a skipped tick)
+                body.delta = new Vec3d(McMath.clamp(dx * 0.91, -10.0, 10.0), McMath.clamp((dy - 0.08) * 0.98, -10.0, 10.0),
+                        McMath.clamp(dz * 0.91, -10.0, 10.0));
             }
             body.setPos(d.x, d.y, d.z);
             body.onGround = d.onGround;

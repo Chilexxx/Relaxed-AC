@@ -17,6 +17,7 @@ public final class AlertFormat {
     /** Severity bar: five cells, filled proportionally to vl/maxVl, colored by severity. */
     public static String bar(double vl, double maxVl) {
         double ratio = maxVl <= 0 ? 1 : Math.min(1, vl / maxVl);
+        if (!(ratio >= 0)) ratio = 0; // negative or NaN VL: an empty bar, never a negative loop count
         int filled = (int) Math.ceil(ratio * 5);
         String color = ratio >= 0.8 ? "4" : ratio >= 0.5 ? "c" : ratio >= 0.25 ? "6" : "e";
         StringBuilder sb = new StringBuilder();

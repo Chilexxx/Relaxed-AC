@@ -36,6 +36,11 @@ public final class Latency {
      */
     private final IntOpenHashSet unwritten = new IntOpenHashSet();
 
+    private java.util.function.Consumer<Throwable> errorHandler;
+
+    /** Where failures of tasks run on an answer are reported (the player's debug log). */
+    public void onError(java.util.function.Consumer<Throwable> handler) { this.errorHandler = handler; }
+
     public int allocate() {
         int id = nextId--;
         if (nextId < -2_000_000_000) nextId = ID_START;
@@ -94,7 +99,16 @@ public final class Latency {
             }
             lastAnsweredId = pid;
             List<Runnable> tasks = onAnswered.remove(pid);
-            if (tasks != null) for (Runnable r : tasks) r.run();
+            if (tasks != null) {
+                for (Runnable r : tasks) {
+                    // one failing task must not lose the rest, nor leave older pings unanswered
+                    try {
+                        r.run();
+                    } catch (Throwable t) {
+                        if (errorHandler != null) errorHandler.accept(t);
+                    }
+                }
+            }
             if (pid == id) break;
         }
         lastAnswerNanos = now;

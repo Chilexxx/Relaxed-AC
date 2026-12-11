@@ -86,6 +86,15 @@ public final class Compensated {
         return applied == null ? List.of() : applied;
     }
 
+    /**
+     * Forgets changes the client has certainly applied while their body part cannot be used (the tick is not
+     * simulated: exempt, riding, a client judged by the envelope instead). Their environment part was applied when
+     * answered; a knockback from minutes ago must not land on the body when simulation resumes.
+     */
+    public void dropAnswered() {
+        changes.removeIf(c -> latency.answered(c.post));
+    }
+
     /** Changes the client may or may not have applied before this tick. */
     public List<Change> uncertain() {
         List<Change> out = null;

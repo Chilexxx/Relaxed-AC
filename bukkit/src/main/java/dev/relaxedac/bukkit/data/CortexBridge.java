@@ -47,10 +47,18 @@ public final class CortexBridge {
 
     /** Swaps in the profile restored from disk (keeps evidence across sessions). */
     public void restore(PlayerCortex restored) {
-        if (pc == null) return;
+        loading = false;
+        if (pc == null || restored == null) return;
         restored.onJoin(System.currentTimeMillis());
         pc = restored;
     }
+
+    /** The saved profile is still being read: saving now would overwrite it with this session's fresh one. */
+    private boolean loading;
+
+    public void loadStarted() { loading = true; }
+
+    public boolean loading() { return loading; }
 
     private boolean on() { return pc != null; }
 

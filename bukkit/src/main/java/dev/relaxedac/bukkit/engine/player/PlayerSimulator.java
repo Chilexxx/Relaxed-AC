@@ -614,6 +614,8 @@ public final class PlayerSimulator {
         float maxDownStep = (float) env.stepHeight;
         if (b.flying || delta.y() > 0.0 || !in.shift || !isAboveGround(maxDownStep)) return delta;
         double dx = delta.x(), dz = delta.z();
+        // a non-finite or absurd delta would never shrink to zero in 0.05 steps
+        if (!Double.isFinite(dx) || !Double.isFinite(dz) || Math.abs(dx) > 64.0 || Math.abs(dz) > 64.0) return delta;
         double stepX = Math.signum(dx) * 0.05;
         double stepZ = Math.signum(dz) * 0.05;
         while (dx != 0.0 && canFallAtLeast(dx, 0.0, maxDownStep)) {

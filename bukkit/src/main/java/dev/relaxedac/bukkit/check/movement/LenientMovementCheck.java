@@ -29,6 +29,8 @@ public final class LenientMovementCheck extends Check {
 
     // ---- Bedrock motion model (see bedrockModel) ----
     private double prevMx, prevMz, prevDy, prevDy2;
+    /** Horizontal speed carried into the next tick: what was moved, but never more than physics allowed (plus float slack). */
+    private double prevCarry;
     private boolean prevKnown, prevSupported;
     private double advantage;
     private double airStartY = Double.NaN;
@@ -158,6 +160,7 @@ public final class LenientMovementCheck extends Check {
             if (exemptMotion || special) bedrockSkip = Math.max(bedrockSkip, exemptMotion ? 40 : 10);
             prevMx = dx;
             prevMz = dz;
+            prevCarry = h;
             prevDy2 = prevDy;
             prevDy = dy;
             prevKnown = true;
@@ -187,7 +190,8 @@ public final class LenientMovementCheck extends Check {
         // whether it began on the ground. So the previous tick's start decides the drag, this tick's start
         // (the previous position) the acceleration. When a start is not certain (rising past a ledge, nothing
         // below), both branches are allowed.
-        double v = prevKnown ? Math.hypot(prevMx, prevMz) : h;
+        // A boost added every tick must not become momentum the next tick is allowed to keep
+        double v = prevKnown ? prevCarry : h;
         double inertia = 0;
         if (prevSupported) inertia = Math.max(fMin, fMax) * 0.91;
         if (!prevSupported || prevDy2 > 1.0E-3) inertia = Math.max(inertia, 0.91);
@@ -233,6 +237,7 @@ public final class LenientMovementCheck extends Check {
         }
         prevMx = dx;
         prevMz = dz;
+        prevCarry = prevKnown ? Math.min(h, bound * 1.005 + 0.002) : h;
         prevDy2 = prevDy;
         prevDy = dy;
         prevKnown = true;

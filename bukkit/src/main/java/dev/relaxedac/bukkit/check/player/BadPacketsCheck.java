@@ -60,9 +60,10 @@ public final class BadPacketsCheck extends Check {
     }
 
     private void violation(String type, String details) {
-        // a non-finite position or a pitch past ±90° is impossible for any client, translated ones included
+        // a non-finite position or a pitch past ±90° is impossible for any client, translated ones included,
+        // and no packet from before we hooked in can carry one either
         boolean universal = type.equals("Invalid") || type.equals("Pitch");
-        if (universal ? !(active() && player.settled()) : !judged()) return;
+        if (universal ? !active() : !judged()) return;
         flag(type, 1.0, details);
     }
 

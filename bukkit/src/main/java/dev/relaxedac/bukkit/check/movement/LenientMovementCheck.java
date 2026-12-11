@@ -23,8 +23,16 @@ public final class LenientMovementCheck extends Check {
     private double safeX, safeY, safeZ;
     private boolean safeKnown;
     private int fakeGround;
+    private int waterGround;
     /** Per tick: 0 = rewrite the movement packet's onGround to false (impossible ground claim), -1 = keep. */
     public int groundOverride = -1;
+
+    // ---- Bedrock motion model (see bedrockModel) ----
+    private double prevMx, prevMz, prevDy, prevDy2;
+    private boolean prevKnown, prevSupported;
+    private double advantage;
+    private double airStartY = Double.NaN;
+    private int bedrockSkip;
 
     public LenientMovementCheck(RacPlayer p) {
         super(p, "envelope", "movement");
@@ -58,6 +66,7 @@ public final class LenientMovementCheck extends Check {
         }
         boolean exemptMotion = player.recentlyKnockedBack() || player.movement().body.fallFlying
                 || player.fireworkBoosts() > 0 || env.riptideStrength > 0;
+        if (player.bedrock()) bedrockModel(t, dx, dy, dz, h, env, exemptMotion);
         if (!exemptMotion && h > maxH) {
             flag("Speed", Math.min(5, (h - maxH) * 4 + 1), String.format(Locale.ROOT, "moved %.2f b/t (max %.2f)", h, maxH));
             if (config().bool("setback", !player.bedrock())) setback();
@@ -76,6 +85,17 @@ public final class LenientMovementCheck extends Check {
             }
         } else if (t.onGround) {
             fakeGround = 0;
+        }
+        // Jesus: standing on a fluid surface, with no block, boat or other entity to stand on
+        if (t.onGround && !player.world().hasPending() && fluidBelow(t) && nothingBelow(t) && !entityBelow(t)) {
+            if (++waterGround >= (player.bedrock() ? 10 : 5)) {
+                flag("Jesus", 1.0, String.format(Locale.ROOT, "stood on a fluid surface for %d ticks", waterGround));
+                groundOverride = 0;
+                if (config().bool("setback", !player.bedrock()) || player.bedrock() && config().bool("bedrock-setback", true)) setback();
+                waterGround = 5;
+            }
+        } else {
+            waterGround = 0;
         }
         // sustained flight: rising or hovering in the air without anything that allows it
         boolean ground = t.onGround && fakeGround == 0;
@@ -117,6 +137,172 @@ public final class LenientMovementCheck extends Check {
         lastX = t.x;
         lastY = t.y;
         lastZ = t.z;
+    }
+
+    /**
+     * Bedrock players: Geyser forwards the position the Bedrock client computed, so 1:1 prediction is out, but
+     * vanilla physics still bound every tick. From the movement of the previous tick (the client's velocity
+     * after collisions), this tick can add at most one tick of the strongest input: ground acceleration on
+     * the most slippery block under the player, or air acceleration, plus a sprint-jump boost when a jump was
+     * possible. Anything beyond that, with a margin, is advantage; it adds up and only a sustained sum is
+     * flagged, so rounding, Geyser's collision corrections and Bedrock's own small physics differences
+     * never are. Vertically, no jump goes higher than the jump strength allows.
+     */
+    private void bedrockModel(TickData t, double dx, double dy, double dz, double h, PlayerEnv env, boolean exemptMotion) {
+        PlayerEnv maybe = player.compensated().maybeEnv(player.compensated().uncertain());
+        boolean special = !plainAround(lastX, lastY, lastZ) || !plainAround(t.x, t.y, t.z);
+        boolean supported = !nothingBelowAt(lastX, lastY, lastZ);
+        if (exemptMotion || special || env.slowFalling && dy > 0 || env.levitation >= 0 || player.movement().body.fallFlying
+                || pushedByEntities(t) || bedrockSkip > 0) {
+            if (bedrockSkip > 0) bedrockSkip--;
+            if (exemptMotion || special) bedrockSkip = Math.max(bedrockSkip, exemptMotion ? 40 : 10);
+            prevMx = dx;
+            prevMz = dz;
+            prevDy2 = prevDy;
+            prevDy = dy;
+            prevKnown = true;
+            prevSupported = supported;
+            airStartY = Double.NaN;
+            advantage = Math.max(0, advantage - 0.01);
+            return;
+        }
+        double speed = Math.max(env.speed(true), maybe != null ? maybe.speed(true) : 0);
+        double fMax = 0.6, fMin = 0.6;
+        double hw = 0.3 * env.scale;
+        var table = player.plugin().blockTable();
+        for (int c = 0; c < 4; c++) {
+            int bx = (int) Math.floor(lastX + ((c & 1) == 0 ? -hw : hw)), bz = (int) Math.floor(lastZ + ((c & 2) == 0 ? -hw : hw));
+            for (int yy = 1; yy <= 2; yy++) {
+                int st = player.world().state(bx, (int) Math.floor(lastY - 0.5) - (yy - 1), bz);
+                if (st < 0) { fMax = 0.989; fMin = Math.min(fMin, 0.5); continue; }
+                if (table.has(st, dev.relaxedac.bukkit.engine.block.BlockTable.F_AIR)) continue;
+                float f = table.friction(st);
+                fMax = Math.max(fMax, f);
+                fMin = Math.min(fMin, f);
+            }
+        }
+        // Vanilla order (LivingEntity#aiStep, #travel): the friction of a tick is chosen by whether the player
+        // was on the ground when that tick began, and multiplies the velocity after its move; then the next
+        // tick adds a jump (0.2 along the facing when sprinting) and the input's acceleration, both again by
+        // whether it began on the ground. So the previous tick's start decides the drag, this tick's start
+        // (the previous position) the acceleration. When a start is not certain (rising past a ledge, nothing
+        // below), both branches are allowed.
+        double v = prevKnown ? Math.hypot(prevMx, prevMz) : h;
+        double inertia = 0;
+        if (prevSupported) inertia = Math.max(fMin, fMax) * 0.91;
+        if (!prevSupported || prevDy2 > 1.0E-3) inertia = Math.max(inertia, 0.91);
+        boolean groundPossible = supported;
+        boolean airPossible = !supported || prevDy > 1.0E-3;
+        double accel = 0;
+        if (groundPossible) {
+            for (double f : new double[]{fMin, 0.6, fMax}) accel = Math.max(accel, speed * (f > 0.6 ? 0.21600002 / (f * f * f) : 1.0));
+            if (dy > 1.0E-3) accel += 0.2;
+        }
+        if (airPossible) accel = Math.max(accel, 0.026);
+        double bound = v * inertia + accel;
+        double margin = config().num("bedrock-speed-margin", 1.02);
+        double excess = h - (bound * margin + config().num("bedrock-speed-slack", 0.005));
+        if (!prevKnown) excess = 0;
+        String tp = player.plugin().traceMovementPrefix;
+        if (tp != null && (player.name.startsWith(tp) || player.name.startsWith("." + tp))) {
+            player.plugin().getLogger().info(String.format(Locale.ROOT,
+                    "[trace-be] %s t=%d pos=(%.4f,%.4f,%.4f) d=(%.4f,%.4f,%.4f) h=%.4f v=%.4f in=%.3f g=%b a=%b bound=%.4f f=%.2f-%.2f spd=%.4f adv=%.3f",
+                    player.name, player.clientTicks(), t.x, t.y, t.z, dx, dy, dz, h, v, inertia, groundPossible, airPossible, bound, fMin, fMax, speed, advantage));
+        }
+        if (excess > 0) {
+            advantage += excess;
+        } else {
+            advantage = Math.max(0, advantage - 0.005);
+        }
+        double limit = config().num("bedrock-speed-buffer", 0.3);
+        if (advantage > limit && !allowed("Speed")) {
+            flag("Speed", Math.min(5, advantage * 3), String.format(Locale.ROOT, "Bedrock: %.3f b/t, physics allow %.3f (advantage %.2f blocks)", h, bound, advantage));
+            advantage = limit / 3;
+            if (config().bool("bedrock-setback", true)) setback();
+        }
+        // jump height: from the last block stood on, no higher than this jump strength reaches
+        if (supported && dy <= 0.0001) airStartY = t.y;
+        if (Double.isNaN(airStartY)) airStartY = supported ? t.y : lastY;
+        int jb = Math.max(env.jumpBoost, maybe != null ? maybe.jumpBoost : -1);
+        double jump = Math.max(env.jumpStrength, maybe != null ? maybe.jumpStrength : 0) + (jb >= 0 ? 0.1 * (jb + 1) : 0);
+        double apex = jumpApex(jump) + config().num("bedrock-jump-slack", 0.1);
+        if (t.y - airStartY > apex && !allowed("Vertical")) {
+            flag("Vertical", Math.min(5, (t.y - airStartY - apex) * 3 + 1), String.format(Locale.ROOT, "Bedrock: rose %.2f blocks above the ground it left (jump reaches %.2f)", t.y - airStartY, apex));
+            airStartY = t.y; // one flag per climb
+            if (config().bool("bedrock-setback", true)) setback();
+        }
+        prevMx = dx;
+        prevMz = dz;
+        prevDy2 = prevDy;
+        prevDy = dy;
+        prevKnown = true;
+        prevSupported = supported;
+    }
+
+    /** Highest point above the take-off of a jump with this initial velocity (vanilla gravity and drag). */
+    private static double jumpApex(double vy) {
+        double y = 0, best = 0;
+        for (int i = 0; i < 60 && vy > 0; i++) {
+            y += vy;
+            best = Math.max(best, y);
+            vy = (vy - 0.08) * 0.98;
+        }
+        return Math.max(best, 0.6); // a step up is as high as a jump without boost can get anyway
+    }
+
+    /**
+     * Nothing around that moves a player differently from plain ground and air: no fluid, climbable, web,
+     * powder snow, honey, scaffolding, bubble column or bouncy block (slime, bed), and every block loaded.
+     */
+    private boolean plainAround(double px, double py, double pz) {
+        var w = player.world();
+        var table = player.plugin().blockTable();
+        int bx = (int) Math.floor(px), by = (int) Math.floor(py), bz = (int) Math.floor(pz);
+        for (int x = bx - 1; x <= bx + 1; x++) for (int y = by - 2; y <= by + 2; y++) for (int z = bz - 1; z <= bz + 1; z++) {
+            int s = w.state(x, y, z);
+            if (s < 0) return false;
+            int f = table.flags(s);
+            if ((f & (dev.relaxedac.bukkit.engine.block.BlockTable.F_CLIMBABLE | dev.relaxedac.bukkit.engine.block.BlockTable.F_WATER
+                    | dev.relaxedac.bukkit.engine.block.BlockTable.F_LAVA | dev.relaxedac.bukkit.engine.block.BlockTable.F_BUBBLE_COLUMN
+                    | dev.relaxedac.bukkit.engine.block.BlockTable.F_SCAFFOLDING | dev.relaxedac.bukkit.engine.block.BlockTable.F_COBWEB
+                    | dev.relaxedac.bukkit.engine.block.BlockTable.F_POWDER_SNOW | dev.relaxedac.bukkit.engine.block.BlockTable.F_HONEY
+                    | dev.relaxedac.bukkit.engine.block.BlockTable.F_SLIME | dev.relaxedac.bukkit.engine.block.BlockTable.F_UNCERTAIN_SHAPE)) != 0) return false;
+            if (table.bounce(s) > 0) return false;
+        }
+        return true;
+    }
+
+    private boolean nothingBelowAt(double x, double y, double z) {
+        double hw = 0.3 * player.compensated().env().scale;
+        var area = new dev.relaxedac.bukkit.engine.math.Box(x - hw, y - 0.0625, z - hw, x + hw, y, z + hw);
+        var w = player.collisionWorld().context(y, false, player.compensated().env().leatherBoots, 0);
+        w.touchedUnloaded = false;
+        boolean free = w.noCollision(area);
+        return free && !w.touchedUnloaded;
+    }
+
+    /** Mobs and players push each other apart: a little speed the physics above do not include. */
+    private boolean pushedByEntities(TickData t) {
+        var area = new dev.relaxedac.bukkit.engine.math.Box(t.x - 1.0, t.y - 0.5, t.z - 1.0, t.x + 1.0, t.y + 2.3, t.z + 1.0);
+        for (var e : player.entities().all()) if (e.living && e.possibleBox().intersects(area)) return true;
+        return false;
+    }
+
+    /** The block just below the feet (or the one the feet are in) is a fluid. */
+    private boolean fluidBelow(TickData t) {
+        var table = player.plugin().blockTable();
+        int bx = (int) Math.floor(t.x), bz = (int) Math.floor(t.z);
+        for (int y : new int[]{(int) Math.floor(t.y - 0.05), (int) Math.floor(t.y)}) {
+            int s = player.world().state(bx, y, bz);
+            if (s >= 0 && table.has(s, dev.relaxedac.bukkit.engine.block.BlockTable.F_WATER | dev.relaxedac.bukkit.engine.block.BlockTable.F_LAVA)) return true;
+        }
+        return false;
+    }
+
+    private boolean entityBelow(TickData t) {
+        var area = new dev.relaxedac.bukkit.engine.math.Box(t.x - 1.5, t.y - 2, t.z - 1.5, t.x + 1.5, t.y + 1, t.z + 1.5);
+        for (var e : player.entities().all()) if (e.possibleBox().intersects(area)) return true;
+        return false;
     }
 
     private boolean nothingBelow(TickData t) {
@@ -173,6 +359,8 @@ public final class LenientMovementCheck extends Check {
     }
 
     private void reset(TickData t) {
+        prevKnown = false;
+        airStartY = Double.NaN;
         if (t.hasPos) {
             lastX = t.x;
             lastY = t.y;

@@ -156,6 +156,40 @@ public final class EntityTracker {
             lerpTicks = LERP_STEPS + 1; // unknown until the next position packet is confirmed
         }
 
+        // ---- recent server positions (Bedrock: when the client got them is not known exactly) ----
+        private static final int HIST = 16;
+        private final long[] histNanos = new long[HIST];
+        private final double[] histX = new double[HIST], histY = new double[HIST], histZ = new double[HIST];
+        private int histHead, histSize;
+
+        void record(double px, double py, double pz) {
+            int i = (histHead + histSize) % HIST;
+            if (histSize == HIST) histHead = (histHead + 1) % HIST;
+            else histSize++;
+            histNanos[i] = System.nanoTime();
+            histX[i] = px;
+            histY[i] = py;
+            histZ[i] = pz;
+        }
+
+        /**
+         * Every hitbox the entity had on the server within the last {@code windowMillis}, the one it had when
+         * the window began included, together with {@link #possibleBox()}.
+         */
+        public Box recentBox(long windowMillis) {
+            Box b = possibleBox();
+            if (riding != null) return b;
+            long from = System.nanoTime() - windowMillis * 1_000_000L;
+            double x0 = b.minX(), y0 = b.minY(), z0 = b.minZ(), x1 = b.maxX(), y1 = b.maxY(), z1 = b.maxZ();
+            for (int k = histSize - 1; k >= 0; k--) {
+                int i = (histHead + k) % HIST;
+                x0 = Math.min(x0, histX[i] + cover[0]); y0 = Math.min(y0, histY[i] + cover[1]); z0 = Math.min(z0, histZ[i] + cover[2]);
+                x1 = Math.max(x1, histX[i] + cover[3]); y1 = Math.max(y1, histY[i] + cover[4]); z1 = Math.max(z1, histZ[i] + cover[5]);
+                if (histNanos[i] < from) break; // the position the window began with
+            }
+            return new Box(x0, y0, z0, x1, y1, z1);
+        }
+
         public Box currentBox() {
             return new Box(x + shape[0], y + shape[1], z + shape[2], x + shape[3], y + shape[4], z + shape[5]);
         }
@@ -190,6 +224,7 @@ public final class EntityTracker {
         t.x = nx;
         t.y = ny;
         t.z = nz;
+        t.record(nx, ny, nz);
         t.widen(nx, ny, nz);
         t.lerpTicks = LERP_STEPS + 1; // uncertain until confirmed, then interpolating
         t.movesPending++;

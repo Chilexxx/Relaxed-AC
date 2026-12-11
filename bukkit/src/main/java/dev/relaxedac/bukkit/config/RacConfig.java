@@ -24,6 +24,15 @@ public final class RacConfig {
             Object o = extra.get(key);
             return o instanceof Boolean b ? b : def;
         }
+
+        /** A list of strings, or {@code def} when the key is absent. */
+        public List<String> strings(String key, List<String> def) {
+            Object o = extra.get(key);
+            if (!(o instanceof List<?> l)) return def;
+            List<String> out = new java.util.ArrayList<>(l.size());
+            for (Object e : l) out.add(String.valueOf(e));
+            return out;
+        }
     }
 
     private static final CheckConfig DEFAULT = new CheckConfig(true, 0, 100, List.of(), 6, 0,

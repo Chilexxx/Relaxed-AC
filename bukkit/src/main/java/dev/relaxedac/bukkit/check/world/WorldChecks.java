@@ -74,6 +74,7 @@ public final class WorldChecks {
     private final List<Target> targets = new ArrayList<>(4);
     private int distinctDigs;
     private long firstDigKey = Long.MIN_VALUE;
+    private final it.unimi.dsi.fastutil.longs.LongArrayList digKeysThisTick = new it.unimi.dsi.fastutil.longs.LongArrayList(4);
     private int placements;
     /**
      * Holding the use button repeats every four ticks ({@code Minecraft.rightClickDelay}); anything faster is
@@ -173,6 +174,7 @@ public final class WorldChecks {
         p.world().commitOwnChanges();
         distinctDigs = 0;
         firstDigKey = Long.MIN_VALUE;
+        digKeysThisTick.clear();
         placements = 0;
         while (!lateDigs.isEmpty() && !p.handUnknown()) {
             LateDig l = lateDigs.poll();
@@ -336,7 +338,13 @@ public final class WorldChecks {
                 if (!p.checks().inventory.action("mining")) return false;
                 if (impossibleWhileUsing("mining")) return false;
                 long key = BlockPos.asLong(x, y, z);
-                if (firstDigKey == Long.MIN_VALUE) firstDigKey = key;
+                if (p.bedrock()) {
+                    // Geyser starts each block a Bedrock client names; ABORT + START or a quick sweep can name two
+                    // in one tick, a nuker names many.
+                    if (!digKeysThisTick.contains(key)) digKeysThisTick.add(key);
+                    if (!creative && digKeysThisTick.size() >= (int) nuker.config().num("bedrock-blocks", 3)
+                            && nuker.flag("Bedrock", 1.0, "started breaking " + digKeysThisTick.size() + " blocks in one tick (Bedrock)")) return false;
+                } else if (firstDigKey == Long.MIN_VALUE) firstDigKey = key;
                 else if (key != firstDigKey && !creative && !nuker.allowed("Multi")) {
                     nuker.flag("Multi", 1.0, "started breaking two different blocks in one tick");
                     return false;
@@ -364,7 +372,8 @@ public final class WorldChecks {
                     p.world().predictBreak(x, y, z, act.getSequence());
                     p.world().clientChangedAround(x, y, z, act.getSequence());
                 }
-                if (!p.compensated().env().instabuild) noProgressUntil = tickIndex() + DESTROY_DELAY;
+                // Bedrock has no destroy delay between blocks
+                if (!p.compensated().env().instabuild && !p.bedrock()) noProgressUntil = tickIndex() + DESTROY_DELAY;
                 if (d != null) {
                     if (d == digs.get(0)) digging = false;
                     d.progress = 0.0F;
@@ -383,6 +392,22 @@ public final class WorldChecks {
                     return false;
                 }
                 int state = solidState(x, y, z);
+                if (p.bedrock()) {
+                    // Geyser counts break actions, not ticks, and lets a block go at 0.65 of the progress; a
+                    // Bedrock client breaks at 1.0 by its own (sometimes slightly different) tool rules. Judge the
+                    // client ticks it took, with the fastest state the server knows of, and a wide margin.
+                    float min = (float) fastBreak.config().num("bedrock-min-progress", 0.8);
+                    if (progress < min && !uncertain && !p.world().unstableForDig(x, y, z) && state >= 0 && !p.handUnknown()) {
+                        float perTick = Math.max(1.0E-6F, destroyStepAt(state));
+                        boolean cancel = fastBreak.flag("Bedrock", 1.0, String.format(Locale.ROOT,
+                                "broke %s at %.0f%% progress in %d ticks, needs %d (Bedrock)", VanillaData.blockName(state),
+                                progress * 100.0F, ticksTaken + 1, (int) Math.ceil(1.0 / perTick)));
+                        p.cortex().onDigFinish(x, y, z, state, ticksTaken, false);
+                        return !cancel;
+                    }
+                    p.cortex().onDigFinish(x, y, z, state, ticksTaken, true);
+                    return true;
+                }
                 if (progress < 1.0F - 1.0E-5F && !uncertain && !p.world().unstableForDig(x, y, z)) {
                     LateDig l = new LateDig(state, progress, unknownTicks, unknownUsed, ticksTaken, x, y, z);
                     if (unknownTicks > 0 && p.handUnknown()) {

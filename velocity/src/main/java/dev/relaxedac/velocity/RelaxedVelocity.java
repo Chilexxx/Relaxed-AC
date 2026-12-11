@@ -111,6 +111,30 @@ public final class RelaxedVelocity {
         }
     }
 
+    /**
+     * Geyser answers the backend's ping packets itself unless gameplay.forward-player-ping is on. Backends
+     * then cannot measure a Bedrock player's latency: their Bedrock checks fall back to wider margins.
+     */
+    private void checkGeyserPing() {
+        if (!bedrock.geyserPresent()) return;
+        Path cfg = dataDir.getParent().resolve("Geyser-Velocity").resolve("config.yml");
+        try {
+            for (String line : java.nio.file.Files.readAllLines(cfg)) {
+                String t = line.trim();
+                if (t.startsWith("forward-player-ping:")) {
+                    if (t.endsWith("false")) {
+                        logger.warn("Geyser's gameplay.forward-player-ping is false: backends cannot measure Bedrock players' "
+                                + "latency, so their reach and timer checks use wider margins. Set it to true in "
+                                + cfg + " for tighter Bedrock checks.");
+                    }
+                    return;
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // no readable Geyser config: nothing to say
+        }
+    }
+
     private void enable() throws IOException {
         ConfigLoader.Result loaded = ConfigLoader.load(dataDir);
         config = loaded.config();
@@ -118,6 +142,7 @@ public final class RelaxedVelocity {
 
         RateLimitedLog warn = new RateLimitedLog(logger, 30_000);
         bedrock = new BedrockDetector(proxy, logger);
+        checkGeyserPing();
         sessions = new SessionManager(proxy, bedrock);
         ZoneRegistry zones = new ZoneRegistry();
         bridge = new NetworkBridge(proxy, logger, warn, zones);

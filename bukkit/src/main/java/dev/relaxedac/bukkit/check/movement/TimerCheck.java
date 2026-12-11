@@ -68,11 +68,15 @@ public final class TimerCheck extends Check {
         // No hold-back while a resource pack loads: a stalled client only ever runs fewer ticks, and the
         // catch-up after a stall is at most ten ticks a frame, which the slack already covers.
         if (!active() || size == 0 || !player.settled()) return;
+        // Bedrock: Geyser answers our pings itself unless it forwards them (forward-player-ping), so a tick the
+        // Bedrock client produced before a ping reached Geyser can still arrive after the answer, after a stall
+        // of the Bedrock connection all at once. Their slack covers such a stall; a faster clock still adds up.
+        double slack = player.bedrock() ? config().num("bedrock-catch-up-ticks", 100.0) : CATCH_UP_SLACK;
         double worst = 0;
         int worstIdx = -1;
         for (int k = 0; k < size; k++) {
             int i = (head + k) % SAMPLES;
-            double allowed = (now - sampleSent[i]) / 1_000_000.0 / msPerTick + CATCH_UP_SLACK;
+            double allowed = (now - sampleSent[i]) / 1_000_000.0 / msPerTick + slack;
             double excess = (ticks - sampleTick[i]) - allowed;
             if (excess > worst) {
                 worst = excess;
@@ -95,7 +99,7 @@ public final class TimerCheck extends Check {
             double rSecs = Math.max(0.05, (now - sampleSent[recent]) / 1.0E9);
             double speed = (ticks - sampleTick[recent]) / (rSecs * (1000.0 / msPerTick));
             boolean sb = flag("Speed", Math.min(5.0, worst), String.format(Locale.ROOT,
-                    "%d ticks in %.2fs (max %.0f) ~%.2fx", n, secs, secs * (1000.0 / msPerTick) + CATCH_UP_SLACK, speed));
+                    "%d ticks in %.2fs (max %.0f) ~%.2fx", n, secs, secs * (1000.0 / msPerTick) + slack, speed));
             // consume the excess so one burst is one flag
             for (int k = 0; k < size; k++) sampleTick[(head + k) % SAMPLES] += (long) Math.ceil(worst);
             if (sb) player.movement().requestSetback();
@@ -132,6 +136,8 @@ public final class TimerCheck extends Check {
      * seconds of it, before the missing ticks mean anything.
      */
     private void blinkCheck() {
+        // a Bedrock client may not answer our pings at all (Geyser does, while the client is paused or frozen)
+        if (player.bedrock()) return;
         if (!active() || !player.tickEndMode() || !player.clientLoaded() || player.dead() || player.packGrace()) return;
         long now = System.nanoTime();
         if (firstPongAfterTick < 0) {

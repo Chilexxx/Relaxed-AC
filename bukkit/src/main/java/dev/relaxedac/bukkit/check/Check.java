@@ -49,12 +49,38 @@ public abstract class Check {
     }
 
     /**
+     * Flag types that are sound for Bedrock players on a LENIENT policy: Geyser rebuilds their Java packets,
+     * so rules about the Java client's packet structure, rotations and timing say nothing about them, while
+     * these hold for any client. {@code null}: every type. Overridable per check with {@code bedrock-types}.
+     */
+    protected java.util.List<String> bedrockTypes() {
+        return switch (name) {
+            case "badpackets" -> java.util.List.of("Invalid", "Pitch");
+            case "reach" -> java.util.List.of("Bedrock");
+            case "multiaura" -> java.util.List.of("Bedrock");
+            case "nuker", "fastbreak" -> java.util.List.of("Bedrock");
+            case "timer" -> java.util.List.of("Speed");
+            case "badattack" -> java.util.List.of("Self", "Spectator", "State");
+            default -> null;
+        };
+    }
+
+    /** Whether a flag of this type may be raised for this player (Bedrock players: only sound types). */
+    protected boolean typeApplies(String type) {
+        if (!player.bedrock()) return true;
+        RacConfig.CheckConfig c = config();
+        if (c.bedrock() != RacConfig.BedrockPolicy.LENIENT) return true;
+        java.util.List<String> types = c.strings("bedrock-types", bedrockTypes());
+        return types == null || types.contains(type);
+    }
+
+    /**
      * Records a violation. Returns true when the configured setback threshold is reached, so the
      * caller should prevent the action (setback, cancel, rewrite).
      */
     public boolean flag(String type, double amount, String details) {
         // a check that is switched off (or off for Bedrock, or bypassed by permission) neither flags nor acts
-        if (!active() || allowed(type)) return false;
+        if (!active() || allowed(type) || !typeApplies(type)) return false;
         RacConfig.CheckConfig c = config();
         vl += amount;
         flags++;

@@ -92,7 +92,11 @@ public final class CombatChecks {
             badAttack.flag("Spear", 1.0, "attack packet while holding a spear (vanilla stabs)");
             return false;
         }
-        if (tick.attacked.size() > 1) {
+        if (p.bedrock()) {
+            // A Bedrock touch screen can tap two mobs within one tick; three is no hand.
+            if (tick.attacked.size() >= (int) multiAura.config().num("bedrock-targets", 3)
+                    && multiAura.flag("Bedrock", 1.0, tick.attacked.size() + " different targets in one tick (Bedrock)")) return false;
+        } else if (tick.attacked.size() > 1) {
             multiAura.flag("Targets", 1.0, tick.attacked.size() + " different targets in one tick");
             return false;
         }
@@ -181,6 +185,10 @@ public final class CombatChecks {
             });
             custom = longest[0];
         }
+        if (p.bedrock()) {
+            verifyBedrock(e, id, what, attack, entityRange, custom, env);
+            return;
+        }
         float yaw = p.movement().yaw, pitch = p.movement().pitch;
         Vec3 look = WorldChecks.lookVector(yaw, pitch);
         double maxDist = Math.max(blockRange, entityRange);
@@ -249,6 +257,39 @@ public final class CombatChecks {
         }
         if (blocked && !p.world().hasPending()) {
             if (wallHit.buffered(1.0, 1.5, "Block", 1.0, what + " " + e.type + " through a block") && attack) cancelAttacks = true;
+        }
+    }
+
+    /**
+     * Bedrock players: a touch screen hits whatever is tapped, not what the crosshair points at, and Geyser
+     * may answer our pings itself, so neither the aim nor the exact moment the client saw the entity is
+     * known. What holds for every Bedrock input is distance: from any eye height a Bedrock pose has to any
+     * place the entity had within the recent window (latency plus Bedrock's interpolation), the hit must be
+     * within the attack range plus a margin for Bedrock's hit detection.
+     */
+    private void verifyBedrock(EntityTracker.Tracked e, int id, String what, boolean attack, double entityRange,
+                               AttackRange custom, PlayerEnv env) {
+        dev.relaxedac.bukkit.config.RacConfig.CheckConfig rc = reach.config();
+        long window = (long) rc.num("bedrock-window-ms", 400) + 2L * Math.min(1000, p.ping());
+        Box pb = e.recentBox(window);
+        double base = custom != null ? Math.max(custom.maxReach(), env.creative ? custom.maxCreativeReach() : 0) + custom.hitboxMargin() : entityRange;
+        if (env.creative) base = Math.max(base, 5.0);
+        double limit = base + rc.num("bedrock-margin", 0.6);
+        double feet = p.movement().lastY;
+        double[] eyes = {feet + 1.62, feet + 1.54, feet + Pose.CROUCHING.eye(1f), feet + Pose.SWIMMING.eye(1f)};
+        double closest = Math.sqrt(minEyeDistanceSqr(pb, eyes));
+        String tracePrefix = p.plugin().traceMovementPrefix;
+        if (tracePrefix != null && p.name.startsWith(tracePrefix)) {
+            p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-hit] %s bedrock %s %s#%d closest=%.4f limit=%.2f window=%dms",
+                    p.name, what, e.type, id, closest, limit, window));
+        }
+        if (closest > limit && attack) {
+            if (reach.buffered(1.0, rc.num("bedrock-buffer", 2.0), "Bedrock", Math.min(5.0, (closest - limit) * 3 + 1),
+                    String.format(Locale.ROOT, "Bedrock: %s %s at %.2f blocks (max %.2f)", what, e.type, closest, limit))) {
+                cancelAttacks = true;
+            }
+        } else if (attack) {
+            reach.relax(0.25);
         }
     }
 

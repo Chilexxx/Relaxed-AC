@@ -31,6 +31,7 @@ final class ClickAnalyzer extends Analyzer {
     static final String CADENCE = "click.cadence";
     private long lastAttack = Long.MIN_VALUE;
     private long cadenceGap;
+    private long lastCadenceGap;
     private int cadenceCount;
     private boolean cadenceSame;
     private String lastCadence = "";
@@ -73,7 +74,14 @@ final class ClickAnalyzer extends Analyzer {
         CortexConfig cfg = cfg();
         if (lastAttack != Long.MIN_VALUE && clientTick > lastAttack) {
             long g = clientTick - lastAttack;
-            if (g >= cfg.cadenceMinGap && g <= cfg.cadenceMaxGap) {
+            // the first hit of an engagement (a gap far from the one before) starts a new run: it says
+            // nothing about how the hits within the fight are timed
+            if (cadenceCount > 0 && Math.abs(g - lastCadenceGap) > cfg.cadenceRestartDiff) cadenceCount = 0;
+            boolean restart = lastCadenceGap > 0 && Math.abs(g - lastCadenceGap) > cfg.cadenceRestartDiff;
+            lastCadenceGap = g;
+            if (restart) {
+                // nothing: this gap only opens the run
+            } else if (g >= cfg.cadenceMinGap && g <= cfg.cadenceMaxGap) {
                 if (cadenceCount == 0) {
                     cadenceGap = g;
                     cadenceSame = true;

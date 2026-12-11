@@ -53,7 +53,8 @@ public abstract class Check {
      * caller should prevent the action (setback, cancel, rewrite).
      */
     public boolean flag(String type, double amount, String details) {
-        if (allowed(type)) return false;
+        // a check that is switched off (or off for Bedrock, or bypassed by permission) neither flags nor acts
+        if (!active() || allowed(type)) return false;
         RacConfig.CheckConfig c = config();
         vl += amount;
         flags++;

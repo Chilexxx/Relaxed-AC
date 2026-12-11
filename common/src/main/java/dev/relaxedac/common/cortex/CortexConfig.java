@@ -123,8 +123,10 @@ public final class CortexConfig implements Cloneable {
     public int cadenceMaxGap = 40;
     /** Gaps in one run; a run is a hit when they are all identical. */
     public int cadenceRun = 8;
-    public double cadenceNullRate = 0.02;
-    public int cadenceMinRuns = 5;
+    public double cadenceNullRate = 0.05;
+    public int cadenceMinRuns = 6;
+    /** A gap this much longer or shorter than the one before starts a new run (a new engagement). */
+    public int cadenceRestartDiff = 4;
 
     // ---------------------------------------------------------------- aim
     public int aimGridSamples = 256;

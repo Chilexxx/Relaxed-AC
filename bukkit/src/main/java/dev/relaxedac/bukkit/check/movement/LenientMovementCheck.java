@@ -44,7 +44,11 @@ public final class LenientMovementCheck extends Check {
         groundOverride = -1;
         // A tick without a position (only turning, or a status packet) moves nothing: the air counters carry on,
         // else a fly cheat that sends a rotation every few ticks would never reach the limits.
-        if (!t.hasPos && active() && !player.exempt() && player.vehicleId() < 0 && !player.dead()) return;
+        // The Bedrock speed model needs consecutive positions though: after a gap it starts over, as before.
+        if (!t.hasPos && active() && !player.exempt() && player.vehicleId() < 0 && !player.dead()) {
+            prevKnown = false;
+            return;
+        }
         if (!active() || !t.hasPos || player.exempt() || player.vehicleId() >= 0 || player.dead()) {
             reset(t);
             return;

@@ -146,6 +146,7 @@ public final class MovementProcessor {
     public boolean expectEcho;
     public boolean pendingSetback;
     public long setbackAt;
+    private double setbackX, setbackY, setbackZ;
     private final ArrayDeque<Long> setbackTimes = new ArrayDeque<>();
 
     // stats
@@ -268,9 +269,14 @@ public final class MovementProcessor {
             lastZ = body.z;
             lastTeleportTick = p.clientTicks();
             expectEcho = true;
+            // Our own setback puts the client on a state we chose ourselves (position and velocity both known):
+            // nothing there needs solving. Excusing its next ticks let a fly cheat climb: the excused tick took
+            // any rise as the start, and the next setback went back to a place predicted from that higher spot.
+            boolean ownSetback = pendingSetback && Math.abs(abs.position().x - setbackX) < 1.0E-4
+                    && Math.abs(abs.position().y - setbackY) < 1.0E-4 && Math.abs(abs.position().z - setbackZ) < 1.0E-4;
             pendingSetback = false;
             ticksWithoutPos = 0;
-            graceTicks = Math.max(graceTicks, 2);
+            if (!ownSetback) graceTicks = Math.max(graceTicks, 2);
             return true;
         }
         return false;
@@ -1045,6 +1051,9 @@ public final class MovementProcessor {
         body = legit;
         pendingSetback = true;
         setbackAt = System.currentTimeMillis();
+        setbackX = legit.x;
+        setbackY = legit.y;
+        setbackZ = legit.z;
         p.setback(legit.x, legit.y, legit.z, yaw, pitch);
     }
 

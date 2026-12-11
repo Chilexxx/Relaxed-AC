@@ -62,6 +62,7 @@ public final class VanillaData {
     public static final int CAMEL_POSE_TICK_ID, CAMEL_DASH_ID, NAUTILUS_DASH_ID, HORSE_FLAGS_ID, PIG_BOOST_ID, STRIDER_BOOST_ID;
     public static final int HORSE_FLAG_STANDING = 32;
     private static final Field MOVE_ENTITY_ID;
+    private static final Field EVENT_ENTITY_ID;
     public static final Identifier SPRINT_MODIFIER = Identifier.withDefaultNamespace("sprinting");
 
     static {
@@ -81,6 +82,8 @@ public final class VanillaData {
         try {
             MOVE_ENTITY_ID = ClientboundMoveEntityPacket.class.getDeclaredField("entityId");
             MOVE_ENTITY_ID.setAccessible(true);
+            EVENT_ENTITY_ID = net.minecraft.network.protocol.game.ClientboundEntityEventPacket.class.getDeclaredField("entityId");
+            EVENT_ENTITY_ID.setAccessible(true);
         } catch (ReflectiveOperationException e) {
             throw new ExceptionInInitializerError(e);
         }
@@ -96,6 +99,14 @@ public final class VanillaData {
             return ((EntityDataAccessor<?>) f.get(null)).id();
         } catch (ReflectiveOperationException e) {
             throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    public static int entityEventId(net.minecraft.network.protocol.game.ClientboundEntityEventPacket p) {
+        try {
+            return EVENT_ENTITY_ID.getInt(p);
+        } catch (IllegalAccessException e) {
+            return -1;
         }
     }
 
@@ -191,6 +202,7 @@ public final class VanillaData {
             default -> {
                 if (name.endsWith("friction_modifier")) e.frictionModifier = v;
                 else if (name.endsWith("air_drag_modifier")) e.airDragModifier = v;
+                else if (name.endsWith("bounciness")) e.bounciness = v;
             }
         }
     }
@@ -242,6 +254,18 @@ public final class VanillaData {
         public static final ItemInfo EMPTY = new ItemInfo(true, "minecraft:air", 0.2F, false, 0, null, null, false, false, false, ItemStack.EMPTY, 0);
     }
 
+    /** An item a right click puts on the feet. */
+    public static boolean equipsFeet(ItemInfo info) {
+        if (info.empty()) return false;
+        var eq = info.stack().get(DataComponents.EQUIPPABLE);
+        return eq != null && eq.slot() == EquipmentSlot.FEET;
+    }
+
+    /** An item a right click puts on (swapping what was worn there into the hand). */
+    public static boolean equips(ItemInfo info) {
+        return !info.empty() && info.stack().get(DataComponents.EQUIPPABLE) != null;
+    }
+
     public record Snapshot(ItemInfo[] hand, boolean canGlide, boolean leatherBoots, int food, long time) {
         public static final Snapshot EMPTY = new Snapshot(new ItemInfo[0], false, false, 20, 0L);
 
@@ -264,6 +288,18 @@ public final class VanillaData {
         }
         boolean leather = sp.getItemBySlot(EquipmentSlot.FEET).is(Items.LEATHER_BOOTS);
         return new Snapshot(hand, glide, leather, sp.getFoodData().getFoodLevel(), System.nanoTime());
+    }
+
+    /**
+     * What matters about an item for breaking and reaching, read from a packet (any thread): no player is at
+     * hand for the rest.
+     */
+    public static ItemInfo toolInfo(ItemStack s) {
+        if (s == null || s.isEmpty()) return ItemInfo.EMPTY;
+        UseEffects ue = s.getOrDefault(DataComponents.USE_EFFECTS, UseEffects.DEFAULT);
+        return new ItemInfo(false, BuiltInRegistries.ITEM.getKey(s.getItem()).toString(), ue.speedMultiplier(), ue.canSprint(),
+                0, s.get(DataComponents.TOOL), s.get(DataComponents.ATTACK_RANGE), s.has(DataComponents.FOOD), false,
+                s.has(DataComponents.PIERCING_WEAPON), s, 0);
     }
 
     private static ItemInfo info(ServerPlayer sp, ItemStack s) {
@@ -506,6 +542,17 @@ public final class VanillaData {
     public static boolean isCollidable(EntityType<?> type) {
         String n = typeName(type);
         return n.endsWith("boat") || n.endsWith("raft") || n.equals("shulker") || n.equals("happy_ghast");
+    }
+
+    /**
+     * Room around the hitbox of an entity that is not where the server last said: a projectile that can be hit
+     * back is picked a block around its box, and it, falling blocks and primed TNT are moved by the client
+     * itself between the server's rare position updates.
+     */
+    public static float hitSlack(EntityType<?> type) {
+        if (type.builtInRegistryHolder().is(net.minecraft.tags.EntityTypeTags.REDIRECTABLE_PROJECTILE)) return 4.0F;
+        String n = typeName(type);
+        return n.equals("shulker_bullet") || n.equals("falling_block") || n.equals("tnt") ? 4.0F : 0.0F;
     }
 
     public static float baseWidth(String type) {

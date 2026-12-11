@@ -101,6 +101,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             return;
         }
         blockTable = BlockTableBuilder.build(getLogger());
+        dev.relaxedac.bukkit.nms.EntityDims.init(getLogger());
         sectionCache = new SectionCache();
         network = new NetworkBridge(this);
         network.enable();

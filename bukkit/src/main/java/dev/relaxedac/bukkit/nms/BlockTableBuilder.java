@@ -60,6 +60,8 @@ public final class BlockTableBuilder {
         byte[] facing = new byte[size];
         double[][] boxes = new double[size][];
         double[][] yCoords = new double[size][];
+        double[][] xCoords = new double[size][], zCoords = new double[size][];
+        Map<VoxelShape, double[]> xCache = new IdentityHashMap<>(), zCache = new IdentityHashMap<>();
         String[] names = new String[size];
         byte[] offsetType = new byte[size];
         float[] offsetMaxH = new float[size];
@@ -181,6 +183,12 @@ public final class BlockTableBuilder {
             final Vec3 off = baseOffset;
             boxes[id] = off == Vec3.ZERO ? boxCache.computeIfAbsent(shape, BlockTableBuilder::flatten) : shift(flatten(shape), -off.x, -off.y, -off.z);
             yCoords[id] = off == Vec3.ZERO ? coordCache.computeIfAbsent(shape, BlockTableBuilder::coords) : shiftCoords(coords(shape), -off.y);
+            if (off == Vec3.ZERO) {
+                xCoords[id] = xCache.computeIfAbsent(shape, sh -> sideCoords(sh, Direction.Axis.X));
+                zCoords[id] = zCache.computeIfAbsent(shape, sh -> sideCoords(sh, Direction.Axis.Z));
+                if (xCoords[id].length == 0) xCoords[id] = null;
+                if (zCoords[id].length == 0) zCoords[id] = null;
+            }
         }
         int air = Block.getId(Blocks.AIR.defaultBlockState());
         int water = Block.getId(Blocks.WATER.defaultBlockState());
@@ -188,6 +196,7 @@ public final class BlockTableBuilder {
         BlockTable table = new BlockTable(size, flags, friction, speed, jump, bounce, fluidAmount, fluidHeight, facing, boxes, yCoords,
                 names, air, water, offsetType, offsetMaxH, offsetMaxV);
         table.setSecondary(flags2, sturdy);
+        table.setSideCoords(xCoords, zCoords);
         return table;
     }
 
@@ -208,6 +217,18 @@ public final class BlockTableBuilder {
             out[i++] = a.maxX; out[i++] = a.maxY; out[i++] = a.maxZ;
         }
         return out;
+    }
+
+    /** The shape's grid lines along a horizontal axis when one of its boxes spans more than one cell that way, else empty. */
+    private static double[] sideCoords(VoxelShape shape, Direction.Axis axis) {
+        if (shape.isEmpty()) return BlockTable.empty();
+        double[] lines = shape.getCoords(axis).toDoubleArray();
+        for (AABB a : shape.toAabbs()) {
+            for (double line : lines) {
+                if (line > a.min(axis) && line < a.max(axis)) return lines;
+            }
+        }
+        return BlockTable.empty();
     }
 
     private static double[] coords(VoxelShape shape) {

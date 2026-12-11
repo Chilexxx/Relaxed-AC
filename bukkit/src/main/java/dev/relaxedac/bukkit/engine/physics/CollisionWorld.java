@@ -22,6 +22,7 @@ public final class CollisionWorld {
             0, 0, 0.875, 0.125, 0.875, 1,
             0.875, 0, 0.875, 1, 0.875, 1};
     private static final double[] SCAFFOLD_STABLE_Y = {0, 0.875, 1};
+    private static final double[] SCAFFOLD_STABLE_XZ = {0, 0.125, 0.875, 1};
     private static final double[] SCAFFOLD_UNSTABLE_BOTTOM = {0, 0, 0, 1, 0.125, 1};
     private static final double[] SCAFFOLD_UNSTABLE_Y = {0, 0.125};
     private static final double[] POWDER_FALLING = {0, 0, 0, 1, 0.9F, 1};
@@ -139,8 +140,22 @@ public final class CollisionWorld {
         return table.yCoords(state);
     }
 
-    /** One collider = one block shape (or entity box) in world space, plus its vertical grid coords. */
-    public record Collider(double[] boxes, double[] yCoords) {
+    /**
+     * One collider = one block shape (or entity box) in world space, plus the lines of its vertical grid, and
+     * of its grid along x and z when one of its boxes spans more than one cell that way (else null).
+     */
+    public record Collider(double[] boxes, double[] yCoords, double[] xCoords, double[] zCoords) {
+    }
+
+    private double[] sideCoords(int state, double[] shape, boolean x, int at) {
+        double[] rel;
+        if (shape == SCAFFOLD_STABLE) rel = SCAFFOLD_STABLE_XZ;
+        else if (shape != table.boxes(state)) return null; // a context or offset shape: single cells
+        else rel = x ? table.xCoords(state) : table.zCoords(state);
+        if (rel == null) return null;
+        double[] world = new double[rel.length];
+        for (int k = 0; k < rel.length; k++) world[k] = rel[k] + at;
+        return world;
     }
 
     /**
@@ -152,7 +167,7 @@ public final class CollisionWorld {
         for (Box e : entityBoxes) {
             if (e.intersects(area)) {
                 out.add(new Collider(new double[]{e.minX(), e.minY(), e.minZ(), e.maxX(), e.maxY(), e.maxZ()},
-                        new double[]{e.minY(), e.maxY()}));
+                        new double[]{e.minY(), e.maxY()}, null, null));
             }
         }
         int x0 = McMath.floor(area.minX() - 1.0E-7) - 1, x1 = McMath.floor(area.maxX() + 1.0E-7) + 1;
@@ -181,7 +196,7 @@ public final class CollisionWorld {
                     double[] yc = yCoordsAt(state, shape);
                     double[] wy = new double[yc.length];
                     for (int k = 0; k < yc.length; k++) wy[k] = yc[k] + y;
-                    out.add(new Collider(world, wy));
+                    out.add(new Collider(world, wy, sideCoords(state, shape, true, x), sideCoords(state, shape, false, z)));
                 }
             }
         }

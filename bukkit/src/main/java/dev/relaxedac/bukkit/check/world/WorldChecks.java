@@ -44,6 +44,9 @@ public final class WorldChecks {
         boolean uncertain;
         /** ABORT this tick: stopDestroyBlock resets the progress, a switch to another target does not. */
         boolean abortPending;
+        /** Ticks counted while the hand may have held an item we had not seen yet, and the progress they were given. */
+        int unknownTicks;
+        float unknownUsed;
 
         boolean at(int bx, int by, int bz) { return x == bx && y == by && z == bz; }
     }
@@ -162,11 +165,17 @@ public final class WorldChecks {
         distinctDigs = 0;
         firstDigKey = Long.MIN_VALUE;
         placements = 0;
+        while (!lateDigs.isEmpty() && !p.handUnknown()) {
+            LateDig l = lateDigs.poll();
+            if (tooFast(l)) flagProgress(l);
+        }
         for (int i = 0; i < digs.size(); i++) {
             Dig d = digs.get(i);
             if (d.abortPending) { // no START followed the ABORT: it was stopDestroyBlock
                 d.abortPending = false;
                 d.progress = 0.0F;
+                d.unknownTicks = 0;
+                d.unknownUsed = 0.0F;
             }
             if (tickIndex() <= d.sinceTick) continue;
             int state = solidState(d.x, d.y, d.z);
@@ -177,7 +186,12 @@ public final class WorldChecks {
             } else {
                 // The client only adds progress while the button is held on the block; assuming it always
                 // does is the fastest it can be.
-                d.progress = Math.min(4.0F, d.progress + destroyStep(state, d.x, d.y, d.z));
+                float step = destroyStep(state, d.x, d.y, d.z);
+                d.progress = Math.min(4.0F, d.progress + step);
+                if (p.handUnknown()) {
+                    d.unknownTicks++;
+                    d.unknownUsed += step;
+                }
             }
         }
     }
@@ -201,6 +215,10 @@ public final class WorldChecks {
         d.z = z;
         d.sinceTick = tickIndex();
         d.progress = first;
+        if (p.handUnknown()) {
+            d.unknownTicks = 1;
+            d.unknownUsed = first;
+        }
         d.uncertain = unknown || p.world().unstableForDig(x, y, z);
         for (Dig o : digs) o.abortPending = false; // ABORT then START is a target switch: nothing is reset
         if ((!unknown && first >= 1.0F) || keepOlder) {
@@ -228,8 +246,14 @@ public final class WorldChecks {
 
     /** Destroy progress of one tick, taking the most generous of the possible server states. */
     private float destroyStep(int state, int digX, int digY, int digZ) {
+        float[] best = {0.0F};
+        // the tool: whatever the hand may hold right now (the server's copy runs a tick or two behind the client's)
+        p.handOptions(p.heldSlot(), held -> best[0] = Math.max(best[0], destroyStep(state, digX, digY, digZ, held)));
+        return best[0];
+    }
+
+    private float destroyStep(int state, int digX, int digY, int digZ, VanillaData.ItemInfo held) {
         PlayerBody b = p.movement().body;
-        VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
         PlayerEnv env = p.compensated().env();
         float step = VanillaData.destroyProgress(state, held, env, b.onGround, b.eyesInWater);
         PlayerEnv maybe = p.compensated().maybeEnv(p.compensated().uncertain());
@@ -244,6 +268,30 @@ public final class WorldChecks {
         }
         return step;
     }
+
+    /** A block finished too early while the hand may have held a tool we had not seen: judged once we have. */
+    private record LateDig(int state, float progress, int unknownTicks, float unknownUsed, int ticksTaken, int x, int y, int z) {
+    }
+
+    private final java.util.ArrayDeque<LateDig> lateDigs = new java.util.ArrayDeque<>(2);
+
+    /** Returns true when the dig was too fast even with the tool the hand turned out to hold. */
+    private boolean tooFast(LateDig l) {
+        // the unknown ticks again, each with the better of what it was given and what the tool now known gives
+        float step = l.state < 0 ? 0.0F : destroyStep(l.state, l.x, l.y, l.z);
+        float redone = l.progress - l.unknownUsed + Math.max(l.unknownUsed, l.unknownTicks * step);
+        return redone < 1.0F - 1.0E-5F;
+    }
+
+    private boolean flagProgress(LateDig l) {
+        float perTick = Math.max(1.0E-6F, l.state < 0 ? 0.0F : destroyStepAt(l.state));
+        return fastBreak.flag("Progress", Math.min(5.0, (1.0F - l.progress) * 5.0F + 1.0F),
+                String.format(Locale.ROOT, "%s broken at %.0f%% after %d ticks (needs ~%d)",
+                        VanillaData.blockName(l.state), l.progress * 100.0F, l.ticksTaken, (int) Math.ceil(1.0 / perTick)));
+    }
+
+    /** The block the client last aborted: its {@code destroyBlockPos} until it starts on one that takes time. */
+    private long clientDigKey = Long.MIN_VALUE;
 
     /** Returns false to cancel (STOP is then rewritten to ABORT by the caller). */
     public boolean onAction(ServerboundPlayerActionPacket act, TickData tick) {
@@ -297,6 +345,8 @@ public final class WorldChecks {
                 float progress = d == null ? 0.0F : d.progress;
                 int ticksTaken = d == null ? 0 : tickIndex() - d.sinceTick;
                 boolean uncertain = d != null && d.uncertain;
+                int unknownTicks = d == null ? 0 : d.unknownTicks;
+                float unknownUsed = d == null ? 0.0F : d.unknownUsed;
                 if (d != null && act.getSequence() > 0) {
                     noteOwnChange(x, y, z);
                     p.world().predictBreak(x, y, z, act.getSequence());
@@ -308,6 +358,8 @@ public final class WorldChecks {
                     d.sinceTick = tickIndex();
                     d.uncertain = false;
                     d.abortPending = false;
+                    d.unknownTicks = 0;
+                    d.unknownUsed = 0.0F;
                 }
                 if (!p.checks().inventory.action("mining")) return false;
                 targets.add(new Target("dig", x, y, z, act.getDirection(), null, false, unknownToUs(x, y, z)));
@@ -319,19 +371,29 @@ public final class WorldChecks {
                 }
                 int state = solidState(x, y, z);
                 if (progress < 1.0F - 1.0E-5F && !uncertain && !p.world().unstableForDig(x, y, z)) {
-                    float perTick = Math.max(1.0E-6F, state < 0 ? 0.0F : destroyStepAt(state));
-                    int needed = (int) Math.ceil(1.0 / perTick);
-                    boolean cancel = fastBreak.flag("Progress", Math.min(5.0, (1.0F - progress) * 5.0F + 1.0F),
-                            String.format(Locale.ROOT, "%s broken at %.0f%% after %d ticks (needs ~%d)",
-                                    VanillaData.blockName(state), progress * 100.0F, ticksTaken, needed));
-                    p.cortex().onDigFinish(x, y, z, state, ticksTaken, false);
-                    return !cancel;
+                    LateDig l = new LateDig(state, progress, unknownTicks, unknownUsed, ticksTaken, x, y, z);
+                    if (unknownTicks > 0 && p.handUnknown()) {
+                        // the tool is not known yet: judged when it is (the break itself is the server's to accept)
+                        if (lateDigs.size() < 8) lateDigs.add(l);
+                        p.cortex().onDigFinish(x, y, z, state, ticksTaken, true);
+                        return true;
+                    }
+                    if (unknownTicks == 0 || tooFast(l)) {
+                        boolean cancel = flagProgress(l);
+                        p.cortex().onDigFinish(x, y, z, state, ticksTaken, false);
+                        return !cancel;
+                    }
                 }
                 p.cortex().onDigFinish(x, y, z, state, ticksTaken, true);
                 return true;
             }
             case ABORT_DESTROY_BLOCK -> {
                 Dig d = dig(x, y, z);
+                long abortKey = BlockPos.asLong(x, y, z);
+                // The client keeps the block it aborted as its target while what it breaks next breaks at once
+                // (sweeping over flowers and grass), and aborts it again before each of those.
+                if (d == null && abortKey == clientDigKey && !digging) return true;
+                if (d != null) clientDigKey = abortKey;
                 if (d == null) {
                     // MultiPlayerGameMode only ever aborts its destroyBlockPos. An abort for any other block
                     // makes the vanilla server (and other anticheats) forget the dig while its STOP is still
@@ -380,13 +442,14 @@ public final class WorldChecks {
 
     private float destroyStepAt(int state) {
         PlayerBody b = p.movement().body;
-        return VanillaData.destroyProgress(state, p.snapshot().slot(p.heldSlot()), p.compensated().env(),
-                b.onGround || !p.strictMovement(), b.eyesInWater && p.strictMovement());
+        float[] best = {0.0F};
+        p.handOptions(p.heldSlot(), held -> best[0] = Math.max(best[0], VanillaData.destroyProgress(state, held, p.compensated().env(),
+                b.onGround || !p.strictMovement(), b.eyesInWater && p.strictMovement())));
+        return best[0];
     }
 
     private boolean impossibleWhileUsing(String what) {
-        if (p.movement().usingItem && p.movement().useUncertainTicks == 0 && p.strictMovement()
-                && !p.checks().badPackets.allowed("Using")) {
+        if (p.movement().certainlyUsing() && p.strictMovement() && !p.checks().badPackets.allowed("Using")) {
             p.checks().badPackets.impossible("Using", what + " while using an item");
             return true;
         }

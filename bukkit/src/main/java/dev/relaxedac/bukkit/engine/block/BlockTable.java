@@ -143,6 +143,19 @@ public final class BlockTable {
     /** VoxelShape Y grid coordinates, used by the vanilla step-up candidate search. */
     public double[] yCoords(int id) { return valid(id) ? yCoords[id] : EMPTY; }
 
+    private double[][] xCoords, zCoords;
+
+    /** The grid lines of each shape along x and z, for the shapes where a box spans more than one cell that way. */
+    public void setSideCoords(double[][] x, double[][] z) {
+        this.xCoords = x;
+        this.zCoords = z;
+    }
+
+    /** Null when no box of the shape spans more than one grid cell along x. */
+    public double[] xCoords(int id) { return xCoords != null && valid(id) ? xCoords[id] : null; }
+
+    public double[] zCoords(int id) { return zCoords != null && valid(id) ? zCoords[id] : null; }
+
     public boolean isFluid(int id) { return (flags(id) & (F_WATER | F_LAVA)) != 0; }
 
     public static double[] empty() { return EMPTY; }

@@ -16,6 +16,8 @@ public final class PlayerEnv implements Cloneable {
     public double scale = 1.0;
     public double frictionModifier = 1.0;
     public double airDragModifier = 1.0;
+    /** The bounciness attribute: how much of its speed the player keeps, reversed, when it hits a block. */
+    public double bounciness = 0.0;
     public double entityInteractionRange = 3.0;
     public double blockInteractionRange = 4.5;
     public double safeFallDistance = 3.0;

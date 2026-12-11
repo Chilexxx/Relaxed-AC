@@ -32,6 +32,8 @@ public final class TimerCheck extends Check {
     private double msPerTick = 50.0;
     private long lastTickNanos = System.nanoTime();
     private long firstPongAfterTick = -1;
+    /** Quarter seconds since {@link #firstPongAfterTick} in which an answer arrived, and the last of them. */
+    private int pongSlots, lastPongSlot;
     private double worstExcess;
 
     public TimerCheck(RacPlayer p) {
@@ -123,18 +125,35 @@ public final class TimerCheck extends Check {
      * Selective blink: a vanilla client answers pings on its main thread between ticks, so if it keeps
      * answering at a normal pace for seconds it must also be ticking. A frozen client answers nothing,
      * then everything at once followed by its ticks; a lagging connection delays both equally.
+     * <p>
+     * "Keeps answering" is the point: a client that froze right after answering one ping answers the next
+     * ones three seconds later, all in one burst, and only then ticks. That is one answer, a silence and a
+     * burst, not a stream. So the answers have to arrive spread over the whole time, in most quarter
+     * seconds of it, before the missing ticks mean anything.
      */
     private void blinkCheck() {
         if (!active() || !player.tickEndMode() || !player.clientLoaded() || player.dead() || player.packGrace()) return;
         long now = System.nanoTime();
         if (firstPongAfterTick < 0) {
             firstPongAfterTick = now;
+            lastPongSlot = 0;
+            pongSlots = 1;
             return;
         }
         long span = (now - firstPongAfterTick) / 1_000_000L;
+        int slot = (int) (span / 250);
+        if (slot != lastPongSlot) {
+            lastPongSlot = slot;
+            pongSlots++;
+        }
         if (span > config().num("blink-ms", 2500)) {
-            flag("Blink", 1.0, "answered transactions for " + span + "ms without ticking");
+            // answered in at least three of every four quarter seconds: the client was running all along
+            if (pongSlots * 4 >= (slot + 1) * 3) {
+                flag("Blink", 1.0, "answered transactions for " + span + "ms without ticking");
+            }
             firstPongAfterTick = now;
+            lastPongSlot = 0;
+            pongSlots = 1;
         }
     }
 }

@@ -74,6 +74,15 @@ public final class MovementProcessor {
      */
     public int usePinnedUntil = Integer.MIN_VALUE;
 
+    /**
+     * Packets on their way that end the item use on the client (the "finished using" entity event, the using
+     * flag going off): the client stops when it reads them, which is before it answers the transaction after.
+     */
+    public int useEndPending;
+
+    /** Using an item beyond doubt: nothing it does this tick can be explained by the use having ended. */
+    public boolean certainlyUsing() { return usingItem && useUncertainTicks == 0 && useEndPending == 0; }
+
     public boolean usePinned() {
         return usingItem && p.clientTicks() < usePinnedUntil;
     }
@@ -277,11 +286,20 @@ public final class MovementProcessor {
         List<Compensated.Change> uncertain = comp.uncertain();
         PlayerEnv env = comp.env();
         PlayerEnv envMaybe = comp.maybeEnv(uncertain);
+        if (p.bootsUnsure()) {
+            if (envMaybe == null) envMaybe = env.clone();
+            envMaybe.leatherBoots = !env.leatherBoots;
+        }
+        if (p.glideUnsure() && d.startFallFlying) {
+            // the client says it starts to glide: with the elytra it may or may not be wearing right now
+            if (envMaybe == null) envMaybe = env.clone();
+            envMaybe.canGlide = !env.canGlide;
+        }
         boolean bodyMaybe = Compensated.hasBody(uncertain);
         boolean serverUncertain = envMaybe != null || bodyMaybe;
 
         TickInput base = baseInput(d);
-        boolean useUncertain = useUncertainTicks > 0;
+        boolean useUncertain = useUncertainTicks > 0 || useEndPending > 0;
         boolean attackUncertain = d.attacks > 0;
         boolean worldUncertain = p.world().hasPending();
         boolean riptideUncertain = d.riptideRelease;
@@ -309,6 +327,32 @@ public final class MovementProcessor {
         // know approximately (the client interpolates mobs). Solve for the push the movement implies.
         if (pushersLastTick > 0 && best.offset > EXACT && d.hasPos && !best.label.startsWith("bruteforce")) {
             Candidate pc = pushed(best, d, base, env, envMaybe, uncertain, Math.min(pushersLastTick, 4) * 0.05);
+            if (pc.offset < best.offset) best = pc;
+        }
+
+        // A piston moved the player after its last tick (PistonMovingBlockEntity.moveCollidedEntities runs with
+        // the block entities, after the player; it uses Entity.move, which leaves the velocity alone, and a
+        // slime block on the piston sets the velocity to 1 along the push). This tick then starts from a place
+        // we do not know with a velocity we do: solve for the place along the piston's axis, so the velocity
+        // carried on is the real one. That Entity.move also leaves the player off the ground unless it was
+        // pushed down onto something (no downward collision), so this tick may be an airborne one.
+        int pistonAxes = best.offset > EXACT && d.hasPos && !best.label.startsWith("bruteforce")
+                ? p.pistonAxes(body.box((float) env.scale).inflate(1.0)) : 0;
+        if (pistonAxes != 0) {
+            Candidate pc = null;
+            for (int air = 0; air < 2 && (pc == null || pc.offset > EXACT); air++) {
+                if (air == 1 && !best.start.onGround) break;
+                Candidate c = displaced(best, d, base, env, envMaybe, uncertain, pistonAxes, air == 1, -1, 0);
+                if (pc == null || c.offset < pc.offset) pc = c;
+            }
+            for (int axis = 0; axis < 3 && pc.offset > TOLERANCE; axis++) {
+                if ((pistonAxes & 1 << axis) == 0) continue;
+                for (int k = 0; k < 4 && pc.offset > TOLERANCE; k++) {
+                    if (k >= 2 && !best.start.onGround) break;
+                    Candidate launched = displaced(best, d, base, env, envMaybe, uncertain, pistonAxes, k >= 2, axis, (k & 1) == 0 ? 1 : -1);
+                    if (launched.offset < pc.offset) pc = launched;
+                }
+            }
             if (pc.offset < best.offset) best = pc;
         }
 
@@ -348,8 +392,11 @@ public final class MovementProcessor {
         Box predictedBox = best.body.box((float) env.scale);
         pushersLastTick = p.entities().pushCandidatesNear(predictedBox.inflate(0.2), p.entityId(), p.vehicleId());
         double tolerance = p.strictMovement() ? TOLERANCE : TOLERANT_OFFSET;
+        // A piston and the blocks it moves carry and block the player in ways we only bound: it cannot move
+        // anything further than a block a tick on each axis.
+        boolean pistonUncertain = best.offset <= PISTON_PUSH * 2.0 && p.pistonNear(predictedBox);
         boolean hardUncertain = best.hard || graceTicks > 0 || p.effectExpiring() || p.fireworkUncertain()
-                || p.pistonNear(predictedBox);
+                || pistonUncertain;
         // Something that may or may not be in the way: an entity the client is still interpolating, a player
         // or mob overlapping us (vanilla entity pushing), a shulker box lid, a block change still in flight.
         // That explains being stopped or held up, not moving further than the prediction: anything beyond
@@ -391,6 +438,10 @@ public final class MovementProcessor {
         if (type == null) {
             // allowed movement that vanilla does not explain: carry on from the velocity it implies
             if (offset > tolerance) {
+                // A fall that did not happen next to a moving piston: its head (or a block it moves) still
+                // carries the player on the client while it travels. That is standing on it.
+                boolean held = pistonUncertain && !best.body.onGround && (d.hasMove ? d.onGround : before.onGround)
+                        && best.body.y < (d.hasPos ? d.y : lastY) - 1.0E-7 && (!d.hasPos || d.y <= lastY + 1.0E-7);
                 if (d.hasPos) {
                     // A fall that ended early on something that may be there (a slab the client just placed, a
                     // boat still gliding into place): that is landing on it, as the client says it did.
@@ -405,6 +456,11 @@ public final class MovementProcessor {
                     // no position sent: the client did not move, whatever the prediction did
                     best.body.setPos(lastX, lastY, lastZ);
                     best.body.delta = Vec3d.ZERO;
+                }
+                if (held) {
+                    best.body.onGround = true;
+                    best.body.fallDistance = 0;
+                    best.body.delta = best.body.delta.with(1, -env.gravity * 0.98);
                 }
             }
             accept(best.body, d);
@@ -493,6 +549,47 @@ public final class MovementProcessor {
     private Candidate pushed(Candidate ref, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,
                              List<Compensated.Change> uncertain, double limit) {
         return shifted(ref, d, base, env, envMaybe, uncertain, limit, 0.0, "+push");
+    }
+
+    /** How far a piston (and the blocks it pushes) can carry an entity between two of its ticks. */
+    private static final double PISTON_PUSH = 1.1;
+
+    /**
+     * Re-runs {@code ref} from a starting place moved by the part of the movement it did not explain, keeping
+     * its velocity; with {@code axis >= 0} that component of the velocity is the slime block's launch.
+     */
+    private Candidate displaced(Candidate ref, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,
+                                List<Compensated.Change> uncertain, int axes, boolean air, int axis, int sign) {
+        PlayerBody start = ref.start.clone();
+        if (axis >= 0) start.delta = start.delta.with(axis, sign);
+        if (air) {
+            start.onGround = false;
+            start.onGroundNoBlocks = false;
+            start.supportingBlock = null;
+        }
+        Candidate c = null;
+        double sx = 0, sy = 0, sz = 0;
+        double ex = ref.body.x, ey = ref.body.y, ez = ref.body.z;
+        if (axis >= 0 || air) {
+            c = evaluate(start, d, base, ref.mask, env, envMaybe, uncertain);
+            ex = c.body.x; ey = c.body.y; ez = c.body.z;
+            if (c.offset <= EXACT) {
+                return new Candidate(c.body, c.label + "+piston", c.offset, c.uncertain, c.hard, c.mask, c.env, c.input, start);
+            }
+        }
+        for (int round = 0; round < 2; round++) {
+            if ((axes & 1) != 0) sx = McMath.clamp(sx + d.x - ex, -PISTON_PUSH, PISTON_PUSH);
+            if ((axes & 2) != 0) sy = McMath.clamp(sy + d.y - ey, -PISTON_PUSH, PISTON_PUSH);
+            if ((axes & 4) != 0) sz = McMath.clamp(sz + d.z - ez, -PISTON_PUSH, PISTON_PUSH);
+            PlayerBody moved = start.clone();
+            moved.setPos(start.x + sx, start.y + sy, start.z + sz);
+            Candidate next = evaluate(moved, d, base, ref.mask, env, envMaybe, uncertain);
+            if (c != null && next.offset >= c.offset && round > 0) break;
+            c = new Candidate(next.body, next.label + "+piston", next.offset, next.uncertain, next.hard, next.mask, next.env, next.input, moved);
+            if (c.offset <= EXACT) break;
+            ex = c.body.x; ey = c.body.y; ez = c.body.z;
+        }
+        return c;
     }
 
     /**

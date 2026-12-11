@@ -83,7 +83,7 @@ public final class CombatChecks {
             badAttack.flag("State", 1.0, p.dead() ? "attacked while dead" : "attacked while sleeping");
             return false;
         }
-        if (p.movement().usingItem && p.movement().useUncertainTicks == 0 && p.strictMovement()) {
+        if (p.movement().certainlyUsing() && p.strictMovement()) {
             badAttack.flag("Using", 1.0, "attacked while using an item");
             return false;
         }
@@ -111,8 +111,18 @@ public final class CombatChecks {
         EntityTracker.Tracked t = p.entities().get(it.entityId());
         if (t != null) {
             Vec3 l = it.location();
-            double hw = t.width / 2.0 + 0.01, h = t.height + 0.01;
-            if (Math.abs(l.x) > hw || Math.abs(l.z) > hw || l.y < -0.01 || l.y > h) {
+            // the point is given from the entity's place: a frame's or painting's is the middle of its box, a
+            // leash knot's the middle of its foot, any other the place the server sent
+            float[] c = t.cover;
+            boolean outside;
+            if (t.shapeByBlock) {
+                double hx = (c[3] - c[0]) / 2.0 + 0.01, hy = (c[4] - c[1]) + 0.01, hz = (c[5] - c[2]) / 2.0 + 0.01;
+                outside = Math.abs(l.x) > hx || Math.abs(l.z) > hz || Math.abs(l.y) > hy;
+            } else {
+                outside = l.x < c[0] - 0.01 || l.x > c[3] + 0.01 || l.z < c[2] - 0.01 || l.z > c[5] + 0.01
+                        || l.y < c[1] - 0.01 || l.y > c[4] + 0.01;
+            }
+            if (outside) {
                 badAttack.flag("InteractPoint", 1.0, String.format(Locale.ROOT,
                         "clicked %.2f,%.2f,%.2f outside a %.2fx%.2f %s", l.x, l.y, l.z, t.width, t.height, t.type));
                 return false;
@@ -135,8 +145,17 @@ public final class CombatChecks {
         if (t.interacted >= 0) verify(t.interacted, "interact", false);
     }
 
+    /**
+     * An Ender dragon's head, neck, body, tail and wings are placed by the client around the dragon, up to
+     * this far from its centre.
+     */
+    private static final double DRAGON_REACH = 16.0;
+    private static final double PISTON_SHOVE = 1.1;
+
     private void verify(int id, String what, boolean attack) {
         EntityTracker.Tracked e = p.entities().get(id);
+        boolean dragonPart = false;
+        if (e == null && (e = p.entities().partOwner(id)) != null) dragonPart = true;
         if (e == null) {
             if (p.entitiesReliable()) badAttack.buffered(1.0, 1.5, "UnknownTarget", 1.0, what + " entity " + id + " the client does not have");
             return;
@@ -150,6 +169,18 @@ public final class CombatChecks {
         }
         VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
         AttackRange custom = attack ? held.attackRange() : null;
+        // the hand may hold something else for the client (a spear just picked up or just swapped away)
+        boolean[] handMixed = {false};
+        AttackRange[] longest = {custom};
+        if (attack) {
+            AttackRange first = custom;
+            p.handOptions(p.heldSlot(), o -> {
+                AttackRange a = o.attackRange();
+                if (!java.util.Objects.equals(a, first)) handMixed[0] = true;
+                if (a != null && (longest[0] == null || a.maxReach() > longest[0].maxReach())) longest[0] = a;
+            });
+            custom = longest[0];
+        }
         float yaw = p.movement().yaw, pitch = p.movement().pitch;
         Vec3 look = WorldChecks.lookVector(yaw, pitch);
         double maxDist = Math.max(blockRange, entityRange);
@@ -158,6 +189,13 @@ public final class CombatChecks {
         double[] eyes = p.strictMovement() ? new double[]{eyeY}
                 : new double[]{p.movement().lastY + Pose.STANDING.eye(1f), p.movement().lastY + Pose.CROUCHING.eye(1f), p.movement().lastY + Pose.SWIMMING.eye(1f)};
         Box pb = e.possibleBox();
+        if (dragonPart) pb = pb.inflate(DRAGON_REACH);
+        // The client's own piston block entities shove entities along as the piston moves, ahead of (and
+        // between) the positions the server sends: up to a block along the piston's axis.
+        int pistonAxes = p.pistonAxesForEntity(pb.inflate(1.0));
+        if (pistonAxes != 0) {
+            pb = pb.inflate((pistonAxes & 1) != 0 ? PISTON_SHOVE : 0, (pistonAxes & 2) != 0 ? PISTON_SHOVE : 0, (pistonAxes & 4) != 0 ? PISTON_SHOVE : 0);
+        }
         AABB box = new AABB(pb.minX(), pb.minY(), pb.minZ(), pb.maxX(), pb.maxY(), pb.maxZ());
         double bestHit = Double.MAX_VALUE;
         boolean rayHit = false, blocked = true;
@@ -179,6 +217,13 @@ public final class CombatChecks {
             if (!blockedBefore(from, look, d, maxDist)) blocked = false;
         }
         double closest = Math.sqrt(minEyeDistanceSqr(pb, eyes));
+        String tracePrefix = p.plugin().traceMovementPrefix;
+        if (tracePrefix != null && p.name.startsWith(tracePrefix)) {
+            p.plugin().getLogger().info(String.format(Locale.ROOT,
+                    "[trace-hit] %s t=%d %s %s#%d eye=(%.4f,%.4f,%.4f) yaw=%.3f pitch=%.3f box=(%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f) at=(%.4f,%.4f,%.4f) lerp=%d ray=%s dist=%.4f closest=%.4f",
+                    p.name, p.clientTicks(), what, e.type, id, eyeX, eyeY, eyeZ, yaw, pitch, pb.minX(), pb.minY(), pb.minZ(), pb.maxX(), pb.maxY(), pb.maxZ(),
+                    e.x, e.y, e.z, e.lerpTicks, rayHit, rayHit ? bestHit : -1.0, closest));
+        }
         if (!rayHit) {
             // the client could not have been pointing at any position of this entity
             if (hitbox.buffered(1.0, p.strictMovement() ? 1.0 : 3.0, "Ray", 1.0, String.format(Locale.ROOT,
@@ -187,6 +232,7 @@ public final class CombatChecks {
             return;
         }
         double limit = custom != null ? (env.creative ? custom.maxCreativeReach() : custom.maxReach()) + custom.hitboxMargin() : entityRange;
+        if (handMixed[0]) limit = Math.max(limit, entityRange);
         if (bestHit >= limit) {
             if (reach.buffered(1.0, p.strictMovement() ? 1.0 : 2.0, "Distance", Math.min(5.0, (bestHit - limit) * 5 + 1),
                     String.format(Locale.ROOT, "%s %s at %.3f blocks (max %.2f)", what, e.type, bestHit, limit)) && attack) {
@@ -194,7 +240,7 @@ public final class CombatChecks {
             }
             return;
         }
-        if (custom != null && attack) {
+        if (custom != null && attack && !handMixed[0]) {
             float min = (env.creative ? custom.minCreativeReach() : custom.minReach()) - custom.hitboxMargin();
             if (bestHit < min - 1.0E-3 && closest < min - 0.05) {
                 reach.flag("MinRange", 1.0, String.format(Locale.ROOT, "spear hit at %.2f (min %.2f)", bestHit, min));

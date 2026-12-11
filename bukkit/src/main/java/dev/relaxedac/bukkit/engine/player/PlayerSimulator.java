@@ -584,7 +584,7 @@ public final class PlayerSimulator {
     }
 
     private void restituteMovementAfterCollisions(int effectState, boolean xCollision, boolean zCollision, Vec3d movement) {
-        double restitution = 0.0; // players have no entity bounciness
+        double restitution = in.shift ? 0.0 : env.bounciness; // Entity.isSuppressingBounce: the shift key
         Vec3d current = b.delta;
         Vec3d after = current;
         if (xCollision) after = after.withX(-current.x() * restitution);
@@ -600,7 +600,7 @@ public final class PlayerSimulator {
             if (restitution > 0.0) {
                 double portion = movement.y() / current.y();
                 gravityCompensation = portion * effectiveGravity();
-                effectiveDrag = McMath.lerp(portion, 1.0, 0.98F);
+                effectiveDrag = McMath.lerp(portion, 1.0, McMath.computeModifiedFriction(0.98F, (float) env.airDragModifier));
             } else {
                 gravityCompensation = 0.0;
                 effectiveDrag = 1.0;

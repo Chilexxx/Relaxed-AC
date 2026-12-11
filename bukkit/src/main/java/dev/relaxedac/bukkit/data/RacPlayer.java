@@ -279,27 +279,50 @@ public final class RacPlayer {
     /**
      * Pistons move entities during the client's block-entity tick, outside the player's own movement, and
      * so do the blocks they push (up to 12). Each entry: piston x, y, z, facing step x, y, z, last client
-     * tick of the push (unknown until the client has the event).
+     * tick of the push, last client tick other entities may still be out of place (both unknown until the client
+     * has the event).
      */
     private final java.util.ArrayList<int[]> pistons = new java.util.ArrayList<>(2);
 
     /** A piston that may be moving blocks into or out of this area right now. */
     public boolean pistonNear(dev.relaxedac.bukkit.engine.math.Box area) {
-        if (pistons.isEmpty()) return false;
+        return pistonAxes(area) != 0;
+    }
+
+    /** The axes (bit 0 x, 1 y, 2 z) along which pistons may be moving blocks through this area right now. */
+    public int pistonAxes(dev.relaxedac.bukkit.engine.math.Box area) {
+        return pistonAxes(area, 6);
+    }
+
+    /**
+     * The same for another entity. The client's piston shoves it and carries the place it is interpolating
+     * to along (InterpolationHandler adds what moved the entity in between), while the server sends where its
+     * own piston put it: the client has it up to a block further until the next positions have played out.
+     */
+    public int pistonAxesForEntity(dev.relaxedac.bukkit.engine.math.Box area) {
+        return pistonAxes(area, 7);
+    }
+
+    private int pistonAxes(dev.relaxedac.bukkit.engine.math.Box area, int until) {
+        if (pistons.isEmpty()) return 0;
+        int axes = 0;
         for (java.util.Iterator<int[]> it = pistons.iterator(); it.hasNext(); ) {
             int[] e = it.next();
-            if (e[6] < clientTicks) {
+            if (e[7] < clientTicks) {
                 it.remove();
                 continue;
             }
+            if (e[until] < clientTicks) continue;
             // the piston, its head and up to 12 pushed blocks along the facing, plus a block of margin
             double x0 = Math.min(e[0], e[0] + e[3] * 13), x1 = Math.max(e[0], e[0] + e[3] * 13) + 1;
             double y0 = Math.min(e[1], e[1] + e[4] * 13), y1 = Math.max(e[1], e[1] + e[4] * 13) + 1;
             double z0 = Math.min(e[2], e[2] + e[5] * 13), z1 = Math.max(e[2], e[2] + e[5] * 13) + 1;
             if (area.maxX() > x0 - 1 && area.minX() < x1 + 1 && area.maxY() > y0 - 1 && area.minY() < y1 + 1
-                    && area.maxZ() > z0 - 1 && area.minZ() < z1 + 1) return true;
+                    && area.maxZ() > z0 - 1 && area.minZ() < z1 + 1) {
+                axes |= e[3] != 0 ? 1 : e[4] != 0 ? 2 : 4;
+            }
         }
-        return false;
+        return axes;
     }
     public boolean recentlyKnockedBack() { return clientTicks - lastKnockbackTick < 20; }
     private long settledAfter = System.nanoTime() + 5_000_000_000L;
@@ -346,11 +369,125 @@ public final class RacPlayer {
         }
     }
 
+    /**
+     * What is worn decides whether powder snow carries the player (leather boots) and whether a jump in the
+     * air starts a glide (elytra), and the server and the client do not learn of a change at the same moment:
+     * the client is first when it moves the item itself, the server when something else does. Until both
+     * agree again the client may be with or without it.
+     */
+    private int bootsSnapshots, bootsPending, glideSnapshots, glidePending;
+
+    public boolean bootsUnsure() { return bootsSnapshots > 0 || bootsPending > 0; }
+    public boolean glideUnsure() { return glideSnapshots > 0 || glidePending > 0; }
+
+    /** The client did something that may have changed what it wears (it applies that at once, the server later). */
+    private void bootsTouched() { bootsSnapshots = 3; }
+    private void glideTouched() { glideSnapshots = 3; }
+
+    /** The server sent the client its feet slot. */
+    private void bootsSent(ChannelHandlerContext ctx) {
+        bootsPending++;
+        // the client has it from here on; our copy of the server's state may still be a tick behind
+        latency.onAnswer(post(ctx), () -> {
+            bootsPending--;
+            bootsSnapshots = 3;
+        });
+    }
+
+    /** The server sent the client a slot something to glide with can be worn in. */
+    private void glideSent(ChannelHandlerContext ctx) {
+        glidePending++;
+        latency.onAnswer(post(ctx), () -> {
+            glidePending--;
+            glideSnapshots = 3;
+        });
+    }
+
+    // ---- what may be in a hand ----
+    // The snapshot is the server's inventory a tick or two ago. The client has an item the server gives it
+    // (picked up, swapped by F, /item) as soon as the slot packet arrives, and one it moves itself by a click
+    // before the server even knows. Checks that depend on the tool take the best of everything the hand may hold.
+
+    /** An item that may be in a hand slot (0-8 hotbar, 9 offhand) besides the snapshot's. */
+    private static final class HandAlt {
+        int slot, until;
+        VanillaData.ItemInfo info;
+    }
+
+    private final java.util.ArrayList<HandAlt> handAlts = new java.util.ArrayList<>(4);
+    private VanillaData.ItemInfo[] handSeen = new VanillaData.ItemInfo[0];
+    private int snapshotGen, handUnknownUntil, handUnknownPending;
+
+    /**
+     * The client moved items itself (or got a slot of a container menu we do not map) and the snapshot does
+     * not show the result yet: the hand may hold something we have not seen.
+     */
+    public boolean handUnknown() { return handUnknownPending > 0 || snapshotGen < handUnknownUntil; }
+
+    /** The snapshot's item in a hand slot and every other one the client may have there right now. */
+    public void handOptions(int slot, java.util.function.Consumer<VanillaData.ItemInfo> out) {
+        out.accept(snapshot.slot(slot));
+        for (int i = 0; i < handAlts.size(); i++) {
+            HandAlt a = handAlts.get(i);
+            if (a.slot == slot) out.accept(a.info);
+        }
+    }
+
+    // a snapshot taken two ticks from now is certainly from after the server handled what it was sent before
+    private void handTouched() { handUnknownUntil = snapshotGen + 2; }
+
+    private HandAlt handAlt(int slot, VanillaData.ItemInfo info, int until) {
+        HandAlt a = new HandAlt();
+        a.slot = slot;
+        a.info = info;
+        a.until = until;
+        if (handAlts.size() >= 48) handAlts.remove(0);
+        handAlts.add(a);
+        return a;
+    }
+
+    /** The server sent the client a hand slot: the client has that item from when it gets the packet. */
+    private void handSent(ChannelHandlerContext ctx, int slot, ItemStack stack) {
+        HandAlt a = handAlt(slot, VanillaData.toolInfo(stack), Integer.MAX_VALUE);
+        latency.onAnswer(post(ctx), () -> a.until = snapshotGen + 2);
+    }
+
+    /** A slot of a menu other than the player's own was sent: it may be a hand slot. */
+    private void handSentUnmapped(ChannelHandlerContext ctx) {
+        handUnknownPending++;
+        latency.onAnswer(post(ctx), () -> {
+            handUnknownPending--;
+            handTouched();
+        });
+    }
+
+    private static boolean sameTool(VanillaData.ItemInfo a, VanillaData.ItemInfo b) {
+        return a == b || (a.id().equals(b.id()) && java.util.Objects.equals(a.tool(), b.tool())
+                && java.util.Objects.equals(a.attackRange(), b.attackRange()));
+    }
+
     public void updateSnapshot(VanillaData.Snapshot s) {
         snapshot = s;
         execute(() -> {
+            snapshotGen++;
+            for (int i = handAlts.size() - 1; i >= 0; i--) if (handAlts.get(i).until < snapshotGen) handAlts.remove(i);
+            VanillaData.ItemInfo[] now = s.hand();
+            // what the server had there before may still be what the client has
+            for (int i = 0; i < now.length && i < handSeen.length; i++) {
+                if (sameTool(now[i], handSeen[i])) continue;
+                // ... until it has the packets that told it (all written by now), and a moment more
+                HandAlt a = handAlt(i, handSeen[i], Integer.MAX_VALUE);
+                ChannelHandlerContext c = ctx;
+                if (c == null) a.until = snapshotGen + 3;
+                else latency.onAnswer(post(c), () -> a.until = snapshotGen + 2);
+            }
+            handSeen = now;
             PlayerEnv e = compensated.env();
+            if (e.canGlide != s.canGlide()) glideSnapshots = 3;
+            else if (glideSnapshots > 0) glideSnapshots--;
             e.canGlide = s.canGlide();
+            if (e.leatherBoots != s.leatherBoots()) bootsSnapshots = 3;
+            else if (bootsSnapshots > 0) bootsSnapshots--;
             e.leatherBoots = s.leatherBoots();
             e.hasEnoughFood = s.food() > 6 || e.mayfly;
         });
@@ -751,6 +888,8 @@ public final class RacPlayer {
             bad.onAction();
             tick.usedItem = true;
             VanillaData.ItemInfo info = snapshot.slot(use.getHand() == InteractionHand.MAIN_HAND ? heldSlot : 9);
+            if (VanillaData.equipsFeet(info)) bootsTouched(); // swapped onto the feet by the click
+            if (VanillaData.equips(info)) glideTouched(); // or onto (and something else off) another slot
             if (info.usable()) {
                 movement.useStartTick = clientTicks;
                 // while a confirmed use lasts the client sends no further use (Minecraft.startUseItem is not reached)
@@ -825,13 +964,18 @@ public final class RacPlayer {
         else if (b.fallFlying) why = "while already gliding";
         else if (b.wasTouchingWater) why = "in water";
         else if (movement.flyingClient) why = "while creative-flying";
-        else if (snapshot.fresh() && !snapshot.canGlide()) why = "without an elytra";
+        else if (snapshot.fresh() && !snapshot.canGlide() && !glideUnsure()) why = "without an elytra";
         if (why != null) checks.badPackets.impossible("Elytra", "started gliding " + why);
     }
 
     /** Packets the client sends between ticks. Returns false to drop. */
     private boolean observe(Packet<?> pk, TickData t) {
-        if (pk instanceof ServerboundContainerClickPacket) movement.unpinUse();
+        if (pk instanceof ServerboundContainerClickPacket) {
+            movement.unpinUse();
+            bootsTouched();
+            glideTouched();
+            handTouched();
+        }
         if (pk instanceof ServerboundContainerClickPacket click) {
             t.inventoryClick = true;
             return checks.inventory.onClick(click, t);
@@ -980,10 +1124,15 @@ public final class RacPlayer {
                 && be.getBlock() instanceof net.minecraft.world.level.block.piston.PistonBaseBlock) {
             BlockPos pos = be.getPos();
             net.minecraft.core.Direction dir = net.minecraft.core.Direction.from3DDataValue(be.getB1() & 7);
-            int[] e = {pos.getX(), pos.getY(), pos.getZ(), dir.getStepX(), dir.getStepY(), dir.getStepZ(), Integer.MAX_VALUE};
+            int[] e = {pos.getX(), pos.getY(), pos.getZ(), dir.getStepX(), dir.getStepY(), dir.getStepZ(), Integer.MAX_VALUE, Integer.MAX_VALUE};
             if (pistons.size() < 64) pistons.add(e);
-            // extension or retraction takes 2 ticks once the client has the event; slime bounces settle after
-            latency.onAnswer(post(ctx), () -> e[6] = clientTicks + 4);
+            // extension or retraction takes 2 ticks once the client has the event; slime bounces settle after.
+            // Other entities are back where the server has them a position update (3 ticks) and its
+            // interpolation (3 more) later.
+            latency.onAnswer(post(ctx), () -> {
+                e[6] = clientTicks + 4;
+                e[7] = clientTicks + 12;
+            });
             return;
         }
         if (pk instanceof ClientboundBlockUpdatePacket bu) {
@@ -1068,6 +1217,11 @@ public final class RacPlayer {
                 if (t != null) {
                     Map<String, Double> values = VanillaData.attributes(attr);
                     double[] strider = "minecraft:strider".equals(t.type) || "strider".equals(t.type) ? VanillaData.striderSpeeds(attr) : null;
+                    Double scale = values.get("minecraft:scale");
+                    if (scale != null) {
+                        t.shapeScale = scale.floatValue();
+                        reshape(ctx, t, 0);
+                    }
                     latency.onAnswer(post(ctx), () -> {
                         applyEntityAttributes(t, values);
                         if (strider != null) {
@@ -1156,12 +1310,28 @@ public final class RacPlayer {
         if (pk instanceof ClientboundContainerSetSlotPacket ss) {
             movement.unpinUse(); // the item in the using hand may change
             int c = ss.getContainerId(), slot = ss.getSlot();
+            if (c == 0 && slot == 8) bootsSent(ctx);
+            if (c != 0 || (slot >= 5 && slot <= 8) || slot == 45) glideSent(ctx);
+            if (c == 0 && slot >= 36 && slot <= 45) handSent(ctx, slot - 36, ss.getItem());
+            else if (c != 0) handSentUnmapped(ctx);
             boolean empty = ss.getItem().isEmpty();
             if (c == 0) latency.onAnswer(post(ctx), () -> checks.inventory.onServerSlot(c, slot, empty));
             return;
         }
         if (pk instanceof ClientboundContainerSetContentPacket || pk instanceof net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket) {
             movement.unpinUse();
+            bootsSent(ctx);
+            glideSent(ctx);
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket spi) {
+            int slot = spi.slot(); // index in the inventory: 0-8 hotbar, 40 offhand
+            if (slot >= 0 && slot <= 8) handSent(ctx, slot, spi.contents());
+            else if (slot == 40) handSent(ctx, 9, spi.contents());
+            return;
+        }
+        if (pk instanceof ClientboundContainerSetContentPacket sc) {
+            if (sc.containerId() != 0) handSentUnmapped(ctx);
+            else for (int i = 36; i <= 45 && i < sc.items().size(); i++) handSent(ctx, i - 36, sc.items().get(i));
         }
         if (pk instanceof ClientboundContainerSetContentPacket sc && sc.containerId() == 0) {
             List<ItemStack> items = sc.items();
@@ -1250,6 +1420,10 @@ public final class RacPlayer {
             t.collidable = VanillaData.isCollidable(type);
             t.player = type == net.minecraft.world.entity.EntityTypes.PLAYER;
             t.firework = type == net.minecraft.world.entity.EntityTypes.FIREWORK_ROCKET;
+            t.shapeSlack = VanillaData.hitSlack(type);
+            dev.relaxedac.bukkit.nms.EntityDims.defaults(t, add.getData());
+            dev.relaxedac.bukkit.nms.EntityDims.shape(t, t.shape);
+            t.settle();
             t.lerpTicks = EntityTracker.LERP_STEPS + 1;
             latency.onAnswer(post(ctx), () -> t.lerpTicks = 0);
             return;
@@ -1266,12 +1440,15 @@ public final class RacPlayer {
                 double ny = tp.relatives().contains(net.minecraft.world.entity.Relative.Y) ? t.y + pos.y : pos.y;
                 double nz = tp.relatives().contains(net.minecraft.world.entity.Relative.Z) ? t.z + pos.z : pos.z;
                 entities.moveTo(tp.id(), nx, ny, nz, post(ctx));
+                if (t.shapeByBlock) reshape(ctx, t, 0); // a frame, painting or knot: its box follows the block it is in
             }
             return;
         }
         if (pk instanceof ClientboundEntityPositionSyncPacket sync) {
             Vec3 pos = sync.values().position();
             entities.moveTo(sync.id(), pos.x, pos.y, pos.z, post(ctx));
+            EntityTracker.Tracked t = entities.get(sync.id());
+            if (t != null && t.shapeByBlock) reshape(ctx, t, 0);
             return;
         }
         if (pk instanceof ClientboundRemoveEntitiesPacket rm) {
@@ -1297,6 +1474,18 @@ public final class RacPlayer {
             respawn(ctx, login.commonPlayerSpawnInfo());
             return;
         }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundEntityEventPacket ev && ev.getEventId() == 9
+                && VanillaData.entityEventId(ev) == entityId) {
+            // "finished using": sent the moment the server completes the use, ahead of the using flag (which
+            // goes out with the entity data at the end of the tick); the client is free to click again at once
+            movement.useEndPending++;
+            latency.onAnswer(post(ctx), () -> {
+                movement.useEndPending--;
+                movement.usingItem = false;
+                movement.unpinUse();
+                movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
+            });
+        }
         if (pk instanceof ClientboundSetHeldSlotPacket held) {
             int s = held.slot();
             latency.onAnswer(post(ctx), () -> heldSlot = s);
@@ -1310,11 +1499,7 @@ public final class RacPlayer {
                 case "minecraft:jump_strength" -> t.jumpStrength = v;
                 case "minecraft:step_height" -> t.stepHeight = v;
                 case "minecraft:flying_speed" -> t.flyingSpeed = v;
-                case "minecraft:scale" -> {
-                    t.scale = v;
-                    t.width = (float) (VanillaData.baseWidth(t.type) * v);
-                    t.height = (float) (VanillaData.baseHeight(t.type) * v);
-                }
+                case "minecraft:scale" -> t.scale = v;
                 default -> {
                 }
             }
@@ -1362,7 +1547,9 @@ public final class RacPlayer {
                 // what is in that hand, and the last use packet, as they are when the server decides
                 VanillaData.ItemInfo used = snapshot.fresh() ? snapshot.slot((flags & 2) != 0 ? 9 : heldSlot) : VanillaData.ItemInfo.EMPTY;
                 int startTick = movement.useStartTick;
+                if (!using) movement.useEndPending++;
                 latency.onAnswer(post(ctx), () -> {
+                    if (!using) movement.useEndPending--;
                     movement.usingItem = using;
                     // a brush drops the use by itself when the player looks away (BrushItem.onUseTick)
                     if (using && used.usable() && used.useDuration() > 4 && !used.id().equals("minecraft:brush")) {
@@ -1398,6 +1585,9 @@ public final class RacPlayer {
     private void otherData(ChannelHandlerContext ctx, int id, List<SynchedEntityData.DataValue<?>> values) {
         EntityTracker.Tracked t = entities.get(id);
         if (t == null) return;
+        int hold = -1;
+        for (SynchedEntityData.DataValue<?> v : values) hold = Math.max(hold, dev.relaxedac.bukkit.nms.EntityDims.onData(t, v));
+        if (hold >= 0) reshape(ctx, t, hold);
         for (SynchedEntityData.DataValue<?> v : values) {
             if (t.firework && v.id() == VanillaData.FIREWORK_ATTACHED_ID && v.value() instanceof OptionalInt attached) {
                 if (attached.isPresent() && attached.getAsInt() == entityId && !fireworks.contains(id)) {
@@ -1412,6 +1602,12 @@ public final class RacPlayer {
                 vehicleData(ctx, t, v);
             }
         }
+    }
+
+    /** A synced value that sizes or places this entity's hitbox was just sent. */
+    private void reshape(ChannelHandlerContext ctx, EntityTracker.Tracked t, int hold) {
+        dev.relaxedac.bukkit.nms.EntityDims.shape(t, t.shape);
+        entities.reshaped(t, post(ctx), hold);
     }
 
     /** Synced state that changes how the client moves a mount it steers (sitting camel, dash, rearing, boost). */

@@ -30,6 +30,7 @@ public final class EntityTracker {
         /** All positions (feet) the client could currently have, as a box of feet positions. */
         public double minX, minY, minZ, maxX, maxY, maxZ;
         public int lerpTicks;
+        int movesPending;
         public int vehicleId = -1;
         public boolean removedPending;
         /**
@@ -57,12 +58,32 @@ public final class EntityTracker {
         public Boolean sittingPoseSync, dashSync, rearingSync;
         public Integer boostSync;
         public boolean firework;
+        // ---- hitbox: the synced state that sizes or places it, as last sent (EntityDims) ----
+        /** The type's own size. */
+        public final float baseWidth, baseHeight;
+        public int shapePose, shapeSize, shapeFacing, shapePeek;
+        public boolean shapeBaby, shapeFlag;
+        /** A frame, painting or leash knot: placed by the block it is in, not by its coordinates. */
+        public boolean shapeByBlock;
+        public float shapeW, shapeH, shapeScale = Float.NaN;
+        /** Added on every side: the pick radius of a projectile that can be hit back, and room for one the client moves itself. */
+        public float shapeSlack;
+        /** The box around the position ({@code x0,y0,z0,x1,y1,z1}) for the state last sent. */
+        public final float[] shape = new float[6];
+        /** Every box the client may have right now: also the ones before changes it has not confirmed or is still playing out. */
+        public final float[] cover = new float[6];
+        int shapePending, shapeHold;
 
         Tracked(int id, String type, float width, float height, double x, double y, double z) {
             this.id = id;
             this.type = type;
             this.width = width;
             this.height = height;
+            this.baseWidth = width;
+            this.baseHeight = height;
+            shape[0] = shape[2] = cover[0] = cover[2] = -width / 2.0F;
+            shape[3] = shape[5] = cover[3] = cover[5] = width / 2.0F;
+            shape[4] = cover[4] = height;
             this.x = x;
             this.y = y;
             this.z = z;
@@ -91,8 +112,26 @@ public final class EntityTracker {
         }
 
         private Box ownBox() {
-            double hw = width / 2.0;
-            return new Box(minX - hw, minY, minZ - hw, maxX + hw, maxY + height, maxZ + hw);
+            return new Box(minX + cover[0], minY + cover[1], minZ + cover[2], maxX + cover[3], maxY + cover[4], maxZ + cover[5]);
+        }
+
+        /** The shape was recomputed for a new entity: that is all the client has. */
+        public void settle() {
+            System.arraycopy(shape, 0, cover, 0, 6);
+            size();
+        }
+
+        void widenCover() {
+            for (int i = 0; i < 3; i++) {
+                cover[i] = Math.min(cover[i], shape[i]);
+                cover[i + 3] = Math.max(cover[i + 3], shape[i + 3]);
+            }
+            size();
+        }
+
+        private void size() {
+            width = Math.max(cover[3] - cover[0], cover[5] - cover[2]);
+            height = cover[4] - Math.min(0, cover[1]);
         }
 
         /** Every place a seat on the vehicle can put this entity: centred within the vehicle, feet near its height. */
@@ -118,8 +157,7 @@ public final class EntityTracker {
         }
 
         public Box currentBox() {
-            double hw = width / 2.0;
-            return new Box(x - hw, y, z - hw, x + hw, y + height, z + hw);
+            return new Box(x + shape[0], y + shape[1], z + shape[2], x + shape[3], y + shape[4], z + shape[5]);
         }
     }
 
@@ -154,9 +192,10 @@ public final class EntityTracker {
         t.z = nz;
         t.widen(nx, ny, nz);
         t.lerpTicks = LERP_STEPS + 1; // uncertain until confirmed, then interpolating
+        t.movesPending++;
         latency.onAnswer(postPing, () -> {
-            Tracked cur = entities.get(id);
-            if (cur == t) cur.lerpTicks = LERP_STEPS;
+            // with a later one still on its way the client is not heading for the newest place yet
+            if (--t.movesPending == 0 && entities.get(id) == t) t.lerpTicks = LERP_STEPS;
         });
     }
 
@@ -207,9 +246,37 @@ public final class EntityTracker {
         }
     }
 
+    /**
+     * {@link Tracked#shape} was recomputed from a synced value just sent. Until the client confirms it, and for
+     * {@code hold} client ticks after (a change the client plays out over time), it may have the old box, the
+     * new one, or one in between.
+     */
+    public void reshaped(Tracked t, int postPing, int hold) {
+        t.widenCover();
+        t.shapePending++;
+        latency.onAnswer(postPing, () -> {
+            t.shapePending--;
+            if (hold > t.shapeHold) t.shapeHold = hold;
+            if (t.shapePending == 0 && t.shapeHold == 0) t.settle();
+        });
+    }
+
+    /**
+     * An Ender dragon is hit on one of its eight parts, which have ids of their own right after the dragon's
+     * and which only the client places. Returns the dragon a part id belongs to.
+     */
+    public Tracked partOwner(int id) {
+        for (int i = 1; i <= 8; i++) {
+            Tracked t = entities.get(id - i);
+            if (t != null && t.type.equals("ender_dragon")) return t;
+        }
+        return null;
+    }
+
     /** Called once per client tick: interpolation progresses. */
     public void tick() {
         for (Tracked t : entities.values()) {
+            if (t.shapeHold > 0 && --t.shapeHold == 0 && t.shapePending == 0) t.settle();
             if (t.lerpTicks > 0 && t.lerpTicks <= LERP_STEPS) {
                 if (--t.lerpTicks == 0) t.collapse();
             }

@@ -38,13 +38,20 @@ public final class Collisions {
     public static double collideAxis(int axis, Box moving, List<CollisionWorld.Collider> colliders, double distance) {
         for (CollisionWorld.Collider c : colliders) {
             if (Math.abs(distance) < EPS) return 0.0;
-            distance = collideShape(axis, moving, c.boxes(), distance);
+            distance = collideShape(axis, moving, c.boxes(), axis == 1 ? c.yCoords() : axis == 0 ? c.xCoords() : c.zCoords(), distance);
         }
         return distance;
     }
 
-    /** {@code VoxelShape.collideX} for one shape given as boxes. */
-    static double collideShape(int axis, Box moving, double[] boxes, double distance) {
+    /**
+     * {@code VoxelShape.collideX} for one shape given as boxes.
+     * <p>
+     * A vanilla shape is a grid of cells, and a cell stops an entity that is past its near face even when the
+     * entity is inside the shape: a mob standing in snow that just grew a layer rests on the layer below its
+     * feet. {@code coords} are the grid lines of the shape along the axis (ascending, world space; null when no
+     * box spans more than one cell), so a box the moving face is inside stops it at the next grid line.
+     */
+    static double collideShape(int axis, Box moving, double[] boxes, double[] coords, double distance) {
         if (boxes.length == 0) return distance;
         if (Math.abs(distance) < EPS) return 0.0;
         int b = (axis + 1) % 3, c = (axis + 2) % 3;
@@ -58,15 +65,36 @@ public final class Collisions {
             double bMinC = boxes[i + c], bMaxC = boxes[i + 3 + c];
             if (!(bMaxB > minB && bMinB <= maxB && bMaxC > minC && bMinC <= maxC)) continue;
             if (distance > 0.0) {
-                if (bMinA > maxA - EPS) {
-                    double nd = bMinA - maxA;
-                    if (nd >= -EPS) result = Math.min(result, nd);
+                double face = bMinA;
+                if (!(face > maxA - EPS)) {
+                    if (coords == null || !(bMaxA > maxA - EPS)) continue;
+                    face = Double.NaN;
+                    for (double line : coords) {
+                        if (line > maxA - EPS && line > bMinA && line < bMaxA) {
+                            face = line;
+                            break;
+                        }
+                    }
+                    if (face != face) continue;
                 }
+                double nd = face - maxA;
+                if (nd >= -EPS) result = Math.min(result, nd);
             } else if (distance < 0.0) {
-                if (bMaxA < minA + EPS) {
-                    double nd = bMaxA - minA;
-                    if (nd <= EPS) result = Math.max(result, nd);
+                double face = bMaxA;
+                if (!(face <= minA + EPS)) {
+                    if (coords == null || !(bMinA < minA + EPS)) continue;
+                    face = Double.NaN;
+                    for (int k = coords.length - 1; k >= 0; k--) {
+                        double line = coords[k];
+                        if (line <= minA + EPS && line > bMinA && line < bMaxA) {
+                            face = line;
+                            break;
+                        }
+                    }
+                    if (face != face) continue;
                 }
+                double nd = face - minA;
+                if (nd <= EPS) result = Math.max(result, nd);
             }
         }
         return result;

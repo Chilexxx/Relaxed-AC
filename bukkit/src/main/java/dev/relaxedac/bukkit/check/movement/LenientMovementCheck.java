@@ -66,6 +66,10 @@ public final class LenientMovementCheck extends Check {
             reset(t); // the server's own teleport, arriving late
             return;
         }
+        if (dy > maxUp && player.movement().landedOnTeleport(t.x, t.y, t.z)) {
+            reset(t); // a short teleport up, arriving late: exactly on the target, or it is not one
+            return;
+        }
         boolean exemptMotion = player.recentlyKnockedBack() || player.movement().body.fallFlying
                 || player.fireworkBoosts() > 0 || env.riptideStrength > 0;
         if (player.bedrock()) bedrockModel(t, dx, dy, dz, h, env, exemptMotion);

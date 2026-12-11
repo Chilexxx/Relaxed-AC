@@ -207,6 +207,16 @@ public final class MovementProcessor {
         return false;
     }
 
+    /** The move ended on the very spot of a recent server teleport (to float precision). */
+    public boolean landedOnTeleport(double x, double y, double z) {
+        long now = System.currentTimeMillis();
+        for (double[] to : recentTeleports) {
+            if (now - to[3] > 10_000) continue;
+            if (Math.abs(x - to[0]) < 0.01 && Math.abs(y - to[1]) < 0.01 && Math.abs(z - to[2]) < 0.01) return true;
+        }
+        return false;
+    }
+
     /** The client accepted a teleport: it applied it before the next tick. Returns false if unknown. */
     public boolean onAcceptTeleport(int id) {
         // An accept for a teleport we never saw (sent before this connection was watched) must leave the

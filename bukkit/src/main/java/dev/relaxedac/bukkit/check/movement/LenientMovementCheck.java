@@ -67,7 +67,7 @@ public final class LenientMovementCheck extends Check {
             return;
         }
         if (dy > maxUp && player.movement().landedOnTeleport(t.x, t.y, t.z)) {
-            reset(t); // a short teleport up, arriving late: exactly on the target, or it is not one
+            reset(t); // a short teleport up, arriving late (at its target, or one tick of motion from it)
             return;
         }
         boolean exemptMotion = player.recentlyKnockedBack() || player.movement().body.fallFlying

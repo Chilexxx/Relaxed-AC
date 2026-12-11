@@ -207,12 +207,16 @@ public final class MovementProcessor {
         return false;
     }
 
-    /** The move ended on the very spot of a recent server teleport (to float precision). */
+    /**
+     * The move ended at a recent server teleport's target, give or take the first tick of motion after it (Geyser
+     * accepts a teleport only after a latency round trip, so the client's first move there can come before the accept).
+     * Ending up where the server put you gains nothing, so this is no way around a check.
+     */
     public boolean landedOnTeleport(double x, double y, double z) {
         long now = System.currentTimeMillis();
         for (double[] to : recentTeleports) {
             if (now - to[3] > 10_000) continue;
-            if (Math.abs(x - to[0]) < 0.01 && Math.abs(y - to[1]) < 0.01 && Math.abs(z - to[2]) < 0.01) return true;
+            if (Math.abs(x - to[0]) < 0.3 && Math.abs(z - to[2]) < 0.3 && Math.abs(y - to[1]) < 0.5) return true;
         }
         return false;
     }

@@ -87,6 +87,9 @@ public final class WorldChecks {
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet rayDivergent = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     /** Cells a click of the current tick changed, with whether they were already unknown before it. */
     private final it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap ownThisTick = new it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap();
+    /** Cells where a click of this tick put a predicted block, with what the client saw there before it. */
+    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap placedThisTick = new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    { placedThisTick.defaultReturnValue(Integer.MIN_VALUE); }
     private boolean rayUnstable;
     /** The pose of the eye is the simulated one (false after a tick that was not simulated or a teleport). */
     private boolean poseExact;
@@ -110,6 +113,8 @@ public final class WorldChecks {
     private static final double POINT_EXACT = 1.0E-5;
     /** The same when the eye is only known to the 0.0002 blocks a client does not report, or the outline may differ. */
     private static final double POINT_LOOSE = 1.0E-2;
+    /** Feet height at the moment of the crosshair pick (start of the tick, or the teleport accepted in it). */
+    private double feetY;
     private double simX, simY, simZ;
     private boolean posSent;
 
@@ -125,7 +130,8 @@ public final class WorldChecks {
         eyeKnown = p.movement().initialized;
         eyeX = p.movement().lastX;
         eyeZ = p.movement().lastZ;
-        eyeY = p.movement().lastY + eyePose.eye((float) p.compensated().env().scale);
+        feetY = p.movement().lastY;
+        eyeY = feetY + eyePose.eye((float) p.compensated().env().scale);
         poseExact = false;
         simX = eyeX;
         simY = eyeY;
@@ -141,7 +147,8 @@ public final class WorldChecks {
         eyeX = p.movement().lastX;
         eyeZ = p.movement().lastZ;
         eyePose = b.pose;
-        eyeY = p.movement().lastY + eyePose.eye((float) env.scale);
+        feetY = p.movement().lastY;
+        eyeY = feetY + eyePose.eye((float) env.scale);
         poseExact = p.movement().graceTicks == 0;
         // the simulated position: where the client is when it moved too little to report it
         simX = b.x;
@@ -150,6 +157,7 @@ public final class WorldChecks {
         posSent = p.movement().ticksWithoutPos == 0;
         targets.clear();
         ownThisTick.clear();
+        placedThisTick.clear();
         p.world().commitOwnChanges();
         distinctDigs = 0;
         firstDigKey = Long.MIN_VALUE;
@@ -409,6 +417,12 @@ public final class WorldChecks {
         BlockPos placed = pos.relative(hit.getDirection());
         // decided before this click marks the block itself: only an earlier, unanswered change makes it unknown
         boolean unknown = unknownToUs(pos.getX(), pos.getY(), pos.getZ());
+        // The crosshair only ever rests on a block with an outline. Air has none in any state the client can be
+        // in: before the changes still on their way, after them, and without a prediction of its own there.
+        if (p.strictMovement() && !unknown && !place.allowed("Air") && certainlyAir(pos.getX(), pos.getY(), pos.getZ())) {
+            place.flag("Air", 1.0, "used an item on air at " + pos.getX() + "," + pos.getY() + "," + pos.getZ());
+            return cancelPlace(use);
+        }
         noteOwnChange(pos.getX(), pos.getY(), pos.getZ());
         noteOwnChange(placed.getX(), placed.getY(), placed.getZ());
         p.world().clientPredictPlace(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
@@ -447,7 +461,19 @@ public final class WorldChecks {
         dev.relaxedac.bukkit.engine.math.Box around = cell.inflate(0.5);
         if (p.entities().pushCandidatesNear(around, p.entityId(), p.vehicleId()) > 0
                 || !p.entities().collidersNear(around, p.vehicleId()).isEmpty()) return;
+        long key = at.asLong();
+        if (!placedThisTick.containsKey(key)) placedThisTick.put(key, view.state(at.getX(), at.getY(), at.getZ()));
         world.predictPlace(at.getX(), at.getY(), at.getZ(), state, use.getSequence());
+    }
+
+    private boolean certainlyAir(int x, int y, int z) {
+        var world = p.world();
+        int now = world.confirmed(x, y, z);
+        if (now < 0 || !VanillaData.isAir(now) || world.unstable(x, y, z)) return false;
+        int then = world.optimisticView().state(x, y, z);
+        if (then < 0 || !VanillaData.isAir(then)) return false;
+        // a piston moves its blocks on the client before the server's block updates are even sent
+        return !p.pistonNear(new dev.relaxedac.bukkit.engine.math.Box(x - 2, y - 2, z - 2, x + 3, y + 3, z + 3));
     }
 
     /** True when this use continues a run that only a held button without its delay produces, and it should be dropped. */
@@ -545,7 +571,12 @@ public final class WorldChecks {
         // Two views: nothing in flight applied yet, and everything applied. A client is in one of the two
         // unless the ray passes two or more changing blocks (it may be in between) or a block we cannot know.
         var world = p.world();
-        var applied = world.optimisticView();
+        var appliedNow = world.optimisticView();
+        // the crosshair was picked before any click of this tick: blocks those clicks placed were not there yet
+        dev.relaxedac.bukkit.engine.world.BlockView applied = placedThisTick.isEmpty() ? appliedNow : (x, y, z) -> {
+            int before = placedThisTick.get(BlockPos.asLong(x, y, z));
+            return before != Integer.MIN_VALUE ? before : appliedNow.state(x, y, z);
+        };
         rayDivergent.clear();
         rayUnstable = false;
         dev.relaxedac.bukkit.engine.world.BlockView confirmed = (x, y, z) -> {
@@ -703,7 +734,7 @@ public final class WorldChecks {
     private double[] candidateEyes() {
         float scale = (float) p.compensated().env().scale;
         if (p.strictMovement() && poseExact) return new double[]{eyeY};
-        double base = p.movement().lastY;
+        double base = feetY; // where the player stood when the crosshair was picked, not after this tick's movement
         return new double[]{base + Pose.STANDING.eye(scale), base + Pose.CROUCHING.eye(scale), base + Pose.SWIMMING.eye(scale)};
     }
 

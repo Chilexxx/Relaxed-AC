@@ -270,6 +270,8 @@ public final class ReplicaWorld implements BlockView {
             }
         }
         if (!clientNear.isEmpty()) clientNear.values().removeIf(seq -> seq <= sequence);
+        // answered within the tick of the click itself: nothing is left to mark once that tick is over
+        if (!clientNearPending.isEmpty()) clientNearPending.values().removeIf(seq -> seq <= sequence);
         if (clientPredicted.isEmpty()) return;
         clientPredicted.values().removeIf(seq -> seq <= sequence);
         if (!clientPlaced.isEmpty()) clientPlaced.values().removeIf(seq -> seq <= sequence);

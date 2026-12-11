@@ -49,7 +49,7 @@ public final class InventoryCheck extends Check {
     private final IntOpenHashSet quickSlots = new IntOpenHashSet();
     private final java.util.Set<Object> quickItems = new java.util.HashSet<>();
     private long lastSweepNanos = Long.MIN_VALUE;
-    private boolean sweepCounted;
+    private boolean sweepCounted, sweepFlagged, sweepAfterStall;
 
     public InventoryCheck(RacPlayer p) {
         super(p, "inventory", "player");
@@ -182,14 +182,24 @@ public final class InventoryCheck extends Check {
             }
         }
         if (item == null) return; // nothing moved
+        // the clicks a frozen client queued reach us after a silence as long as the freeze
+        if (quickSlots.isEmpty()) sweepAfterStall = player.timer().millisSinceTick() >= 300;
         quickSlots.add(click.slotNum());
         quickItems.add(item);
+        // Six places within one running tick is not a person at all, frozen screen or not: nobody aims six
+        // blind clicks at six slots in the fraction of a second a stall without a silence could hide.
+        if (!sweepFlagged && !sweepAfterStall && quickSlots.size() >= 6 && quickItems.size() >= 3) {
+            sweepFlagged = true;
+            lastSweepNanos = System.nanoTime();
+            violation("Steal", "shift-clicked " + quickSlots.size() + " slots with " + quickItems.size() + " different items in one tick");
+            return;
+        }
         if (sweepCounted || quickSlots.size() < 3 || quickItems.size() < 3) return;
         sweepCounted = true;
         long now = System.nanoTime();
         boolean again = lastSweepNanos != Long.MIN_VALUE && now - lastSweepNanos < 300_000_000_000L;
         lastSweepNanos = now;
-        if (again) violation("Steal", "shift-clicked slots with " + quickItems.size() + " different items in one tick");
+        if (again && !sweepFlagged) violation("Steal", "shift-clicked slots with " + quickItems.size() + " different items in one tick");
     }
 
     private void validateClick(ServerboundContainerClickPacket c) {
@@ -268,6 +278,7 @@ public final class InventoryCheck extends Check {
             quickSlots.clear();
             quickItems.clear();
             sweepCounted = false;
+            sweepFlagged = false;
         }
         if (!settled() || player.strictMovement() || !t.hasPos) return;
         if (player.clientTicks() - openedAtTick > 10) {

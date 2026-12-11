@@ -51,13 +51,17 @@ public final class LenientMovementCheck extends Check {
         // sprint-jump on ice under a speed effect with a soul speed / velocity margin
         double speedFactor = Math.max(1.0, env.movementSpeed / 0.1);
         double maxH = (0.62 * speedFactor + 0.35) * mult;
+        double maxUp = (0.42 + Math.max(0, env.jumpBoost + 1) * 0.1 + 0.6) * mult; // jump + step
+        if ((h > maxH || Math.abs(dy) > Math.max(maxUp, 4.0)) && player.movement().arrivedAtTeleport(t.x, t.y, t.z)) {
+            reset(t); // the server's own teleport, arriving late
+            return;
+        }
         boolean exemptMotion = player.recentlyKnockedBack() || player.movement().body.fallFlying
                 || player.fireworkBoosts() > 0 || env.riptideStrength > 0;
         if (!exemptMotion && h > maxH) {
             flag("Speed", Math.min(5, (h - maxH) * 4 + 1), String.format(Locale.ROOT, "moved %.2f b/t (max %.2f)", h, maxH));
             if (config().bool("setback", !player.bedrock())) setback();
         }
-        double maxUp = (0.42 + Math.max(0, env.jumpBoost + 1) * 0.1 + 0.6) * mult; // jump + step
         if (!exemptMotion && dy > maxUp && env.levitation < 0) {
             flag("Vertical", Math.min(5, (dy - maxUp) * 4 + 1), String.format(Locale.ROOT, "rose %.2f blocks in a tick", dy));
             if (config().bool("setback", !player.bedrock())) setback();

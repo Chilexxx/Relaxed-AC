@@ -51,6 +51,15 @@ public final class WorldChecks {
         boolean at(int bx, int by, int bz) { return x == bx && y == by && z == bz; }
     }
 
+    /**
+     * MultiPlayerGameMode.destroyDelay: finishing a block (the STOP) sets it to 5, and continueDestroyBlock
+     * only counts it down, one a tick, before it adds any progress again. A click can send the next START at
+     * once, but no block gains progress on the five client ticks after a STOP. (A block that breaks at once
+     * is broken in startDestroyBlock, which does not look at the delay.)
+     */
+    private int noProgressUntil = Integer.MIN_VALUE;
+    private static final int DESTROY_DELAY = 5;
+
     /** Every block that can be the client's destroyBlockPos right now; [0] is the newest. */
     private final List<Dig> digs = new ArrayList<>(4);
     /** isDestroying is certainly true (for digs[0]). */
@@ -186,6 +195,7 @@ public final class WorldChecks {
             } else {
                 // The client only adds progress while the button is held on the block; assuming it always
                 // does is the fastest it can be.
+                if (tickIndex() <= noProgressUntil) continue; // the delay after the last finished block
                 float step = destroyStep(state, d.x, d.y, d.z);
                 d.progress = Math.min(4.0F, d.progress + step);
                 if (p.handUnknown()) {
@@ -209,6 +219,7 @@ public final class WorldChecks {
         // adds one step of progress; a START from holding on a new target is not. Both look identical on
         // the wire, so assume the faster one: a legit player is never flagged.
         float first = unknown ? 0.0F : destroyStepAt(state);
+        if (first < 1.0F && tickIndex() <= noProgressUntil) first = 0.0F; // continueAttack only counts the delay down
         Dig d = new Dig();
         d.x = x;
         d.y = y;
@@ -352,6 +363,7 @@ public final class WorldChecks {
                     p.world().predictBreak(x, y, z, act.getSequence());
                     p.world().clientChangedAround(x, y, z, act.getSequence());
                 }
+                if (!p.compensated().env().instabuild) noProgressUntil = tickIndex() + DESTROY_DELAY;
                 if (d != null) {
                     if (d == digs.get(0)) digging = false;
                     d.progress = 0.0F;

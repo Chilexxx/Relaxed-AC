@@ -93,6 +93,41 @@ public final class MovementProcessor {
     private double owedOffset;
     private String owedType, owedLabel;
     private int owedPinnedUntil;
+    private PlayerBody owedBody;
+
+    /** Id of the item in use, when we know what the client holds there ({@code null}: not sure). */
+    public String useItemId;
+    /** The using flag as the server last sent it: what the server itself holds. */
+    public boolean serverUsing;
+    /** A click in a menu may have moved the item in use: the client then stops while the server may not. */
+    public boolean inferExempt;
+    /**
+     * "Not using" was concluded from the movement alone while the server has the use on. The client drops a
+     * use by itself only for reasons the server shares within a tick or two (another item in the hand, a
+     * release): if its flag is still on a few server ticks later, the client never stopped, and what it
+     * walked meanwhile was walked without the slowdown.
+     */
+    private boolean inferredEnd;
+    private long inferredAt;
+    private int inferredStart;
+    private double inferredFirst;
+
+    private PlayerBody inferredFrom;
+    /** Client tick of the last item drop. */
+    public int dropTick = Integer.MIN_VALUE / 2;
+
+    /** The use ended for a reason we saw: nothing left to confirm. */
+    public void endKnown() {
+        inferredEnd = false;
+        inferredFrom = null;
+        inferExempt = false;
+    }
+
+    /** An end concluded from the movement is excused. */
+    public void endKnown0() {
+        inferredEnd = false;
+        inferredFrom = null;
+    }
 
     /** Using an item beyond doubt: nothing it does this tick can be explained by the use having ended. */
     public boolean certainlyUsing() { return usingItem && useUncertainTicks == 0 && useEndPending == 0; }
@@ -145,6 +180,31 @@ public final class MovementProcessor {
         }
         teleports.addLast(new Object[]{id, change, relatives});
         if (teleports.size() > 64) teleports.pollFirst();
+        if (!relatives.contains(Relative.X) && !relatives.contains(Relative.Y) && !relatives.contains(Relative.Z)) {
+            double[] to = recentTeleports[recentTeleportAt++ & 3];
+            to[0] = change.position().x;
+            to[1] = change.position().y;
+            to[2] = change.position().z;
+            to[3] = System.currentTimeMillis();
+        }
+    }
+
+    private final double[][] recentTeleports = new double[4][4];
+    private int recentTeleportAt;
+
+    /**
+     * The position is where the server sent the player in the last seconds. A translated client (Geyser
+     * accepts teleports on a Bedrock player's behalf) may keep reporting the old place for a while after
+     * the accept and then appear there: that is the teleport arriving, not movement.
+     */
+    public boolean arrivedAtTeleport(double x, double y, double z) {
+        long now = System.currentTimeMillis();
+        for (double[] to : recentTeleports) {
+            if (now - to[3] > 10_000) continue;
+            double dx = x - to[0], dy = y - to[1], dz = z - to[2];
+            if (dx * dx + dz * dz <= 4.0 && Math.abs(dy) <= 3.0) return true;
+        }
+        return false;
     }
 
     /** The client accepted a teleport: it applied it before the next tick. Returns false if unknown. */
@@ -286,11 +346,14 @@ public final class MovementProcessor {
                 || p.compensated().env().spectator || p.exempt() || !p.predicts();
         if (skip) {
             slotKeyOwed = false;
+            endKnown0();
             resync(d);
             return out;
         }
         if (slotKeyOwed) {
             slotKeyOwed = false;
+            PlayerBody slow = owedBody;
+            owedBody = null;
             if (!d.slotChanged) {
                 // no slot change came: the use was still on, and the tick before moved without its slowdown
                 if (!d.releasedItem && !usingItem) {
@@ -299,7 +362,24 @@ public final class MovementProcessor {
                 }
                 boolean setback = p.checks().simulation.handle(owedOffset, owedType, owedLabel, true);
                 if (setback && allowSetback()) {
-                    setback(body);
+                    setback(slow); // where that tick ends with the slowdown
+                    out.dropMove = d.hasMove;
+                    return out;
+                }
+            }
+        }
+        if (inferredEnd) {
+            if (!serverUsing || usingItem || inferExempt) {
+                endKnown0();
+            } else if (p.plugin().serverTicks() - inferredAt >= 4 && useEndPending == 0) {
+                PlayerBody from = inferredFrom;
+                endKnown0();
+                usingItem = true;
+                useUncertainTicks = 0;
+                double gained = Math.min(1.0, inferredFirst * Math.max(1, p.clientTicks() - inferredStart));
+                boolean setback = p.checks().simulation.handle(gained, "NoSlow", "use kept by the server", true);
+                if (setback && allowSetback()) {
+                    setback(from != null ? from : body); // back to where the use was last known to be on
                     out.dropMove = d.hasMove;
                     return out;
                 }
@@ -418,6 +498,13 @@ public final class MovementProcessor {
             useUncertainTicks = Math.max(useUncertainTicks, 1);
         } else {
             if ((best.mask & 2) != 0 && !usePinned()) {
+                if (usingItem && serverUsing && !inferExempt && !inferredEnd && graceTicks == 0 && d.hasPos) {
+                    inferredEnd = true;
+                    inferredAt = p.plugin().serverTicks();
+                    inferredStart = p.clientTicks();
+                    inferredFrom = body.clone();
+                    inferredFirst = evaluate(body, d, base, best.mask & ~2, env, envMaybe, uncertain).offset;
+                }
                 usingItem = !usingItem;
                 unpinUse();
             }
@@ -487,6 +574,7 @@ public final class MovementProcessor {
                 owedType = type;
                 owedLabel = best.label;
                 owedPinnedUntil = usePinnedUntil;
+                owedBody = best.body;
                 usingItem = false;
                 unpinUse();
                 if ((free.mask & 1) != 0 && (best.mask & 1) == 0) Compensated.consumeBody(uncertain);

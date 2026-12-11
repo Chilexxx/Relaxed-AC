@@ -75,7 +75,10 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private dev.relaxedac.bukkit.perm.PermissionService permissions;
     private final Map<UUID, RacPlayer> players = new ConcurrentHashMap<>();
     private TaskScheduler.Cancellable ticker;
-    private long tickCounter;
+    private volatile long tickCounter;
+
+    /** Server ticks since the plugin started (any thread). */
+    public long serverTicks() { return tickCounter; }
     private final long calibrationStart = System.currentTimeMillis();
 
     @Override

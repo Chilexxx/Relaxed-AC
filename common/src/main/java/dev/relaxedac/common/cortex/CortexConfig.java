@@ -118,6 +118,13 @@ public final class CortexConfig implements Cloneable {
     public double clickNullRate = 0.25;
     public int clickMinWindows = 8;
     public int clickMinHits = 6;
+    /** Clock-timed attacks: gaps of this many client ticks (inclusive) count, shorter ones are spam clicking. */
+    public int cadenceMinGap = 9;
+    public int cadenceMaxGap = 40;
+    /** Gaps in one run; a run is a hit when they are all identical. */
+    public int cadenceRun = 8;
+    public double cadenceNullRate = 0.02;
+    public int cadenceMinRuns = 5;
 
     // ---------------------------------------------------------------- aim
     public int aimGridSamples = 256;

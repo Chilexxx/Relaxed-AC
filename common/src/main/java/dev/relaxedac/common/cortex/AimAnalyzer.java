@@ -269,8 +269,9 @@ final class AimAnalyzer extends Analyzer {
     Evaluation evaluate() {
         CortexConfig cfg = cfg();
         SubTest lock = owner.bernTest(LOCK, cfg.aimLockNullRate, 8, 6);
-        SubTest snap = owner.bernTest(SNAP, cfg.aimSnapNullRate, 20, cfg.aimMinHits);
-        SubTest flick = owner.bernTest(FLICK, cfg.aimFlickNullRate, 20, cfg.aimMinHits);
+        // anytime-valid: a short run that is all hits is already beyond chance (10/10 at 5%: p < 1e-11)
+        SubTest snap = owner.bernTest(SNAP, cfg.aimSnapNullRate, 10, cfg.aimMinHits);
+        SubTest flick = owner.bernTest(FLICK, cfg.aimFlickNullRate, 10, cfg.aimMinHits);
         SubTest attackRot = owner.bernTest(ATTACK_ROT, cfg.aimAttackRotNullRate, 8, 6);
         SubTest sw = owner.bernTest(SWITCH, cfg.aimSwitchNullRate, 20, cfg.aimMinHits);
         SubTest off = owner.diffTest(OFFGRID, cfg.aimOffGridFloor, cfg.aimMinBaselineSegments, 20, cfg.aimMinHits);

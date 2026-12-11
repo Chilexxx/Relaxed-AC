@@ -399,9 +399,24 @@ public final class RacPlayer {
      * pick-up into a slot the client emptied): the client drops the use the tick it reads that
      * (LivingEntity.updatingUsingItem), which can be a tick before the server's own "not using" flag follows.
      */
-    private void useHandSent(ChannelHandlerContext ctx) {
+    private void useHandSent(ChannelHandlerContext ctx, int hand, ItemStack stack) {
+        if (!movement.usingItem && movement.useUncertainTicks == 0) {
+            movement.unpinUse();
+            return;
+        }
+        if (hand >= 0) {
+            // another slot does not touch the use (a client one hotbar key ahead of us has dropped it already)
+            if (hand != (movement.useOffhand ? 9 : heldSlot)) return;
+            // the same item again (count, damage): ItemStack.isSameItem, the use goes on
+            if (stack != null && movement.useItemId != null && VanillaData.toolInfo(stack).id().equals(movement.useItemId)) {
+                // ...unless the client had just dropped it and gets it back (a drop the server refused):
+                // it has stopped by then, and the server never did
+                if (clientTicks - movement.dropTick > 20 + (int) (latency.rttMillis() / 50)) return;
+                movement.inferExempt = true;
+                movement.endKnown0();
+            }
+        }
         movement.unpinUse();
-        if (!movement.usingItem && movement.useUncertainTicks == 0) return;
         movement.useEndPending++;
         latency.onAnswer(post(ctx), () -> {
             movement.useEndPending--;
@@ -848,6 +863,7 @@ public final class RacPlayer {
             if (s != heldSlot) tick.slotChanged = true; // the same slot again ends nothing on the server
             heldSlot = s;
             movement.unpinUse();
+            movement.endKnown();
             if (movement.usingItem) {
                 movement.usingItem = false;
                 movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 2);
@@ -864,11 +880,27 @@ public final class RacPlayer {
                 }
                 case DROP_ITEM, DROP_ALL_ITEMS -> {
                     bad.onSwapOrDrop("item drop");
-                    movement.unpinUse();
+                    // LocalPlayer.drop takes the item out of the hand at once: with nothing left there the
+                    // client drops a main-hand use this tick, with one of several left the use goes on. Which
+                    // of the two the movement shows; the server's own flag then has to agree (inferredEnd).
+                    movement.dropTick = clientTicks;
+                    if (!movement.useOffhand) {
+                        movement.unpinUse();
+                        if (act.getAction() == ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS) {
+                            movement.endKnown();
+                            if (movement.usingItem) {
+                                movement.usingItem = false;
+                                movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
+                            }
+                        } else if (movement.usingItem) {
+                            movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 2);
+                        }
+                    }
                 }
                 case RELEASE_USE_ITEM -> {
                     bad.onAction();
                     movement.unpinUse();
+                    movement.endKnown();
                 }
                 case STAB -> bad.onAction();
                 default -> { }
@@ -909,6 +941,8 @@ public final class RacPlayer {
                 movement.useStartTick = clientTicks;
                 // while a confirmed use lasts the client sends no further use (Minecraft.startUseItem is not reached)
                 if (!movement.usePinned()) {
+                    movement.endKnown();
+                    movement.useItemId = snapshot.fresh() && !handUnknown() ? info.id() : null;
                     movement.useOffhand = use.getHand() == InteractionHand.OFF_HAND;
                     movement.useSpeed = info.useSpeed();
                     movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 3 + (int) (latency.rttMillis() / 50));
@@ -988,6 +1022,11 @@ public final class RacPlayer {
     private boolean observe(Packet<?> pk, TickData t) {
         if (pk instanceof ServerboundContainerClickPacket) {
             movement.unpinUse();
+            if (movement.usingItem) {
+                // the client moves the items itself: the one in use may be gone from the hand
+                movement.inferExempt = true;
+                movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 2);
+            }
             bootsTouched();
             glideTouched();
             handTouched();
@@ -1325,7 +1364,8 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundContainerSetSlotPacket ss) {
             int c = ss.getContainerId(), slot = ss.getSlot();
-            if (c != 0 || (slot >= 36 && slot <= 45)) useHandSent(ctx); // the client may be a slot key ahead of heldSlot
+            if (c != 0) useHandSent(ctx, -1, null);
+            else if (slot >= 36 && slot <= 45) useHandSent(ctx, slot - 36, ss.getItem());
             if (c == 0 && slot == 8) bootsSent(ctx);
             if (c != 0 || (slot >= 5 && slot <= 8) || slot == 45) glideSent(ctx);
             if (c == 0 && slot >= 36 && slot <= 45) handSent(ctx, slot - 36, ss.getItem());
@@ -1335,12 +1375,18 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundContainerSetContentPacket || pk instanceof net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket) {
-            useHandSent(ctx);
             bootsSent(ctx);
             glideSent(ctx);
         }
+        if (pk instanceof ClientboundContainerSetContentPacket sc) {
+            int at = 36 + (movement.useOffhand ? 9 : heldSlot);
+            if (sc.containerId() == 0 && at < sc.items().size()) useHandSent(ctx, at - 36, sc.items().get(at));
+            else useHandSent(ctx, -1, null);
+        }
         if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket spi) {
             int slot = spi.slot(); // index in the inventory: 0-8 hotbar, 40 offhand
+            if (slot >= 0 && slot <= 8) useHandSent(ctx, slot, spi.contents());
+            else if (slot == 40) useHandSent(ctx, 9, spi.contents());
             if (slot >= 0 && slot <= 8) handSent(ctx, slot, spi.contents());
             else if (slot == 40) handSent(ctx, 9, spi.contents());
             return;
@@ -1505,6 +1551,7 @@ public final class RacPlayer {
             latency.onAnswer(post(ctx), () -> {
                 movement.useEndPending--;
                 movement.usingItem = false;
+                movement.endKnown();
                 movement.unpinUse();
                 movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 1);
             });
@@ -1571,11 +1618,19 @@ public final class RacPlayer {
                 // what is in that hand, and the last use packet, as they are when the server decides
                 VanillaData.ItemInfo used = snapshot.fresh() ? snapshot.slot((flags & 2) != 0 ? 9 : heldSlot) : VanillaData.ItemInfo.EMPTY;
                 int startTick = movement.useStartTick;
+                boolean sure = snapshot.fresh() && !handUnknown();
+                movement.serverUsing = using;
                 if (!using) movement.useEndPending++;
                 latency.onAnswer(post(ctx), () -> {
                     if (!using) movement.useEndPending--;
                     movement.usingItem = using;
-                    if (using) movement.useOffhand = offhand;
+                    movement.endKnown();
+                    if (using) {
+                        movement.useOffhand = offhand;
+                        movement.useItemId = sure ? used.id() : null;
+                        // a brush drops the use by itself, on what the client alone sees
+                        movement.inferExempt = used.id().equals("minecraft:brush");
+                    }
                     // a brush drops the use by itself when the player looks away (BrushItem.onUseTick)
                     if (using && used.usable() && used.useDuration() > 4 && !used.id().equals("minecraft:brush")) {
                         movement.useSpeed = used.useSpeed();
@@ -1710,6 +1765,8 @@ public final class RacPlayer {
             // the client has a new player entity: it is not using anything
             movement.usingItem = false;
             movement.useUncertainTicks = 0;
+            movement.serverUsing = false;
+            movement.endKnown();
             movement.unpinUse();
             checks.badPackets.onNewPlayer();
             settledAfter = System.nanoTime() + 3_000_000_000L;

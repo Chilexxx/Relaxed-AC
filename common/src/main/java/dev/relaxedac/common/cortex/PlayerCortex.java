@@ -136,7 +136,9 @@ public final class PlayerCortex {
     public void onAttack(long clientTick, int targetId, float yawError, float pitchError, double reach,
                          boolean hitboxHit) {
         CortexConfig cfg = engine.config();
-        if (!cfg.enabled || bedrock || !cfg.aimEnabled) return;
+        if (!cfg.enabled || bedrock) return;
+        if (cfg.autoClickerEnabled) clicks.onAttack(clientTick);
+        if (!cfg.aimEnabled) return;
         aim.onAttack(clientTick, targetId, yawError, pitchError, hitboxHit);
     }
 

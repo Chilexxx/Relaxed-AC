@@ -28,6 +28,12 @@ final class ClickAnalyzer extends Analyzer {
     private int[] window = new int[100];
     private int size;
     private String lastWindow = "";
+    static final String CADENCE = "click.cadence";
+    private long lastAttack = Long.MIN_VALUE;
+    private long cadenceGap;
+    private int cadenceCount;
+    private boolean cadenceSame;
+    private String lastCadence = "";
 
     ClickAnalyzer(PlayerCortex owner) {
         super(owner);
@@ -55,6 +61,36 @@ final class ClickAnalyzer extends Analyzer {
             }
         }
         if (clientTick >= lastTick || lastTick == Long.MIN_VALUE) lastTick = clientTick;
+    }
+
+    /**
+     * Attacks timed by a clock: runs of {@link CortexConfig#cadenceRun} attack-to-attack gaps, each between
+     * {@link CortexConfig#cadenceMinGap} and {@link CortexConfig#cadenceMaxGap} client ticks (slower than
+     * spam clicking, which the windows above judge), that are all the very same number of ticks. That is an
+     * aura hitting on the weapon cooldown; a person timing hits varies by a tick now and then.
+     */
+    void onAttack(long clientTick) {
+        CortexConfig cfg = cfg();
+        if (lastAttack != Long.MIN_VALUE && clientTick > lastAttack) {
+            long g = clientTick - lastAttack;
+            if (g >= cfg.cadenceMinGap && g <= cfg.cadenceMaxGap) {
+                if (cadenceCount == 0) {
+                    cadenceGap = g;
+                    cadenceSame = true;
+                } else if (g != cadenceGap) {
+                    cadenceSame = false;
+                }
+                if (++cadenceCount >= cfg.cadenceRun) {
+                    profile().bern(CADENCE).add(cadenceSame);
+                    if (cadenceSame) lastCadence = cfg.cadenceRun + " attacks in a row exactly " + cadenceGap + " ticks apart";
+                    cadenceCount = 0;
+                    owner.check(this);
+                }
+            } else {
+                cadenceCount = 0;
+            }
+        }
+        if (clientTick >= lastAttack || lastAttack == Long.MIN_VALUE) lastAttack = clientTick;
     }
 
     private void processWindow(CortexConfig cfg) {
@@ -136,7 +172,12 @@ final class ClickAnalyzer extends Analyzer {
     Evaluation evaluate() {
         CortexConfig cfg = cfg();
         SubTest t = owner.bernTest(KEY, cfg.clickNullRate, cfg.clickMinWindows, cfg.clickMinHits);
-        if (t.trials() == 0) return Evaluation.NONE;
+        SubTest c = owner.bernTest(CADENCE, cfg.cadenceNullRate, cfg.cadenceMinRuns, cfg.cadenceMinRuns);
+        if (t.trials() == 0 && c.trials() == 0) return Evaluation.NONE;
+        if (c.trials() > 0 && (t.trials() == 0 || c.p() < t.p())) {
+            return new Evaluation(Math.min(1.0, c.p() * 2), true, "clock-timed attack runs " + c.describe() + "; " + lastCadence);
+        }
+        if (c.trials() > 0) return new Evaluation(Math.min(1.0, t.p() * 2), true, "machine-like click windows " + t.describe() + "; " + lastWindow);
         return new Evaluation(t.p(), true, "machine-like click windows " + t.describe() + "; " + lastWindow);
     }
 }

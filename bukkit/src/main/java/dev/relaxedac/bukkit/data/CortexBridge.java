@@ -20,7 +20,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class CortexBridge {
     private final RacPlayer p;
-    private PlayerCortex pc;
+    private volatile PlayerCortex pc; // swapped by restore() on the player's thread, read by the profile sync
 
     private boolean digging;
     private long creativeSwingUntil = Long.MIN_VALUE;

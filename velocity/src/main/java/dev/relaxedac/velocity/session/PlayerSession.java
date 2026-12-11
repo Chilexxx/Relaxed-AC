@@ -12,6 +12,7 @@ public final class PlayerSession {
     private volatile long lastAlertAt;
     private volatile String lastAlertZone = "";
     private volatile long lastHopAlertAt;
+    private volatile String previousServer = "";
     private final Set<String> flags = ConcurrentHashMap.newKeySet();
     private final ArrayDeque<Long> switches = new ArrayDeque<>();
 
@@ -42,6 +43,15 @@ public final class PlayerSession {
     public void markAlert(String zone, long time) {
         this.lastAlertZone = zone == null ? "" : zone;
         this.lastAlertAt = time;
+    }
+
+    /** The server the player was on before the current one ("" on the first). */
+    public String previousServer() {
+        return previousServer;
+    }
+
+    public void previousServer(String server) {
+        this.previousServer = server == null ? "" : server;
     }
 
     public long lastHopAlertAt() {

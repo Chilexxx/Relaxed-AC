@@ -49,10 +49,19 @@ public final class ProfileTransfer {
             if (current.isEmpty()) return;
             RegisteredServer previous = event.getPreviousServer();
             String from = previous == null ? "" : previous.getServerInfo().getName();
+            sessions.of(player).previousServer(from);
             schedule(player, current.get().getServerInfo().getName(), from, 0);
         } catch (RuntimeException e) {
             plugin.logger().error("Error scheduling a profile transfer", e);
         }
+    }
+
+    /**
+     * The server the player left sent its last sync after the player's profile went to the new one: send the
+     * new server the updated profile (it merges, so a second load does no harm).
+     */
+    public void resend(Player player, String zone, String from) {
+        schedule(player, zone, from, 0);
     }
 
     private void schedule(Player player, String zone, String from, int attempt) {

@@ -32,6 +32,8 @@ public final class EntityTracker {
         public int lerpTicks;
         int movesPending;
         public int vehicleId = -1;
+        /** The level it was added in (see {@link EntityTracker#newLevel}). */
+        public int generation;
         public boolean removedPending;
         /**
          * The entity this one sits on. The server sends no positions for a passenger: the client carries it
@@ -213,8 +215,20 @@ public final class EntityTracker {
 
     public void clear() { entities.clear(); }
 
+    /** Counts levels: entities are added when their packet is written, which may be before a respawn's answer. */
+    private int generation;
+
+    /** A new level was written to the client: entities added from now on belong to it. Returns its number. */
+    public int newLevel() { return ++generation; }
+
+    /** The client entered level {@code gen}: it dropped every entity of the levels before it. */
+    public void clearBefore(int gen) {
+        entities.values().removeIf(t -> t.generation - gen < 0);
+    }
+
     public Tracked add(int id, String type, float width, float height, double x, double y, double z) {
         Tracked t = new Tracked(id, type, width, height, x, y, z);
+        t.generation = generation;
         entities.put(id, t);
         return t;
     }

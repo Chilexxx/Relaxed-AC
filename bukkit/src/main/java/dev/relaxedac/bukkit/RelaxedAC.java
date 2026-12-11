@@ -63,7 +63,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private SectionCache sectionCache;
     private TaskScheduler scheduler;
     private AlertManager alerts;
-    private FlagStore history;
+    private volatile FlagStore history;
+    private String historyKey = "";
     private NetworkBridge network;
     private ClientDetector clients;
     private ClientGuardBridge clientGuard;
@@ -93,6 +94,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         reloadConfig();
         loadState();
         config = new RacConfig(getConfig());
+        snapshotSettings();
         logVehicleOffsets = getConfig().getBoolean("testing.log-vehicle-offsets", false);
         String trace = getConfig().getString("testing.trace-movement", "");
         traceMovementPrefix = trace == null || trace.isEmpty() ? null : trace;
@@ -115,6 +117,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         network.enable();
         alerts = new AlertManager(this);
         history = new FlagStore(this);
+        historyKey = FlagStore.settingsKey(getConfig());
         history.start();
         clients = new ClientDetector();
         clientGuard = new ClientGuardBridge();
@@ -221,8 +224,32 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     /** Test servers: per-tick movement trace for players whose name starts with this prefix. */
     public volatile String traceMovementPrefix;
 
+    /** Held while the config is edited, saved or reloaded. */
+    public static final Object CONFIG_LOCK = new Object();
+
+    /** Settings read off the main thread (Netty, history writer), copied here when the config is (re)loaded. */
+    private volatile boolean forceStrict, historyOn = true, calibrationOn = true;
+    private volatile long calibrationHours = 48;
+    private volatile boolean calibratedDone;
+
+    private void snapshotSettings() {
+        forceStrict = getConfig().getBoolean("testing.force-strict", false);
+        historyOn = getConfig().getBoolean("history.enabled", true);
+        calibrationOn = getConfig().getBoolean("cortex.calibration", true);
+        calibrationHours = getConfig().getLong("cortex.calibration-hours", 48);
+    }
+
+    public boolean historyOn() { return historyOn; }
+
     public void reload() {
+        synchronized (CONFIG_LOCK) {
+            reloadLocked();
+        }
+    }
+
+    private void reloadLocked() {
         reloadConfig();
+        snapshotSettings();
         config = new RacConfig(getConfig());
         logVehicleOffsets = getConfig().getBoolean("testing.log-vehicle-offsets", false);
         String trace = getConfig().getString("testing.trace-movement", "");
@@ -233,6 +260,20 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         permissions.refreshAll();
         network.disable();
         network.enable();
+        String key = FlagStore.settingsKey(getConfig());
+        if (!key.equals(historyKey)) {
+            // history settings changed (turned on, sqlite to mysql, retention): a store built from them
+            historyKey = key;
+            FlagStore old = history;
+            FlagStore fresh = new FlagStore(this);
+            fresh.start();
+            history = fresh;
+            if (old != null) {
+                Thread t = new Thread(old::shutdown, "RelaxedAC-History-Close");
+                t.setDaemon(true);
+                t.start();
+            }
+        }
         clientGuard.refresh();
         for (RacPlayer rp : players.values()) {
             scheduler.runAtEntity(rp.bukkit, () -> rp.setWorldExempt(config.exemptWorlds.contains(rp.bukkit.getWorld().getName())));
@@ -272,23 +313,51 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     }
 
     private void saveState() {
-        java.io.File f = new java.io.File(getDataFolder(), "state.properties");
-        try (var out = new java.io.FileOutputStream(f)) {
-            state.store(out, "Relaxed AC runtime state (not configuration)");
-        } catch (java.io.IOException e) {
-            getLogger().warning("Cannot write state.properties: " + e);
+        // written whole to a temporary file and moved over: a crash mid-write never leaves a cut-off file
+        java.nio.file.Path f = getDataFolder().toPath().resolve("state.properties");
+        java.nio.file.Path tmp = getDataFolder().toPath().resolve("state.properties.tmp");
+        synchronized (state) {
+            try (var out = java.nio.file.Files.newOutputStream(tmp)) {
+                state.store(out, "Relaxed AC runtime state (not configuration)");
+            } catch (java.io.IOException e) {
+                getLogger().warning("Cannot write state.properties: " + e);
+                return;
+            }
+            try {
+                java.nio.file.Files.move(tmp, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.io.IOException e) {
+                try {
+                    java.nio.file.Files.move(tmp, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } catch (java.io.IOException e2) {
+                    getLogger().warning("Cannot write state.properties: " + e2);
+                }
+            }
         }
     }
 
     public long calibrationStarted() {
-        return Long.parseLong(state.getProperty("calibration-started", "0"));
+        try {
+            return Long.parseLong(state.getProperty("calibration-started", "0").trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     /** Heuristics stay silent until they have learned this server's normal behaviour. */
     public boolean calibrating() {
-        if (!getConfig().getBoolean("cortex.calibration", true)) return false;
-        if (Boolean.parseBoolean(state.getProperty("calibrated", "false"))) return false;
-        long hours = getConfig().getLong("cortex.calibration-hours", 48);
+        if (!calibrationOn || calibratedDone) return false;
+        synchronized (state) {
+            return calibratingLocked();
+        }
+    }
+
+    private boolean calibratingLocked() {
+        if (Boolean.parseBoolean(state.getProperty("calibrated", "false"))) {
+            calibratedDone = true;
+            return false;
+        }
+        long hours = calibrationHours;
         long since = calibrationStarted();
         if (since == 0) {
             since = calibrationStart;
@@ -297,6 +366,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         }
         if (System.currentTimeMillis() - since < hours * 3_600_000L) return true;
         state.setProperty("calibrated", "true");
+        calibratedDone = true;
         saveState();
         getLogger().info("Cortex calibration complete: heuristic findings now alert staff.");
         return false;
@@ -332,7 +402,6 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private void inject(Player player, boolean reload) {
         if (players.containsKey(player.getUniqueId())) return;
         boolean bedrock = clients.isBedrock(player);
-        boolean forceStrict = getConfig().getBoolean("testing.force-strict", false);
         boolean strict = !bedrock && (forceStrict || clients.isNative(player));
         PlayerCortex pc = null;
         if (config.cortexEnabled) {
@@ -385,7 +454,11 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     }
 
     public void applyProfile(RacPlayer rp, NetMessage.ProfileLoad load) {
-        if (load.protocolVersion() > 0 && !getConfig().getBoolean("testing.force-strict", false)) {
+        if (load.bedrock() && !rp.bedrock()) {
+            rp.markBedrock();
+            getLogger().info(rp.name + " is a Bedrock player (according to the proxy): Bedrock policies apply.");
+        }
+        if (load.protocolVersion() > 0 && !forceStrict) {
             rp.setClientProtocol(load.protocolVersion(), load.protocolVersion() == net.minecraft.SharedConstants.getProtocolVersion());
         }
         PlayerCortex pc = rp.cortex().cortex();
@@ -404,7 +477,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         }
         alerts.forget(rp.uuid);
         network.forget(rp.uuid);
-        network.sendProfile(rp);
+        network.sendProfile(rp, true);
         if (rp.cortex().cortex() != null) {
             Runnable save = () -> {
                 // read here, on the player's thread, where restore() swaps it
@@ -474,7 +547,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
                 }
             });
         }
-        if (tickCounter % (20 * 60) == 0) for (RacPlayer rp : players.values()) network.sendProfile(rp);
+        // built on each player's own thread: the Cortex state belongs to it
+        if (tickCounter % (20 * 60) == 0) for (RacPlayer rp : players.values()) rp.execute(() -> network.sendProfile(rp));
         if (tickCounter % (20 * 60 * 5) == 100 && network.active()) {
             io.execute(() -> network.sendBaselines(cortexEngine.baselines().exportLocal()));
         }

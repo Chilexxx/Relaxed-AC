@@ -42,5 +42,6 @@ public final class SessionManager {
     /** Removes sessions whose player is gone (in case a disconnect raced with a late event). */
     public void cleanup() {
         sessions.keySet().removeIf(id -> proxy.getPlayer(id).isEmpty());
+        bedrock.sweep();
     }
 }

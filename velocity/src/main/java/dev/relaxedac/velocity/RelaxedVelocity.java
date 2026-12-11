@@ -157,13 +157,14 @@ public final class RelaxedVelocity {
         PunishmentService punishments = new PunishmentService(this, bans, alerts);
         throttle = new ConnectionThrottle(this);
 
-        bridge.register(new ZoneMessageRouter(this, bridge, zones, alerts, profiles, punishments, sessions, warn));
+        ProfileTransfer transfer = new ProfileTransfer(this, bridge, profiles, sessions, warn);
+        bridge.register(new ZoneMessageRouter(this, bridge, zones, alerts, profiles, punishments, sessions, warn, transfer));
         var events = proxy.getEventManager();
         events.register(this, bridge);
         events.register(this, sessions);
         events.register(this, punishments);
         events.register(this, throttle);
-        events.register(this, new ProfileTransfer(this, bridge, profiles, sessions, warn));
+        events.register(this, transfer);
         events.register(this, new ClientBrandCheck(this, sessions, alerts, punishments));
         events.register(this, new ModChannelCheck(this, sessions, alerts, punishments));
         events.register(this, new ServerHopCheck(this, sessions, alerts));

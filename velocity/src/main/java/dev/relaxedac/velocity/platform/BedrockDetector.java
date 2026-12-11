@@ -53,13 +53,22 @@ public final class BedrockDetector {
         Boolean cached = cache.get(uuid);
         if (cached != null) return cached;
         boolean result = floodgateUuid(uuid) || floodgate.test(uuid) || geyser.test(uuid);
-        // Only cache for connected players: before login completes the APIs may not know them yet.
-        if (proxy.getPlayer(uuid).isPresent()) cache.put(uuid, result);
+        // Only cache for connected players (before login completes the APIs may not know them yet), and a "no"
+        // only once every installed API could really be asked: a hook still resolving answers no for everyone.
+        if (proxy.getPlayer(uuid).isPresent() && (result || (floodgate.ready() && geyser.ready()))) {
+            cache.put(uuid, result);
+            if (proxy.getPlayer(uuid).isEmpty()) cache.remove(uuid); // disconnected meanwhile: forget() already ran
+        }
         return result;
     }
 
     public void forget(UUID uuid) {
         cache.remove(uuid);
+    }
+
+    /** Drops entries of players who are gone (a disconnect that raced with a lookup). */
+    public void sweep() {
+        cache.keySet().removeIf(id -> proxy.getPlayer(id).isEmpty());
     }
 
     /** One reflective API: static accessor returning an instance with a {@code boolean m(UUID)}. */
@@ -78,6 +87,11 @@ public final class BedrockDetector {
             this.className = className;
             this.accessor = accessor;
             this.method = method;
+        }
+
+        /** Not installed, or hooked and answering. */
+        boolean ready() {
+            return !proxy.getPluginManager().isLoaded(pluginId) || (instance != null && test != null);
         }
 
         boolean test(UUID uuid) {

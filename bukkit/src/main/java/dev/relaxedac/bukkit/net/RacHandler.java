@@ -20,6 +20,15 @@ public final class RacHandler extends ChannelDuplexHandler {
     }
 
     @Override
+    public void handlerRemoved(ChannelHandlerContext ctx) {
+        try {
+            player.detach(ctx);
+        } catch (Throwable t) {
+            player.plugin().debugError(player.name, t);
+        }
+    }
+
+    @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
         try {
             player.inbound(ctx, msg);

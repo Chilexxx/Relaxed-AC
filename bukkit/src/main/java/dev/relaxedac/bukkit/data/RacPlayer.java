@@ -66,7 +66,7 @@ public final class RacPlayer {
     public final Player bukkit;
     public final UUID uuid;
     public final String name;
-    private final boolean bedrock;
+    private volatile boolean bedrock;
     private volatile boolean strict;
     /** Waiting for the proxy to tell us the client's real protocol (ViaVersion on the proxy). */
     private volatile long strictPendingUntil;
@@ -101,6 +101,11 @@ public final class RacPlayer {
     // misc client state
     private int entityId;
     private volatile int vehicleId = -1;
+    /**
+     * The vehicle as of the packets written so far (ahead of {@link #vehicleId}, which follows the client's
+     * answers): what a dismount, removal or vehicle packet written now refers to.
+     */
+    private int sentVehicleId = -1;
     private int vehicleChanges; // in-flight SetPassengers involving us
     private boolean clientLoaded;
     private volatile boolean dead;
@@ -180,6 +185,16 @@ public final class RacPlayer {
 
     public RelaxedAC plugin() { return plugin; }
     public boolean bedrock() { return bedrock; }
+
+    /**
+     * The proxy knows this is a Bedrock player (Floodgate installed on the proxy only, a linked account whose UUID
+     * looks like a Java one): from now on it is treated as one.
+     */
+    public void markBedrock() {
+        bedrock = true;
+        PlayerCortex pc = cortex.cortex();
+        if (pc != null) pc.setBedrock(true);
+    }
     /** Full 1:1 prediction (native 26.2 Java client). Others get the lenient envelope checks. */
     public boolean strictMovement() {
         if (strictPendingUntil != 0) {
@@ -666,6 +681,7 @@ public final class RacPlayer {
             flushScheduled = true;
             ctx.executor().schedule(() -> {
                 flushScheduled = false;
+                if (detached) return; // the handler was removed: what it held went on unchecked
                 if (!buffered.isEmpty() && System.nanoTime() - bufferStartNanos > 1_000_000_000L) processTick(ctx);
             }, 1100, TimeUnit.MILLISECONDS);
         }
@@ -1309,8 +1325,11 @@ public final class RacPlayer {
             if (motion.id() == entityId) {
                 compensated.add(pre(), post(ctx), null, b -> b.delta = dv, "velocity");
                 lastKnockbackTick = clientTicks;
-            } else if (motion.id() == vehicleId) {
-                latency.onAnswer(post(ctx), () -> vehicles.onVelocity(dv));
+            } else if (motion.id() == sentVehicleId) {
+                int vid = motion.id();
+                latency.onAnswer(post(ctx), () -> {
+                    if (vehicleId == vid) vehicles.onVelocity(dv);
+                });
             }
             return;
         }
@@ -1464,6 +1483,8 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundOpenSignEditorPacket) {
+            // a client that never answers sign editors must not grow this forever (vanilla has one open at a time)
+            if (signMarkers.size() >= 8) signMarkers.pollFirst();
             signMarkers.addLast(pre());
             checks.inventory.onServerSignSent();
             latency.onAnswer(post(ctx), checks.inventory::onServerSignConfirmed);
@@ -1570,7 +1591,9 @@ public final class RacPlayer {
                     break;
                 }
             }
-            if (!riding && vehicle != vehicleId) return;
+            if (!riding && vehicle != sentVehicleId && vehicle != vehicleId) return;
+            if (riding) sentVehicleId = vehicle;
+            else if (sentVehicleId == vehicle) sentVehicleId = -1;
             boolean r = riding;
             vehicleChanges++;
             lastVehicleChangeTick = clientTicks;
@@ -1622,7 +1645,7 @@ public final class RacPlayer {
                 int postId = post(ctx);
                 entities.moveTo(tp.id(), nx, ny, nz, postId);
                 if (t.shapeByBlock) reshape(ctx, t, 0); // a frame, painting or knot: its box follows the block it is in
-                if (tp.id() == vehicleId) {
+                if (tp.id() == sentVehicleId) {
                     // a plugin teleported the vehicle we ride: the client continues from there once it has it
                     int vid = tp.id();
                     vehicles.correctionSent();
@@ -1645,7 +1668,8 @@ public final class RacPlayer {
             int postId = post(ctx);
             for (int id : rm.getEntityIds()) {
                 entities.remove(id, postId);
-                if (id == vehicleId) {
+                if (id == sentVehicleId || id == vehicleId) {
+                    if (id == sentVehicleId) sentVehicleId = -1;
                     // the vehicle we ride is gone (broken, killed, despawned): vanilla sends no SetPassengers, the
                     // client simply dismounts. Without this the player would stay "riding" and unsimulated.
                     vehicleChanges++;
@@ -1900,10 +1924,12 @@ public final class RacPlayer {
         int mode = info.gameType().getId();
         // the chunks that follow belong to the new level, whenever the client's answer arrives
         world.newLevel(minY, height);
+        int entityGen = entities.newLevel();
+        sentVehicleId = -1;
         latency.onAnswer(post(ctx), () -> {
             world.reset();
             world.clearPredictions();
-            entities.clear();
+            entities.clearBefore(entityGen); // not those already sent for the new level
             fireworks.clear();
             compensated.env().fireworks = 0;
             fireworkRemovalsPending = 0;
@@ -1953,5 +1979,20 @@ public final class RacPlayer {
 
     public void close() {
         buffered.clear();
+    }
+
+    private boolean detached;
+
+    /**
+     * Our handler is being removed (plugin disabled or reloaded, or replaced by a fresh one): a partial client
+     * tick still held here goes on to the server unchecked and in order, not lost and not sent later than
+     * packets that follow it.
+     */
+    public void detach(ChannelHandlerContext ctx) {
+        detached = true;
+        if (buffered.isEmpty()) return;
+        Packet<?>[] out = buffered.toArray(new Packet<?>[0]);
+        buffered.clear();
+        for (Packet<?> pk : out) ctx.fireChannelRead(pk);
     }
 }

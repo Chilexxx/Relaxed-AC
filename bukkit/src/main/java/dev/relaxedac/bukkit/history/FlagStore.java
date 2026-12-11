@@ -95,10 +95,34 @@ public final class FlagStore {
                 plugin.getLogger().info("Flag history: " + (mysql ? "MySQL" : "SQLite") + ", keeping " + retentionDays + " days");
             } catch (SQLException e) {
                 plugin.getLogger().warning("Flag history disabled: " + e.getMessage());
+            } catch (Throwable t) {
+                // a native SQLite library that does not load on this platform, say
+                plugin.getLogger().warning("Flag history disabled: " + t);
             }
         });
-        writer.scheduleWithFixedDelay(this::flush, 1, 1, TimeUnit.SECONDS);
-        writer.scheduleWithFixedDelay(this::prune, 60, 3600, TimeUnit.SECONDS);
+        // an exception escaping a periodic task would cancel it for good: history would silently stop
+        writer.scheduleWithFixedDelay(() -> guarded("write", this::flush), 1, 1, TimeUnit.SECONDS);
+        writer.scheduleWithFixedDelay(() -> guarded("prune", this::prune), 60, 3600, TimeUnit.SECONDS);
+    }
+
+    private long lastTaskError;
+
+    private void guarded(String what, Runnable task) {
+        try {
+            task.run();
+        } catch (Throwable t) {
+            long now = System.currentTimeMillis();
+            if (now - lastTaskError > 60_000) {
+                lastTaskError = now;
+                plugin.getLogger().warning("Flag history " + what + " failed (will retry): " + t);
+            }
+        }
+    }
+
+    /** The settings this store was built from: a reload that changes them needs a new store. */
+    public static String settingsKey(org.bukkit.configuration.file.FileConfiguration c) {
+        var h = c.getConfigurationSection("history");
+        return h == null ? "" : String.valueOf(h.getValues(true));
     }
 
     private Connection open() throws SQLException {
@@ -146,7 +170,7 @@ public final class FlagStore {
     /** Queue a flag (any thread, never blocks; drops only if 200k flags are waiting). */
     public void record(AlertManager.Flag f) {
         // only while the store is running: otherwise nothing would ever drain the queue
-        if (!enabled || !plugin.getConfig().getBoolean("history.enabled", true)) return;
+        if (!enabled || !plugin.historyOn()) return;
         queue.offer(f);
     }
 

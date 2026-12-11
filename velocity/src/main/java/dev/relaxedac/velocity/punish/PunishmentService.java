@@ -102,7 +102,19 @@ public final class PunishmentService {
                     plugin.logger().info("Ignored a network kick of {} requested by zone '{}' (punishments.zone-kicks is off).", name, zone);
                     return;
                 }
-                online.ifPresent(player -> kick(player, p.reason(), by));
+                if (online.isEmpty()) return;
+                Player player = online.get();
+                // a zone speaks only for its own players: one on another server is not its to kick
+                String current = player.getCurrentServer().map(c -> c.getServerInfo().getName()).orElse("");
+                if (!current.equalsIgnoreCase(zone)) {
+                    plugin.logger().warn("Ignored a network kick of {} requested by zone '{}': the player is on '{}'.", name, zone, current);
+                    return;
+                }
+                if (plugin.bedrock().isBedrock(player.getUniqueId())) {
+                    plugin.logger().info("Ignored a network kick of Bedrock player {} requested by zone '{}'.", name, zone);
+                    return;
+                }
+                kick(player, p.reason(), by);
             }
             // bans are a staff decision (/racn ban): a zone can ask for a kick at most
             case "ban" -> plugin.logger().info("Ignored a network ban of {} requested by zone '{}': Relaxed AC never bans on its own.", name, zone);

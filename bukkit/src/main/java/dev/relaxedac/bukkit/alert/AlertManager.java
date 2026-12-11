@@ -102,7 +102,8 @@ public final class AlertManager {
 
     /** Called by checks (any thread). */
     public void flag(RacPlayer p, Check check, String type, String details, RacConfig.CheckConfig cfg) {
-        boolean punish = cfg.punishVl() > 0 && check.vl >= cfg.punishVl() && plugin.config().punishmentsEnabled;
+        // Bedrock players are alerted on, never punished automatically: their input is translated by Geyser
+        boolean punish = cfg.punishVl() > 0 && check.vl >= cfg.punishVl() && plugin.config().punishmentsEnabled && !p.bedrock();
         Flag f = new Flag(p.uuid, p.name, check.name, type, check.category, check.vl, cfg.punishVl(), details, p.ping(),
                 p.bedrock(), p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), punish, cfg);
         worker.execute(() -> deliver(f));

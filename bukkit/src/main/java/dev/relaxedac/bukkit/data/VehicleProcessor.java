@@ -85,6 +85,8 @@ public final class VehicleProcessor {
     private long noSteerSince;
     /** Moves came in while the mob could not be steered: the next steerable move re-seeds. */
     private boolean steerLost;
+    /** A re-seed was refused: the next move is judged as a re-seed again. */
+    private boolean reseedNext;
 
     public void reset() {
         body = null;
@@ -93,6 +95,7 @@ public final class VehicleProcessor {
         corrections = 0;
         noSteerSince = 0;
         steerLost = false;
+        reseedNext = false;
         lastMoveTick = Integer.MIN_VALUE;
     }
 
@@ -113,7 +116,9 @@ public final class VehicleProcessor {
             return true;
         }
         int tick = p.clientTicks();
-        boolean gap = tick - lastMoveTick > 2; // control resumed (a pig's carrot reselected, a ghast's pause over)
+        // control resumed (a pig's carrot reselected, a ghast's pause over), or a re-seed is owed
+        boolean gap = reseedNext || lastMoveTick == Integer.MIN_VALUE || tick - lastMoveTick > 2;
+        int gapTicks = lastMoveTick == Integer.MIN_VALUE ? 1 : Math.max(1, Math.min(20, tick - lastMoveTick));
         lastMoveTick = tick;
         if (corrections > 0) {
             if (System.nanoTime() - correctionSince > 3_000_000_000L) {
@@ -129,7 +134,9 @@ public final class VehicleProcessor {
             // The server's inventory is ahead of the client: a carrot on a stick that wears out becomes a fishing
             // rod there first, and the client steers until it hears of it. Judged once that has had time to arrive.
             long now = System.nanoTime();
-            if (noSteerSince == 0) noSteerSince = now;
+            // the window starts again whenever the client resumes sending (it reselected a carrot that our copy
+            // of its hand has not caught up with yet)
+            if (noSteerSince == 0 || gap) noSteerSince = now;
             long allowMs = Math.max(250, p.ping() * 2L + 150);
             if ((now - noSteerSince) / 1_000_000L > allowMs && p.vehicleStable() && p.snapshot().fresh() && check.active()) {
                 check.flag("Control", 1.0, "moved a " + tracked.type + " it cannot steer (saddle/harness/steering item)");
@@ -143,29 +150,44 @@ public final class VehicleProcessor {
         noSteerSince = 0;
         boolean newMount = vid != vehicleId || body == null || kind != k;
         if (newMount || gap || steerLost) {
-            // Re-seeding takes the client's word for the position, so it must be where the vehicle could be: near
-            // the server's position of it (the client lerps toward that) or where we last accepted it.
-            double lag = 0.4 * Math.min(40, p.ping() / 50.0 + 2);
-            double r = (newMount ? 8.0 : 3.0) + lag;
-            if (!near(pos, tracked.x, tracked.y, tracked.z, r) && (newMount || !near(pos, lastX, lastY, lastZ, r))) {
+            // Re-seeding takes the client's word for the position, so it must be where the vehicle could be.
+            // A new mount: near the server's position of it (the client lerps toward that; the server's copy lags
+            // by the ping). Resuming the same vehicle: near where the server moved it meanwhile, or no further from
+            // where we last accepted it than its speed then carries it in the ticks that passed (no ping term: a
+            // client that holds pongs gains nothing).
+            boolean ok;
+            if (newMount) {
+                double lag = 0.4 * Math.min(40, p.ping() / 50.0 + 2);
+                ok = near(pos, tracked.x, tracked.y, tracked.z, 8.0 + lag);
+            } else {
+                double speed = body == null ? 0 : Math.sqrt(body.delta.x() * body.delta.x() + body.delta.y() * body.delta.y()
+                        + body.delta.z() * body.delta.z());
+                double reach = Math.min(10.0, (speed + 0.3) * gapTicks + 0.5);
+                ok = near(pos, tracked.x, tracked.y, tracked.z, 1.5) || near(pos, lastX, lastY, lastZ, reach);
+            }
+            if (!ok) {
                 if (!newMount && p.vehicleStable() && p.snapshot().fresh() && check.active()) {
                     check.flag("Position", 1.0, String.format("resumed a %s %.1f blocks from where it was", tracked.type,
                             Math.sqrt(dist2(pos, tracked.x, tracked.y, tracked.z))));
                 }
                 vehicleId = vid;
                 kind = k;
-                lastMoveTick = Integer.MIN_VALUE; // the next move re-seeds again, against the same bound
+                reseedNext = true; // the next move re-seeds again, against the same bound
                 if (newMount) {
                     body = new VehicleBody(k, tracked.x, tracked.y, tracked.z);
                     lastX = tracked.x;
                     lastY = tracked.y;
                     lastZ = tracked.z;
+                    // not the previous ride's rotation: the snap-back would turn the client's vehicle to it
+                    lastYaw = mv.yRot();
+                    lastPitch = mv.xRot();
                 }
                 return snapBack(pos);
             }
             vehicleId = vid;
             kind = k;
             steerLost = false;
+            reseedNext = false;
             body = new VehicleBody(k, pos.x, pos.y, pos.z);
             body.yRot = mv.yRot();
             body.xRot = mv.xRot();

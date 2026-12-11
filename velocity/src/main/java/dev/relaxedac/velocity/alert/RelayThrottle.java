@@ -25,8 +25,17 @@ final class RelayThrottle {
     /** Returns the alert to show now (count merged), or null if it was buffered. */
     AlertEvent offer(AlertEvent e, long now, long cooldown) {
         String key = e.player() + "|" + e.check().toLowerCase(Locale.ROOT);
-        Slot s = slots.computeIfAbsent(key, k -> new Slot());
-        synchronized (s) {
+        while (true) {
+            Slot s = slots.computeIfAbsent(key, k -> new Slot());
+            synchronized (s) {
+                if (slots.get(key) != s) continue; // drain() just dropped it: use the live slot
+                return offer(s, e, now, cooldown);
+            }
+        }
+    }
+
+    private AlertEvent offer(Slot s, AlertEvent e, long now, long cooldown) {
+        {
             s.lastTouch = now;
             if (now - s.lastShown >= cooldown) {
                 AlertEvent out = s.pending == null ? e : e.withCount(sat(s.pendingCount + e.count()));
@@ -44,8 +53,11 @@ final class RelayThrottle {
     /** Pending alerts whose cooldown has passed; also forgets idle slots. */
     List<AlertEvent> drain(long now, long cooldown) {
         List<AlertEvent> out = new ArrayList<>();
-        slots.entrySet().removeIf(en -> {
-            Slot s = en.getValue();
+        // a slot is kept for at least its cooldown, so an evicted one never lets an alert through early
+        long idle = Math.max(IDLE_MILLIS, cooldown);
+        for (String key : slots.keySet()) {
+            Slot s = slots.get(key);
+            if (s == null) continue;
             synchronized (s) {
                 if (s.pending != null && now - s.lastShown >= cooldown) {
                     out.add(s.pending.withCount(s.pendingCount));
@@ -53,9 +65,9 @@ final class RelayThrottle {
                     s.pendingCount = 0;
                     s.lastShown = now;
                 }
-                return s.pending == null && now - s.lastTouch > IDLE_MILLIS;
+                if (s.pending == null && now - s.lastTouch > idle) slots.remove(key, s);
             }
-        });
+        }
         return out;
     }
 

@@ -50,17 +50,26 @@ public final class ConnectionThrottle {
             int perIpLimit = bedrockShared(event) ? t.perIpLogins() * 8 : t.perIpLogins();
             long now = System.currentTimeMillis();
 
-            ArrayDeque<Long> times = checkIp ? perIp.computeIfAbsent(addr, a -> new ArrayDeque<>()) : null;
-            if (times != null) {
-                synchronized (times) {
-                    while (!times.isEmpty() && now - times.peekFirst() >= t.perIpWindowMillis()) times.pollFirst();
-                    if (times.size() >= perIpLimit) {
-                        deniedIp.incrementAndGet();
-                        if (deniedAddresses.size() < 100_000) deniedAddresses.add(addr);
-                        event.setResult(PreLoginEvent.PreLoginComponentResult.denied(
-                                Text.legacy(Text.color(cfg.messages().throttleIp()))));
-                        return;
+            ArrayDeque<Long> times = null;
+            if (checkIp) {
+                // the check and the reservation of this login's slot happen under one lock: simultaneous logins
+                // from one address cannot all pass on the same count
+                while (true) {
+                    ArrayDeque<Long> d = perIp.computeIfAbsent(addr, a -> new ArrayDeque<>());
+                    synchronized (d) {
+                        if (perIp.get(addr) != d) continue; // report() just dropped it: use the live one
+                        while (!d.isEmpty() && now - d.peekFirst() >= t.perIpWindowMillis()) d.pollFirst();
+                        if (d.size() >= perIpLimit) {
+                            deniedIp.incrementAndGet();
+                            if (deniedAddresses.size() < 100_000) deniedAddresses.add(addr);
+                            event.setResult(PreLoginEvent.PreLoginComponentResult.denied(
+                                    Text.legacy(Text.color(cfg.messages().throttleIp()))));
+                            return;
+                        }
+                        d.addLast(now);
                     }
+                    times = d;
+                    break;
                 }
             }
             synchronized (globalLock) {
@@ -70,16 +79,16 @@ public final class ConnectionThrottle {
                 }
                 if (globalCount >= t.globalPerSecond()) {
                     deniedGlobal.incrementAndGet();
+                    if (times != null) {
+                        synchronized (times) {
+                            times.removeLastOccurrence(now); // not let in: give the slot back
+                        }
+                    }
                     event.setResult(PreLoginEvent.PreLoginComponentResult.denied(
                             Text.legacy(Text.color(cfg.messages().throttleGlobal()))));
                     return;
                 }
                 globalCount++;
-            }
-            if (times != null) {
-                synchronized (times) {
-                    times.addLast(now);
-                }
             }
         } catch (RuntimeException e) {
             plugin.logger().error("Connection throttle failed", e);
@@ -105,11 +114,13 @@ public final class ConnectionThrottle {
         }
         long now = System.currentTimeMillis();
         long window = plugin.config().throttle().perIpWindowMillis();
-        perIp.entrySet().removeIf(en -> {
-            ArrayDeque<Long> d = en.getValue();
+        for (InetAddress a : perIp.keySet()) {
+            ArrayDeque<Long> d = perIp.get(a);
+            if (d == null) continue;
             synchronized (d) {
-                return d.isEmpty() || now - d.peekLast() >= window;
+                // removed under the deque's lock, so a login that holds it sees the removal and retries
+                if (d.isEmpty() || now - d.peekLast() >= window) perIp.remove(a, d);
             }
-        });
+        }
     }
 }

@@ -86,7 +86,12 @@ public final class Menu implements InventoryHolder {
             e.setCancelled(true);
             if (e.getClickedInventory() == null || e.getClickedInventory() != e.getView().getTopInventory()) return;
             Consumer<InventoryClickEvent> h = menu.handlers.get(e.getRawSlot());
-            if (h != null) h.accept(e);
+            if (h == null) return;
+            // menus edit the live config: one edit (and its save and reload) at a time, even on Folia where
+            // two staff can click in different regions at once
+            synchronized (dev.relaxedac.bukkit.RelaxedAC.CONFIG_LOCK) {
+                h.accept(e);
+            }
         }
 
         @EventHandler(ignoreCancelled = false)

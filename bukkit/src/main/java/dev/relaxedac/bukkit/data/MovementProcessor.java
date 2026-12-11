@@ -381,11 +381,17 @@ public final class MovementProcessor {
 
         if ((best.mask & 1) != 0) Compensated.consumeBody(uncertain);
         // the other use state was observed; a use the server confirmed stays (walking at full speed with it is NoSlow)
-        if ((best.mask & 2) != 0 && !usePinned()) {
-            usingItem = !usingItem;
-            unpinUse();
+        if (graceTicks > 0 && useUncertain) {
+            // A tick that is not judged fits either way (its velocity is solved from the movement): it says
+            // nothing about the use. The question stays open for the first tick that is judged.
+            useUncertainTicks = Math.max(useUncertainTicks, 1);
+        } else {
+            if ((best.mask & 2) != 0 && !usePinned()) {
+                usingItem = !usingItem;
+                unpinUse();
+            }
+            if (useUncertainTicks > 0) useUncertainTicks--;
         }
-        if (useUncertainTicks > 0) useUncertainTicks--;
 
         lastOffset = best.offset;
         lastCandidate = best.label;

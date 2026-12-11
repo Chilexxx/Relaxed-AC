@@ -1432,6 +1432,13 @@ public final class RacPlayer {
             entities.moveRelative(VanillaData.moveEntityId(me), me.getXa() / 4096.0, me.getYa() / 4096.0, me.getZa() / 4096.0, post(ctx));
             return;
         }
+        if (pk instanceof ClientboundMoveEntityPacket me && me.hasRotation()) {
+            // A new rotation starts the client's interpolation over (InterpolationHandler.interpolateTo sets
+            // the steps back to 3 for a different rotation too): a mob that turns while it is still on its
+            // way takes that much longer to get to the place it was last sent.
+            entities.moveRelative(VanillaData.moveEntityId(me), 0.0, 0.0, 0.0, post(ctx));
+            return;
+        }
         if (pk instanceof ClientboundTeleportEntityPacket tp) {
             EntityTracker.Tracked t = entities.get(tp.id());
             if (t != null) {
@@ -1682,6 +1689,9 @@ public final class RacPlayer {
             vehicleId = -1;
             vehicles.reset();
             lastInput = Input.EMPTY;
+            // the client has a new player entity: it is not using anything
+            movement.usingItem = false;
+            movement.useUncertainTicks = 0;
             movement.unpinUse();
             checks.badPackets.onNewPlayer();
             settledAfter = System.nanoTime() + 3_000_000_000L;

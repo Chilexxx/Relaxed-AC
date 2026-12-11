@@ -168,9 +168,16 @@ public final class MovementProcessor {
     private int firstTeleportId = Integer.MIN_VALUE;
     private boolean teleportSeen;
 
-    /** Whether an accept for this id could answer a teleport that was sent before we were watching. */
+    /** The newest teleport dropped from the full queue (its accept, and older ones, are not ours to judge). */
+    private int droppedTeleportId;
+    private boolean teleportDropped;
+
+    /**
+     * Whether an accept for this id could answer a teleport we did not keep: one sent before we were watching, or
+     * one pushed out of the queue by newer teleports (a plugin teleporting every tick while the client lags).
+     */
     public boolean teleportFromBeforeWatch(int id) {
-        return !teleportSeen || id < firstTeleportId;
+        return !teleportSeen || id - firstTeleportId < 0 || (teleportDropped && id - droppedTeleportId <= 0);
     }
 
     public void onOutboundTeleport(int id, PositionMoveRotation change, Set<Relative> relatives) {
@@ -179,7 +186,10 @@ public final class MovementProcessor {
             firstTeleportId = id;
         }
         teleports.addLast(new Object[]{id, change, relatives});
-        if (teleports.size() > 64) teleports.pollFirst();
+        if (teleports.size() > 64) {
+            droppedTeleportId = (int) teleports.pollFirst()[0];
+            teleportDropped = true;
+        }
         if (!relatives.contains(Relative.X) && !relatives.contains(Relative.Y) && !relatives.contains(Relative.Z)) {
             double[] to = recentTeleports[recentTeleportAt++ & 3];
             to[0] = change.position().x;

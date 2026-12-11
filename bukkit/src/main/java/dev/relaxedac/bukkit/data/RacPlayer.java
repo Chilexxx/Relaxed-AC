@@ -1733,7 +1733,9 @@ public final class RacPlayer {
         world.addPending(x, y, z, state);
         boolean tracing = traced();
         if (tracing) traceBlock("sent", x, y, z, state);
+        int gen = world.generation();
         latency.onAnswer(post(ctx), () -> {
+            if (gen != world.generation()) return; // for a level the client has left: not this level's block
             world.confirmPending(x, y, z, state);
             if (tracing) traceBlock("applied", x, y, z, state);
         });

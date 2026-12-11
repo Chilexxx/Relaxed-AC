@@ -72,7 +72,17 @@ public final class ReplicaWorld implements BlockView {
      * A login or respawn packet was sent: the client builds a new, empty level when it handles it, and the
      * chunks sent after it belong to that level (its view centre starts at 0,0 until the server sets it).
      */
+    /** Counts levels: a change sent for an earlier level is not applied to this one. */
+    private int generation;
+
+    public int generation() { return generation; }
+
     public void newLevel(int minY, int height) {
+        generation++;
+        // changes in flight belonged to the old level; those sent from now on belong to this one
+        pending.clear();
+        inflight.clear();
+        unstableCount = 0;
         this.minSectionY = minY >> 4;
         this.sectionCount = Math.max(1, height >> 4);
         allocate(storageRadius(viewDistance));
@@ -145,13 +155,13 @@ public final class ReplicaWorld implements BlockView {
         return col;
     }
 
-    /** Forgets every change in flight and every client prediction (the client entered a new level). */
+    /**
+     * Forgets every client prediction (the client entered a new level). Server changes in flight were sorted out
+     * by {@link #newLevel} when the level was sent.
+     */
     public void reset() {
-        pending.clear();
         predicted.clear();
         predictedSeq.clear();
-        inflight.clear();
-        unstableCount = 0;
         clientPredicted.clear();
         clientPlaced.clear();
         clientNear.clear();

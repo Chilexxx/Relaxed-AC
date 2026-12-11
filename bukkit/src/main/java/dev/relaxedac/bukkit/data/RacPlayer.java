@@ -394,6 +394,21 @@ public final class RacPlayer {
         });
     }
 
+    /**
+     * The server sent the client slots that may put another item in the hand in use (/item, a plugin, a
+     * pick-up into a slot the client emptied): the client drops the use the tick it reads that
+     * (LivingEntity.updatingUsingItem), which can be a tick before the server's own "not using" flag follows.
+     */
+    private void useHandSent(ChannelHandlerContext ctx) {
+        movement.unpinUse();
+        if (!movement.usingItem && movement.useUncertainTicks == 0) return;
+        movement.useEndPending++;
+        latency.onAnswer(post(ctx), () -> {
+            movement.useEndPending--;
+            movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 3);
+        });
+    }
+
     /** The server sent the client a slot something to glide with can be worn in. */
     private void glideSent(ChannelHandlerContext ctx) {
         glidePending++;
@@ -830,8 +845,8 @@ public final class RacPlayer {
             }
             if (s == heldSlot) bad.sameSlot();
             if (!checks.inventory.action("changing hotbar slot")) return null;
+            if (s != heldSlot) tick.slotChanged = true; // the same slot again ends nothing on the server
             heldSlot = s;
-            tick.slotChanged = true;
             movement.unpinUse();
             if (movement.usingItem) {
                 movement.usingItem = false;
@@ -894,6 +909,7 @@ public final class RacPlayer {
                 movement.useStartTick = clientTicks;
                 // while a confirmed use lasts the client sends no further use (Minecraft.startUseItem is not reached)
                 if (!movement.usePinned()) {
+                    movement.useOffhand = use.getHand() == InteractionHand.OFF_HAND;
                     movement.useSpeed = info.useSpeed();
                     movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 3 + (int) (latency.rttMillis() / 50));
                 }
@@ -1308,8 +1324,8 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundContainerSetSlotPacket ss) {
-            movement.unpinUse(); // the item in the using hand may change
             int c = ss.getContainerId(), slot = ss.getSlot();
+            if (c != 0 || (slot >= 36 && slot <= 45)) useHandSent(ctx); // the client may be a slot key ahead of heldSlot
             if (c == 0 && slot == 8) bootsSent(ctx);
             if (c != 0 || (slot >= 5 && slot <= 8) || slot == 45) glideSent(ctx);
             if (c == 0 && slot >= 36 && slot <= 45) handSent(ctx, slot - 36, ss.getItem());
@@ -1319,7 +1335,7 @@ public final class RacPlayer {
             return;
         }
         if (pk instanceof ClientboundContainerSetContentPacket || pk instanceof net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket) {
-            movement.unpinUse();
+            useHandSent(ctx);
             bootsSent(ctx);
             glideSent(ctx);
         }
@@ -1550,6 +1566,7 @@ public final class RacPlayer {
                 }, "flags");
             } else if (v.id() == VanillaData.LIVING_FLAGS_ID && v.value() instanceof Byte flags) {
                 boolean using = (flags & 1) != 0;
+                boolean offhand = (flags & 2) != 0;
                 boolean spin = (flags & 4) != 0;
                 // what is in that hand, and the last use packet, as they are when the server decides
                 VanillaData.ItemInfo used = snapshot.fresh() ? snapshot.slot((flags & 2) != 0 ? 9 : heldSlot) : VanillaData.ItemInfo.EMPTY;
@@ -1558,6 +1575,7 @@ public final class RacPlayer {
                 latency.onAnswer(post(ctx), () -> {
                     if (!using) movement.useEndPending--;
                     movement.usingItem = using;
+                    if (using) movement.useOffhand = offhand;
                     // a brush drops the use by itself when the player looks away (BrushItem.onUseTick)
                     if (using && used.usable() && used.useDuration() > 4 && !used.id().equals("minecraft:brush")) {
                         movement.useSpeed = used.useSpeed();

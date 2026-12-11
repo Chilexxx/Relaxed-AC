@@ -80,6 +80,20 @@ public final class MovementProcessor {
      */
     public int useEndPending;
 
+    /** The item in use is in the off hand: a change of hotbar slot does not end the use. */
+    public boolean useOffhand;
+    /**
+     * A tick only fits with the main-hand use over, and nothing we saw ended it. A hotbar key does that: the
+     * client picks the slot in Minecraft.handleKeybinds, its player tick sees another item in the hand and
+     * drops the use (LivingEntity.updatingUsingItem), and the server hears of the slot only at the start of
+     * the next client tick (MultiPlayerGameMode.tick). That tick is owed the slot change: without it the
+     * verdict kept here is given after all.
+     */
+    private boolean slotKeyOwed;
+    private double owedOffset;
+    private String owedType, owedLabel;
+    private int owedPinnedUntil;
+
     /** Using an item beyond doubt: nothing it does this tick can be explained by the use having ended. */
     public boolean certainlyUsing() { return usingItem && useUncertainTicks == 0 && useEndPending == 0; }
 
@@ -271,8 +285,25 @@ public final class MovementProcessor {
         boolean skip = !initialized || !p.clientLoaded() || p.vehicleId() >= 0 || !p.vehicleSettled() || p.dead() || p.sleeping()
                 || p.compensated().env().spectator || p.exempt() || !p.predicts();
         if (skip) {
+            slotKeyOwed = false;
             resync(d);
             return out;
+        }
+        if (slotKeyOwed) {
+            slotKeyOwed = false;
+            if (!d.slotChanged) {
+                // no slot change came: the use was still on, and the tick before moved without its slowdown
+                if (!d.releasedItem && !usingItem) {
+                    usingItem = true;
+                    usePinnedUntil = owedPinnedUntil;
+                }
+                boolean setback = p.checks().simulation.handle(owedOffset, owedType, owedLabel, true);
+                if (setback && allowSetback()) {
+                    setback(body);
+                    out.dropMove = d.hasMove;
+                    return out;
+                }
+            }
         }
 
         long t0 = System.nanoTime();
@@ -441,6 +472,33 @@ public final class MovementProcessor {
         boolean flyAllowed = p.allows(Behaviour.FLY) && !(d.onGround && best.body.onGround);
         String type = offset <= tolerance || uncertainTick || flyAllowed ? null : classify(best.body, d, best.mask);
         if (type != null && p.checks().simulation.allowed(type)) type = null; // allowed by permission
+        if (type != null && usingItem && !useUncertain && !useOffhand && d.hasPos) {
+            // the use may have ended on a hotbar key the server hears of next tick (see slotKeyOwed)
+            Candidate free = null;
+            for (int mask : masksByPopularity(dims | 2)) {
+                if ((mask & 2) == 0) continue;
+                Candidate c = evaluate(body, d, base, mask, env, envMaybe, uncertain);
+                if (free == null || c.offset < free.offset) free = c;
+                if (free.offset < EXACT) break;
+            }
+            if (free != null && free.offset <= tolerance && !free.hard) {
+                slotKeyOwed = true;
+                owedOffset = offset;
+                owedType = type;
+                owedLabel = best.label;
+                owedPinnedUntil = usePinnedUntil;
+                usingItem = false;
+                unpinUse();
+                if ((free.mask & 1) != 0 && (best.mask & 1) == 0) Compensated.consumeBody(uncertain);
+                best = free;
+                offset = free.offset;
+                type = null;
+                lastOffset = offset;
+                lastCandidate = best.label + "+slotkey";
+                alternates.clear();
+                pushersLastTick = p.entities().pushCandidatesNear(best.body.box((float) env.scale).inflate(0.2), p.entityId(), p.vehicleId());
+            }
+        }
         if (type == null) {
             // allowed movement that vanilla does not explain: carry on from the velocity it implies
             if (offset > tolerance) {

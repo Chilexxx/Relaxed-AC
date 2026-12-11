@@ -997,7 +997,11 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundBlockChangedAckPacket ack) {
             int seq = ack.sequence();
-            latency.onAnswer(post(ctx), () -> checks.world.onAck(seq));
+            boolean tracing = traced();
+            latency.onAnswer(post(ctx), () -> {
+                checks.world.onAck(seq);
+                if (tracing) plugin.getLogger().info("[trace-block] " + name + " t=" + clientTicks + " ack seq=" + seq);
+            });
             return;
         }
         if (pk instanceof ClientboundSetEntityMotionPacket motion) {
@@ -1104,6 +1108,7 @@ public final class RacPlayer {
             compensated.add(pre(), post(ctx), e -> {
                 e.spectator = mode == 3;
                 e.creative = mode == 1;
+                e.adventure = mode == 2;
             }, null, "gamemode");
             return;
         }
@@ -1318,7 +1323,23 @@ public final class RacPlayer {
 
     private void blockChange(ChannelHandlerContext ctx, int x, int y, int z, int state) {
         world.addPending(x, y, z, state);
-        latency.onAnswer(post(ctx), () -> world.confirmPending(x, y, z, state));
+        boolean tracing = traced();
+        if (tracing) traceBlock("sent", x, y, z, state);
+        latency.onAnswer(post(ctx), () -> {
+            world.confirmPending(x, y, z, state);
+            if (tracing) traceBlock("applied", x, y, z, state);
+        });
+    }
+
+    /** Whether this player is named by the testing.trace-movement setting. */
+    public boolean traced() {
+        String prefix = plugin.traceMovementPrefix;
+        return prefix != null && name.startsWith(prefix);
+    }
+
+    private void traceBlock(String what, int x, int y, int z, int state) {
+        plugin.getLogger().info(String.format(java.util.Locale.ROOT, "[trace-block] %s t=%d %s %d,%d,%d %s",
+                name, clientTicks, what, x, y, z, Block.stateById(state).getBlock().getDescriptionId()));
     }
 
     private void selfData(ChannelHandlerContext ctx, List<SynchedEntityData.DataValue<?>> values) {
@@ -1475,6 +1496,7 @@ public final class RacPlayer {
             e.worldMinY = minY;
             e.spectator = mode == 3;
             e.creative = mode == 1;
+            e.adventure = mode == 2;
         });
     }
 

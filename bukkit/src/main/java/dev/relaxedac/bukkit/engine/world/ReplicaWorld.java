@@ -354,6 +354,16 @@ public final class ReplicaWorld implements BlockView {
         predictedSeq.put(k, sequence);
     }
 
+    /**
+     * The client placed a block here itself and collides with it from that moment. Until the server's
+     * acknowledgement for {@code sequence} reaches it, the optimistic view has the block.
+     */
+    public void predictPlace(int x, int y, int z, int state, int sequence) {
+        long k = posKey(x, y, z);
+        predicted.put(k, state);
+        predictedSeq.put(k, sequence);
+    }
+
     public void clearPrediction(int x, int y, int z) {
         predicted.remove(posKey(x, y, z));
         predictedSeq.remove(posKey(x, y, z));

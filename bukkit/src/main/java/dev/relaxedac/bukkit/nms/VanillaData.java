@@ -227,6 +227,7 @@ public final class VanillaData {
         int mode = sp.gameMode.getGameModeForPlayer().getId();
         e.spectator = mode == 3;
         e.creative = mode == 1;
+        e.adventure = mode == 2;
         e.worldMinY = sp.level().getMinY();
         e.fastLava = sp.level().dimension().identifier().getPath().equals("the_nether");
     }
@@ -325,6 +326,30 @@ public final class VanillaData {
         if (stateId < 0) return false;
         BlockState st = state(stateId);
         return !st.isAir() && Block.isShapeFullBlock(st.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Block, Integer> PLAIN_CUBES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The state a client puts down when it places this item, when that is certain enough to collide with: a
+     * block that is a full cube in every one of its states (stone, planks, logs on any axis...), so that
+     * whichever state {@code getStateForPlacement} picks, the player stands on and walks into the same shape.
+     * -1 for everything else (slabs, stairs, torches, buckets, items that are not blocks).
+     */
+    public static int plainCubePlaced(ItemInfo held) {
+        if (held == null || held.empty() || !(held.stack().getItem() instanceof net.minecraft.world.item.BlockItem bi)) return -1;
+        if (bi.getClass() != net.minecraft.world.item.BlockItem.class) return -1; // signs, beds, doors, scaffolding...
+        return PLAIN_CUBES.computeIfAbsent(bi.getBlock(), b -> {
+            for (BlockState st : b.getStateDefinition().getPossibleStates()) {
+                if (st.isAir() || !Block.isShapeFullBlock(st.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))) return -1;
+            }
+            return Nms.stateId(b.defaultBlockState());
+        });
+    }
+
+    /** BlockBehaviour.canBeReplaced without a context: air, fluids, grass, fire, a single snow layer... */
+    public static boolean replaceable(int stateId) {
+        return stateId >= 0 && state(stateId).canBeReplaced();
     }
 
     /** Shulker boxes: the outline follows the lid (block entity), which the replica does not animate. */

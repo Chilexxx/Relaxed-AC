@@ -106,6 +106,20 @@ public final class WorldChecks {
 
     public boolean digging() { return digging; }
 
+    /** Largest distance between our crosshair hit and the client's when both use the same eye, look and outline. */
+    private static final double POINT_EXACT = 1.0E-5;
+    /** The same when the eye is only known to the 0.0002 blocks a client does not report, or the outline may differ. */
+    private static final double POINT_LOOSE = 1.0E-2;
+    private double simX, simY, simZ;
+    private boolean posSent;
+
+    /** Distance of a point from the line of sight starting at the given eye. */
+    private double offRay(Vec3 point, double ex, double ey, double ez) {
+        Vec3 look = lookVector(p.movement().yaw, p.movement().pitch);
+        Vec3 d = new Vec3(point.x - ex, point.y - ey, point.z - ez);
+        return d.cross(look).length();
+    }
+
     /** A teleport was accepted in this tick: the client picked its target from the new position. */
     public void onTeleported() {
         eyeKnown = p.movement().initialized;
@@ -113,6 +127,10 @@ public final class WorldChecks {
         eyeZ = p.movement().lastZ;
         eyeY = p.movement().lastY + eyePose.eye((float) p.compensated().env().scale);
         poseExact = false;
+        simX = eyeX;
+        simY = eyeY;
+        simZ = eyeZ;
+        posSent = true;
     }
 
     /** Start of a client tick: capture the crosshair origin and run one step of the destroy loop. */
@@ -125,6 +143,11 @@ public final class WorldChecks {
         eyePose = b.pose;
         eyeY = p.movement().lastY + eyePose.eye((float) env.scale);
         poseExact = p.movement().graceTicks == 0;
+        // the simulated position: where the client is when it moved too little to report it
+        simX = b.x;
+        simY = b.y + eyePose.eye((float) env.scale);
+        simZ = b.z;
+        posSent = p.movement().ticksWithoutPos == 0;
         targets.clear();
         ownThisTick.clear();
         p.world().commitOwnChanges();
@@ -392,9 +415,39 @@ public final class WorldChecks {
         p.world().clientPredictPlace(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
         p.world().clientChangedAround(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
         p.world().clientChangedAround(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
+        predictPlacement(use, pos, placed);
         targets.add(new Target("place", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
         p.cortex().onPlace(pos.getX(), pos.getY(), pos.getZ(), hit.getDirection().ordinal());
         return true;
+    }
+
+    /**
+     * BlockItem.place on the client: the block is in its world from this click on, and the movement of this very
+     * tick already collides with it (a player walking backward off an edge lands on the block they just put
+     * there). Followed for blocks whose shape does not depend on how they are placed; the simulation tries the
+     * world with and without it, since the click may not have placed anything (a chest was opened instead,
+     * a mob stood in the way).
+     */
+    private void predictPlacement(ServerboundUseItemOnPacket use, BlockPos clicked, BlockPos next) {
+        PlayerEnv env = p.compensated().env();
+        if (!p.strictMovement() || env.spectator || env.adventure || !p.snapshot().fresh()) return;
+        boolean main = use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND;
+        int state = VanillaData.plainCubePlaced(p.snapshot().slot(main ? p.heldSlot() : 9));
+        if (state < 0) return;
+        var world = p.world();
+        var view = world.optimisticView();
+        // BlockPlaceContext: a replaceable block that was clicked (grass, snow) is replaced itself
+        BlockPos at = VanillaData.replaceable(view.state(clicked.getX(), clicked.getY(), clicked.getZ())) ? clicked : next;
+        if (at.getY() < world.minY() || at.getY() >= world.maxY()) return;
+        if (!VanillaData.replaceable(view.state(at.getX(), at.getY(), at.getZ()))) return;
+        // Level.isUnobstructed: no entity that blocks building overlaps the new block (touching it does not)
+        dev.relaxedac.bukkit.engine.math.Box cell = new dev.relaxedac.bukkit.engine.math.Box(at.getX() + 1.0E-7, at.getY() + 1.0E-7, at.getZ() + 1.0E-7,
+                at.getX() + 1 - 1.0E-7, at.getY() + 1 - 1.0E-7, at.getZ() + 1 - 1.0E-7);
+        if (p.movement().body.box((float) env.scale).intersects(cell)) return;
+        dev.relaxedac.bukkit.engine.math.Box around = cell.inflate(0.5);
+        if (p.entities().pushCandidatesNear(around, p.entityId(), p.vehicleId()) > 0
+                || !p.entities().collidersNear(around, p.vehicleId()).isEmpty()) return;
+        world.predictPlace(at.getX(), at.getY(), at.getZ(), state, use.getSequence());
     }
 
     /** True when this use continues a run that only a held button without its delay produces, and it should be dropped. */
@@ -509,6 +562,14 @@ public final class WorldChecks {
         boolean lid = VanillaData.isShulkerBox(world.confirmed(tg.x, tg.y, tg.z)) || VanillaData.isShulkerBox(applied.state(tg.x, tg.y, tg.z));
         boolean contextual = false;
         int rays = 0, onTarget = 0;
+        // The client sends the point where its crosshair ray meets the block, as floats relative to the block.
+        // With the eye, the look and the block's outline known exactly, ours is the same point to float
+        // precision. Otherwise the eye may be up to the 0.0002 blocks a client does not report away from where
+        // we have it (and further in a pose we do not know), which moves the point along the surface.
+        boolean exactPoint = p.strictMovement() && poseExact && (posSent || (simX == eyeX && simY == eyeY && simZ == eyeZ))
+                && VanillaData.fullOutline(world.confirmed(tg.x, tg.y, tg.z)) && VanillaData.fullOutline(applied.state(tg.x, tg.y, tg.z));
+        double pointTol = exactPoint ? POINT_EXACT : POINT_LOOSE;
+        double offPoint = Double.MAX_VALUE;
         for (int holding = 0; holding < 2; holding++) {
             if (holding == 1 && !contextual) break; // only scaffolding and light look different to their holder
             for (int dir = 0; dir < 2; dir++) {
@@ -547,9 +608,13 @@ public final class WorldChecks {
                             if (mismatch == null) mismatch = "clicked face " + tg.face + " but the visible face is " + hit.getDirection();
                             continue;
                         }
-                        if (tg.location != null && hit.getLocation().distanceToSqr(tg.location) > 1.0E-4) {
-                            if (mismatch == null) mismatch = "clicked a point that is not on the block surface it looked at";
-                            continue;
+                        if (tg.location != null) {
+                            double res2 = hit.getLocation().distanceToSqr(tg.location);
+                            if (res2 > pointTol * pointTol) {
+                                offPoint = Math.min(offPoint, Math.sqrt(res2));
+                                if (mismatch == null) mismatch = "clicked a point that is not where the crosshair meets the block";
+                                continue;
+                            }
                         }
                         trace(tg, tg.location == null ? "ok" : String.format(Locale.ROOT, "ok res=%.2e", Math.sqrt(hit.getLocation().distanceToSqr(tg.location))));
                         return; // a legitimate interpretation exists
@@ -570,12 +635,17 @@ public final class WorldChecks {
         // a piston moves its blocks on the client a tick before the server's block updates are even sent
         if (p.pistonNear(new dev.relaxedac.bukkit.engine.math.Box(Math.min(eyeX, tg.x) - 1, Math.min(eyeY, tg.y) - 2, Math.min(eyeZ, tg.z) - 1,
                 Math.max(eyeX, tg.x + 1) + 1, Math.max(eyeY, tg.y + 1) + 1, Math.max(eyeZ, tg.z + 1) + 1))) return;
+        // the crosshair was on the right block and face: what is wrong is the point alone
+        boolean pointOnly = offPoint != Double.MAX_VALUE && bestDist == Double.MAX_VALUE;
+        if (pointOnly) {
+            mismatch = String.format(Locale.ROOT, "clicked a point that is not where the crosshair meets the block (%.5f blocks off)", offPoint);
+        }
         trace(tg, "mismatch: " + mismatch);
         String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
         // one unexplained click can still be the 0.0002 blocks of movement a client does not report: two in a row is not
         interact.buffered(1.0, p.strictMovement() ? 1.0 : 2.5, type, 1.0,
                 tg.what + " " + tg.x + "," + tg.y + "," + tg.z + ": " + mismatch);
-        p.cortex().onHiddenInteraction(tg.x, tg.y, tg.z);
+        if (!pointOnly) p.cortex().onHiddenInteraction(tg.x, tg.y, tg.z);
     }
 
     /** testing.trace-movement: what the crosshair check made of every click of a traced player. */
@@ -583,10 +653,12 @@ public final class WorldChecks {
         String prefix = p.plugin().traceMovementPrefix;
         if (prefix == null || !p.name.startsWith(prefix)) return;
         p.plugin().getLogger().info(String.format(Locale.ROOT,
-                "[trace-click] %s t=%d %s %d,%d,%d face=%s at=%s yaw=%.3f pitch=%.3f eye=(%.3f,%.3f,%.3f) keys=%s ground=%s -> %s",
+                "[trace-click] %s t=%d %s %d,%d,%d face=%s at=%s yaw=%.3f pitch=%.3f eye=(%.3f,%.3f,%.3f) keys=%s ground=%s offray=%s -> %s",
                 p.name, p.clientTicks(), tg.what, tg.x, tg.y, tg.z, tg.face,
                 tg.location == null ? "-" : String.format(Locale.ROOT, "(%.3f,%.3f,%.3f)", tg.location.x - tg.x, tg.location.y - tg.y, tg.location.z - tg.z),
-                p.movement().yaw, p.movement().pitch, eyeX, eyeY, eyeZ, keys(), p.movement().body.onGround, verdict));
+                p.movement().yaw, p.movement().pitch, eyeX, eyeY, eyeZ, keys(), p.movement().body.onGround,
+                tg.location == null ? "-" : String.format(Locale.ROOT, "%.1e/%.1e%s", offRay(tg.location, eyeX, eyeY, eyeZ),
+                        offRay(tg.location, simX, simY, simZ), posSent ? "" : "(no pos)"), verdict));
     }
 
     private String keys() {

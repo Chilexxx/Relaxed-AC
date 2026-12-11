@@ -43,6 +43,8 @@ public final class PlayerEnv implements Cloneable {
     public boolean instabuild;
     public boolean spectator;
     public boolean creative;
+    /** Adventure mode: no building (Abilities.mayBuild is false). */
+    public boolean adventure;
 
     // equipment
     public boolean canGlide;

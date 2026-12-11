@@ -392,7 +392,15 @@ public final class MovementProcessor {
             // allowed movement that vanilla does not explain: carry on from the velocity it implies
             if (offset > tolerance) {
                 if (d.hasPos) {
+                    // A fall that ended early on something that may be there (a slab the client just placed, a
+                    // boat still gliding into place): that is landing on it, as the client says it did.
+                    boolean landed = bounded && blockerUncertain && d.onGround && !best.body.onGround
+                            && best.body.y < d.y - 1.0E-7 && d.y <= lastY + 1.0E-7;
                     if (!uncertainTick || bounded) best = solved(best, d, base, env, envMaybe, uncertain);
+                    if (landed && !best.body.onGround) {
+                        best.body.onGround = true;
+                        best.body.fallDistance = 0;
+                    }
                 } else {
                     // no position sent: the client did not move, whatever the prediction did
                     best.body.setPos(lastX, lastY, lastZ);

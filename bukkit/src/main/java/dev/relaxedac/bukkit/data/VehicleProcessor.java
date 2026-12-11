@@ -53,22 +53,47 @@ public final class VehicleProcessor {
     /** A SetEntityMotion for the vehicle, confirmed received (applied before the next vehicle tick). */
     public void onVelocity(Vec3d v) { motionOverride = v; }
 
-    /** The server moved the vehicle (correction or teleport), confirmed received. */
+    /** A vehicle correction or teleport was written to the client (not yet received). */
+    public void correctionSent() {
+        if (corrections++ == 0) correctionSince = System.nanoTime();
+    }
+
+    /**
+     * The server moved the vehicle (correction or teleport), confirmed received. The client keeps the vehicle's
+     * velocity (ClientPacketListener.handleMoveVehicle only moves it) and has already echoed the new position.
+     */
     public void onServerMove(double x, double y, double z) {
-        if (body != null) {
-            body.setPos(x, y, z);
-            body.delta = Vec3d.ZERO;
-        }
+        if (corrections > 0) corrections--;
+        if (body != null) body.setPos(x, y, z);
         lastX = x;
         lastY = y;
         lastZ = z;
         grace = Math.max(grace, 2);
     }
 
+    /** A correction was confirmed for a vehicle we no longer ride. */
+    public void correctionDropped() { if (corrections > 0) corrections--; }
+
+    /** The next {@code ticks} vehicle ticks are not judged (a change whose exact tick only the client knows). */
+    public void uncertainFor(int ticks) { grace = Math.max(grace, ticks); }
+
+    private int corrections;
+    private long correctionSince;
+    /** Client tick of the last vehicle move: the client sends one every tick while it controls the vehicle. */
+    private int lastMoveTick = Integer.MIN_VALUE;
+    /** Since when the mob cannot be steered by what the player holds (0 = it can). */
+    private long noSteerSince;
+    /** Moves came in while the mob could not be steered: the next steerable move re-seeds. */
+    private boolean steerLost;
+
     public void reset() {
         body = null;
         vehicleId = -1;
         kind = null;
+        corrections = 0;
+        noSteerSince = 0;
+        steerLost = false;
+        lastMoveTick = Integer.MIN_VALUE;
     }
 
     /** Returns false to drop the packet (the client is then snapped back to the last legit position). */
@@ -87,9 +112,60 @@ public final class VehicleProcessor {
             resync(pos, mv);
             return true;
         }
-        if (vid != vehicleId || body == null || kind != k) {
+        int tick = p.clientTicks();
+        boolean gap = tick - lastMoveTick > 2; // control resumed (a pig's carrot reselected, a ghast's pause over)
+        lastMoveTick = tick;
+        if (corrections > 0) {
+            if (System.nanoTime() - correctionSince > 3_000_000_000L) {
+                corrections = 0; // never confirmed: judge again
+            } else {
+                // Sent before the client had our correction (or its echo of it): it does not move the vehicle on
+                // the server, and it is not judged against a position the client did not have yet.
+                return false;
+            }
+        }
+        VehicleEnv steerEnv = env(k, tracked);
+        if (!k.isClientAuthoritative(steerEnv)) {
+            // The server's inventory is ahead of the client: a carrot on a stick that wears out becomes a fishing
+            // rod there first, and the client steers until it hears of it. Judged once that has had time to arrive.
+            long now = System.nanoTime();
+            if (noSteerSince == 0) noSteerSince = now;
+            long allowMs = Math.max(250, p.ping() * 2L + 150);
+            if ((now - noSteerSince) / 1_000_000L > allowMs && p.vehicleStable() && p.snapshot().fresh() && check.active()) {
+                check.flag("Control", 1.0, "moved a " + tracked.type + " it cannot steer (saddle/harness/steering item)");
+                return snapBack(pos);
+            }
+            // vanilla ignores moves for a mob the player does not control: nothing here is accepted as a position,
+            // and once steering resumes the vehicle is re-seeded against the bound below
+            steerLost = true;
+            return true;
+        }
+        noSteerSince = 0;
+        boolean newMount = vid != vehicleId || body == null || kind != k;
+        if (newMount || gap || steerLost) {
+            // Re-seeding takes the client's word for the position, so it must be where the vehicle could be: near
+            // the server's position of it (the client lerps toward that) or where we last accepted it.
+            double lag = 0.4 * Math.min(40, p.ping() / 50.0 + 2);
+            double r = (newMount ? 8.0 : 3.0) + lag;
+            if (!near(pos, tracked.x, tracked.y, tracked.z, r) && (newMount || !near(pos, lastX, lastY, lastZ, r))) {
+                if (!newMount && p.vehicleStable() && p.snapshot().fresh() && check.active()) {
+                    check.flag("Position", 1.0, String.format("resumed a %s %.1f blocks from where it was", tracked.type,
+                            Math.sqrt(dist2(pos, tracked.x, tracked.y, tracked.z))));
+                }
+                vehicleId = vid;
+                kind = k;
+                lastMoveTick = Integer.MIN_VALUE; // the next move re-seeds again, against the same bound
+                if (newMount) {
+                    body = new VehicleBody(k, tracked.x, tracked.y, tracked.z);
+                    lastX = tracked.x;
+                    lastY = tracked.y;
+                    lastZ = tracked.z;
+                }
+                return snapBack(pos);
+            }
             vehicleId = vid;
             kind = k;
+            steerLost = false;
             body = new VehicleBody(k, pos.x, pos.y, pos.z);
             body.yRot = mv.yRot();
             body.xRot = mv.xRot();
@@ -113,11 +189,7 @@ public final class VehicleProcessor {
             resync(pos, mv);
             return true;
         }
-        VehicleEnv env = env(k, tracked);
-        if (!k.isClientAuthoritative(env) && p.vehicleStable() && p.snapshot().fresh() && check.active()) {
-            check.flag("Control", 1.0, "moved a " + tracked.type + " it cannot steer (saddle/harness/steering item)");
-            return snapBack(pos);
-        }
+        VehicleEnv env = steerEnv;
 
         VehicleInput in = new VehicleInput();
         in.forward = pF;
@@ -292,12 +364,19 @@ public final class VehicleProcessor {
         rememberInput();
     }
 
+    private static double dist2(Vec3 pos, double x, double y, double z) {
+        double dx = pos.x - x, dy = pos.y - y, dz = pos.z - z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private static boolean near(Vec3 pos, double x, double y, double z, double r) {
+        return dist2(pos, x, y, z) <= r * r;
+    }
+
     private boolean snapBack(Vec3 attempted) {
+        // counted as a correction when it is written (RacPlayer.outbound), confirmed by the ping behind it
         p.send(new ClientboundMoveVehiclePacket(new Vec3(lastX, lastY, lastZ), lastYaw, lastPitch));
-        if (body != null) {
-            body.setPos(lastX, lastY, lastZ);
-            body.delta = Vec3d.ZERO;
-        }
+        if (body != null) body.setPos(lastX, lastY, lastZ);
         grace = Math.max(grace, 2);
         return false;
     }
@@ -310,6 +389,13 @@ public final class VehicleProcessor {
         if (!Double.isNaN(t.stepHeight)) e.stepHeight = t.stepHeight;
         if (!Double.isNaN(t.flyingSpeed)) e.flyingSpeed = t.flyingSpeed;
         if (!Double.isNaN(t.scale)) e.scale = t.scale;
+        if (!Double.isNaN(t.gravity)) e.gravity = t.gravity;
+        if (!Double.isNaN(t.movementEfficiency)) e.movementEfficiency = t.movementEfficiency;
+        if (!Double.isNaN(t.waterMovementEfficiency)) e.waterMovementEfficiency = t.waterMovementEfficiency;
+        e.jumpBoost = t.jumpBoost;
+        e.levitation = t.levitation;
+        e.slowFalling = t.slowFalling;
+        e.dolphinsGrace = t.dolphinsGrace;
         e.saddled = t.saddled;
         e.harnessed = t.harnessed;
         e.baby = t.baby;

@@ -46,6 +46,11 @@ public final class EntityTracker {
                 scale = Double.NaN;
         /** Strider only: movement speed while it is cold ({@link #movementSpeed} is then the warm value). */
         public double movementSpeedCold = Double.NaN;
+        /** More synced attributes a ridden mob moves by (NaN until sent). */
+        public double gravity = Double.NaN, movementEfficiency = Double.NaN, waterMovementEfficiency = Double.NaN;
+        /** Effects of a mob the player rides: vanilla sends them to its controlling rider (-1 / false = none). */
+        public int jumpBoost = -1, levitation = -1;
+        public boolean slowFalling, dolphinsGrace;
         public boolean saddled, harnessed, baby, noGravity;
         /** Camel LAST_POSE_CHANGE_TICK (negative = sitting), camel SITTING pose, camel/nautilus DASH, horse rearing. */
         public long poseChangeTick;

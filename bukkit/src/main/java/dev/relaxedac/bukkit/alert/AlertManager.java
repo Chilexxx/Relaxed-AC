@@ -53,13 +53,40 @@ public final class AlertManager {
             t.setDaemon(true);
             return t;
         });
+        logDir = plugin.getDataFolder().toPath();
+        openLog();
+    }
+
+    /** flags.log is rotated at this size; flags.log.1 .. flags.log.3 are kept. */
+    private static final long LOG_MAX_BYTES = 10L * 1024 * 1024;
+    private static final int LOG_KEEP = 3;
+    private final Path logDir;
+    private long logBytes;
+
+    private void openLog() {
         try {
-            Path dir = plugin.getDataFolder().toPath();
-            Files.createDirectories(dir);
-            log = Files.newBufferedWriter(dir.resolve("flags.log"), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            Files.createDirectories(logDir);
+            Path file = logDir.resolve("flags.log");
+            logBytes = Files.exists(file) ? Files.size(file) : 0;
+            log = Files.newBufferedWriter(file, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException e) {
             plugin.getLogger().warning("Cannot open flags.log: " + e);
+            log = null;
         }
+    }
+
+    private void rotateLog() {
+        try {
+            log.close();
+            for (int i = LOG_KEEP - 1; i >= 1; i--) {
+                Path from = logDir.resolve("flags.log." + i);
+                if (Files.exists(from)) Files.move(from, logDir.resolve("flags.log." + (i + 1)), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            Files.move(logDir.resolve("flags.log"), logDir.resolve("flags.log.1"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            plugin.getLogger().warning("Cannot rotate flags.log: " + e);
+        }
+        openLog();
     }
 
     /** Staff alert toggle. Returns the new state. */
@@ -192,12 +219,13 @@ public final class AlertManager {
     private synchronized void writeLog(Flag f, String text) {
         if (log == null || !plugin.config().logFlags) return;
         try {
-            log.write(LocalDateTime.now().format(TIME));
-            log.write(' ');
-            log.write(text);
-            if (f.client() != null && !f.client().isEmpty()) log.write(" | client: " + f.client());
+            String line = LocalDateTime.now().format(TIME) + ' ' + text
+                    + (f.client() != null && !f.client().isEmpty() ? " | client: " + f.client() : "");
+            log.write(line);
             log.newLine();
             log.flush();
+            logBytes += line.length() + 1L;
+            if (logBytes > LOG_MAX_BYTES) rotateLog();
         } catch (IOException ignored) {
         }
     }

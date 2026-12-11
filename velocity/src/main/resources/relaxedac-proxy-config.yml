@@ -56,7 +56,10 @@ checks:
     # alert | kick   (Relaxed AC never bans on its own: bans are a staff decision, /racn ban)
     action: kick
     kick-reason: "Disallowed client modification"
-    # Case-insensitive substrings of the client brand. Vanilla, Fabric, Forge, NeoForge,
+    # Case-insensitive words of the client brand ("future" matches "future-client" but not
+    # "futurecraft-pack"; "meteorclient" and "wurst7" match too; names of 9+ letters such as
+    # liquidbounce also match inside a word).
+    # Vanilla, Fabric, Forge, NeoForge,
     # Quilt, Lunar Client, Badlion, Feather, LabyMod and Geyser brands are never flagged,
     # and Bedrock (Geyser/Floodgate) players are never checked.
     blocklist:
@@ -72,7 +75,9 @@ checks:
       - vape
       - novoline
       - raven
+      - ravenbplus
       - kami
+      - kamiblue
       - salhack
       - konas
       - phobos

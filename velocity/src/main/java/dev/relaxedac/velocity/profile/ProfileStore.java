@@ -47,7 +47,9 @@ public final class ProfileStore {
         long now = System.currentTimeMillis();
         StoredProfile[] result = new StoredProfile[1];
         profiles.compute(sync.player(), (id, old) -> {
-            if (old != null && sync.time() < old.sourceTime()) return old;
+            // Ordered by the sender's clock only against that same sender: zones' clocks may disagree, and a
+            // player who moved on is described by their new zone whatever its clock says.
+            if (old != null && zone.equals(old.server()) && sync.time() < old.sourceTime()) return old;
             String b = brand != null && !brand.isEmpty() ? brand : old != null ? old.brand() : "";
             int p = protocol > 0 ? protocol : old != null ? old.protocol() : 0;
             StoredProfile sp = new StoredProfile(id, Text.name(sync.name()), zone, positive(sync.suspicion()),

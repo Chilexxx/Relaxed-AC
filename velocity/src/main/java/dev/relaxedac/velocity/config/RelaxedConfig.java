@@ -15,7 +15,7 @@ public record RelaxedConfig(String secret, Alerts alerts, Profiles profiles, Bra
 
     public static final List<String> DEFAULT_BRANDS = List.of(
             "wurst", "meteor", "aristois", "liquidbounce", "impact", "future", "rusherhack", "inertia", "sigma",
-            "vape", "novoline", "raven", "kami", "salhack", "konas", "phobos", "thunderhack", "boze", "prestige",
+            "vape", "novoline", "raven", "ravenbplus", "kami", "kamiblue", "salhack", "konas", "phobos", "thunderhack", "boze", "prestige",
             "lambda");
     public static final List<String> DEFAULT_CHANNELS = List.of("wurst", "meteor", "liquidbounce", "aristois", "baritone");
     public static final List<String> DEFAULT_ALERT_ONLY_CHANNELS = List.of("baritone");

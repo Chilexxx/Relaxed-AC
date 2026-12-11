@@ -280,6 +280,7 @@ public final class PlayerCortex {
 
     /** Combiner probability that the player cheats (0..1), at least the imported network suspicion. */
     public double suspicion() {
+        decayExternal();
         return Math.max(engine.model().predict(features()), profile.externalSuspicion);
     }
 
@@ -333,13 +334,32 @@ public final class PlayerCortex {
                 if (v != null && Double.isFinite(v)) profile.vl[d.ordinal()] = Math.max(profile.vl[d.ordinal()], v);
             }
         }
+        decayExternal();
         if (Double.isFinite(suspicion)) profile.externalSuspicion = StatMath.clamp(suspicion, 0, 1);
         if (Double.isFinite(combatScore)) profile.externalCombatScore = Math.max(0, combatScore);
         refresh(xray);
     }
 
+    /**
+     * What other zones said fades here too (the proxy's default half-life): this zone re-exports it every minute,
+     * and without decay one old false positive would follow the player at full strength while they stay online.
+     */
+    private static final double EXTERNAL_HALF_LIFE_MILLIS = 30 * 60_000.0;
+    private long externalAt = System.currentTimeMillis();
+
+    private void decayExternal() {
+        long now = System.currentTimeMillis();
+        long dt = now - externalAt;
+        if (dt <= 0) return;
+        double f = Math.pow(0.5, dt / EXTERNAL_HALF_LIFE_MILLIS);
+        profile.externalSuspicion *= f;
+        profile.externalCombatScore *= f;
+        externalAt = now;
+    }
+
     /** Values for {@code NetMessage.ProfileSync} (cumulative). */
     public NetProfile networkSnapshot() {
+        decayExternal();
         Map<String, Double> vls = new LinkedHashMap<>();
         for (Detector d : Detector.values()) {
             double v = profile.vl[d.ordinal()];

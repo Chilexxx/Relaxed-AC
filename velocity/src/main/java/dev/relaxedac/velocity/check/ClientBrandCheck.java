@@ -61,13 +61,36 @@ public final class ClientBrandCheck {
         }
     }
 
-    /** The first blocklisted term in the brand, ignoring legitimate client names. */
+    /**
+     * The first blocklisted term in the brand, ignoring legitimate client names. A term must be a whole word of
+     * the brand ("future" matches "future-client", not "futurecraft-pack"); only long, distinctive names
+     * (9 letters or more, such as liquidbounce) also match inside a word.
+     */
+    private static final java.util.Set<String> SUFFIXES = java.util.Set.of("client", "hack", "hacks", "mod", "mods", "plus",
+            "addon", "addons", "edition", "beta", "dev");
+
+    private static boolean suffix(String rest) {
+        return SUFFIXES.contains(rest) || rest.chars().allMatch(Character::isDigit);
+    }
+
     static Optional<String> match(String brand, List<String> blocklist) {
         if (brand == null || brand.isEmpty()) return Optional.empty();
         String b = Text.lower(brand);
         for (String safe : SAFE) b = b.replace(safe, " ");
+        java.util.Set<String> words = new java.util.HashSet<>(java.util.Arrays.asList(b.split("[^\\p{L}\\p{N}]+")));
+        String squashed = b.replaceAll("[^\\p{L}\\p{N} ]+", "");
         for (String term : blocklist) {
-            if (!term.isEmpty() && b.contains(term)) return Optional.of(term);
+            if (term.isEmpty()) continue;
+            String t = term.replaceAll("[^\\p{L}\\p{N}]+", "");
+            if (words.contains(term) || words.contains(t)) return Optional.of(term);
+            if (!t.isEmpty()) {
+                for (String w : words) {
+                    // "meteorclient", "wurst7", "rusherhackplus": the name with a client suffix or a version
+                    if (w.length() > t.length() && w.startsWith(t) && suffix(w.substring(t.length()))) return Optional.of(term);
+                }
+            }
+            if (t.length() >= 9 && squashed.contains(t)) return Optional.of(term);
+            if (!t.equals(term) && b.contains(term)) return Optional.of(term); // a multi-word term, as written
         }
         return Optional.empty();
     }

@@ -1341,6 +1341,7 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundMoveVehiclePacket mv) {
             Vec3 v = mv.position();
+            vehicles.correctionSent();
             latency.onAnswer(post(ctx), () -> vehicles.onServerMove(v.x, v.y, v.z));
             return;
         }
@@ -1390,6 +1391,20 @@ public final class RacPlayer {
             int duration = eff.getEffectDurationTicks();
             compensated.add(pre(), post(ctx), e -> VanillaData.applyEffect(e, id, amp), null, "effect:" + id);
             latency.onAnswer(post(ctx), () -> effectExpiry.put(id, duration < 0 ? -1 : clientTicks + duration));
+            return;
+        }
+        if (pk instanceof ClientboundUpdateMobEffectPacket eff && eff.getEntityId() != entityId) {
+            // another entity's effect: only a mob we ride is sent its effects, and its movement depends on them
+            int id = eff.getEntityId();
+            String name = eff.getEffect().getRegisteredName();
+            int amp = eff.getEffectAmplifier();
+            latency.onAnswer(post(ctx), () -> mobEffect(id, name, amp));
+            return;
+        }
+        if (pk instanceof ClientboundRemoveMobEffectPacket rem && rem.entityId() != entityId) {
+            int id = rem.entityId();
+            String name = rem.effect().getRegisteredName();
+            latency.onAnswer(post(ctx), () -> mobEffect(id, name, -1));
             return;
         }
         if (pk instanceof ClientboundRemoveMobEffectPacket rem && rem.entityId() == entityId) {
@@ -1610,8 +1625,10 @@ public final class RacPlayer {
                 if (tp.id() == vehicleId) {
                     // a plugin teleported the vehicle we ride: the client continues from there once it has it
                     int vid = tp.id();
+                    vehicles.correctionSent();
                     latency.onAnswer(postId, () -> {
                         if (vehicleId == vid) vehicles.onServerMove(nx, ny, nz);
+                        else vehicles.correctionDropped();
                     });
                 }
             }
@@ -1680,6 +1697,21 @@ public final class RacPlayer {
         }
     }
 
+    private void mobEffect(int id, String effect, int amp) {
+        EntityTracker.Tracked t = entities.get(id);
+        if (t == null) return;
+        switch (effect) {
+            case "minecraft:jump_boost" -> t.jumpBoost = amp;
+            case "minecraft:levitation" -> t.levitation = amp;
+            case "minecraft:slow_falling" -> t.slowFalling = amp >= 0;
+            case "minecraft:dolphins_grace" -> t.dolphinsGrace = amp >= 0;
+            default -> {
+                return;
+            }
+        }
+        if (id == vehicleId) vehicles.uncertainFor(2); // the exact tick it took effect is the client's
+    }
+
     private void applyEntityAttributes(EntityTracker.Tracked t, Map<String, Double> values) {
         values.forEach((k, v) -> {
             switch (k) {
@@ -1688,6 +1720,9 @@ public final class RacPlayer {
                 case "minecraft:step_height" -> t.stepHeight = v;
                 case "minecraft:flying_speed" -> t.flyingSpeed = v;
                 case "minecraft:scale" -> t.scale = v;
+                case "minecraft:gravity" -> t.gravity = v;
+                case "minecraft:movement_efficiency" -> t.movementEfficiency = v;
+                case "minecraft:water_movement_efficiency" -> t.waterMovementEfficiency = v;
                 default -> {
                 }
             }

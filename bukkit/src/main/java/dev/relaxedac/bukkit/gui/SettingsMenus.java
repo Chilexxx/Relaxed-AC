@@ -46,6 +46,16 @@ public final class SettingsMenus {
 
     private FileConfiguration cfg() { return plugin.getConfig(); }
 
+    private org.bukkit.configuration.file.YamlConfiguration shippedDefaults() {
+        try (java.io.InputStream in = plugin.getResource("config.yml")) {
+            if (in == null) return new org.bukkit.configuration.file.YamlConfiguration();
+            return org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(
+                    new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException e) {
+            return new org.bukkit.configuration.file.YamlConfiguration();
+        }
+    }
+
     private void apply(Player p, String what) {
         plugin.saveConfig();
         plugin.reload();
@@ -197,12 +207,18 @@ public final class SettingsMenus {
         }
         m.set(36, Menu.item(Material.ARROW, "§fBack"), e -> openCategory(p, category));
         m.set(44, Menu.item(Material.BARRIER, "§cReset this check", "§7Back to the shipped defaults"), e -> {
-            cfg().set(path + "enabled", true);
-            cfg().set(path + "alert-vl", defaultAlertVl(check));
-            cfg().set(path + "setback-vl", check.equals("timer") ? 2 : check.equals("envelope") ? 3 : 0);
-            cfg().set(path + "punish-vl", 0);
-            cfg().set(path + "decay-per-minute", 6);
-            cfg().set(path + "bedrock", check.equals("envelope") ? "lenient" : "off");
+            // the defaults are the jar's own config.yml, so a reset matches a fresh install exactly
+            org.bukkit.configuration.ConfigurationSection shipped = shippedDefaults().getConfigurationSection("checks." + check);
+            if (shipped != null) {
+                for (String key : shipped.getKeys(true)) {
+                    if (!shipped.isConfigurationSection(key)) cfg().set(path + key, shipped.get(key));
+                }
+            } else {
+                cfg().set(path + "enabled", true);
+                cfg().set(path + "alert-vl", defaultAlertVl(check));
+                cfg().set(path + "setback-vl", 0);
+                cfg().set(path + "punish-vl", 0);
+            }
             apply(p, cap(check) + " reset");
             openCheck(p, category, check);
         });

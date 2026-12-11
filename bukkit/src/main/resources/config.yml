@@ -43,6 +43,9 @@ punishments:
 
 performance:
   worker-threads: 2
+  # Shortest time between two lag-compensation pings to one player. 50 = at most one per server tick
+  # (20 a second); lower is not more exact in practice and costs bandwidth and packets.
+  ping-interval-ms: 50
 
 # A connection that sends more than this many packets a second for this many seconds in a row (or eight
 # times as many at once) is closed. Vanilla clients send a few dozen; 0 turns the guard off.

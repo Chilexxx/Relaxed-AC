@@ -217,7 +217,37 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 chunks, plugin.sectionCache().size(), (rt.totalMemory() - rt.freeMemory()) >> 20, rt.maxMemory() >> 20));
         s.sendMessage(String.format(Locale.ROOT, "§7 History queue §f%d §7Network §f%s", plugin.history().queued(),
                 plugin.network().active() ? "linked (" + plugin.network().zoneName() + ")" : "off"));
+        // anticheat CPU on the network threads since the last /rac perf
+        long now = System.nanoTime();
+        long total = dev.relaxedac.bukkit.data.Perf.total();
+        long ticks = dev.relaxedac.bukkit.data.Perf.ticks.sum();
+        long tickNs = dev.relaxedac.bukkit.data.Perf.tickNanos.sum();
+        long pin = dev.relaxedac.bukkit.data.Perf.packetsIn.sum(), pout = dev.relaxedac.bukkit.data.Perf.packetsOut.sum();
+        long maxTick = dev.relaxedac.bukkit.data.Perf.takeMaxTick();
+        int queue = plugin.ioQueue();
+        if (perfAt != 0) {
+            double secs = (now - perfAt) / 1e9;
+            double core = (total - perfTotal) / 1e9 / secs * 100.0;
+            long dt = ticks - perfTicks;
+            s.sendMessage(String.format(Locale.ROOT, "§7 Anticheat CPU §f%.2f%% §7of one core over §f%.0fs §7(§f%.1fµs §7per player tick, slowest tick §f%.2fms§7)",
+                    core, secs, dt == 0 ? 0.0 : (tickNs - perfTickNs) / 1000.0 / dt, maxTick / 1e6));
+            s.sendMessage(String.format(Locale.ROOT, "§7 Packets §f%.0f§7/s in §f%.0f§7/s out §7Client ticks §f%.0f§7/s §7Worker queue §f%d",
+                    (pin - perfIn) / secs, (pout - perfOut) / secs, dt / secs, queue));
+            plugin.getLogger().info(String.format(Locale.ROOT, "[perf] players=%d core=%.3f usPerTick=%.2f maxTickMs=%.3f ticksPerSec=%.1f inPerSec=%.0f outPerSec=%.0f queue=%d chunks=%d sections=%d",
+                    plugin.players().size(), core, dt == 0 ? 0.0 : (tickNs - perfTickNs) / 1000.0 / dt, maxTick / 1e6, dt / secs,
+                    (pin - perfIn) / secs, (pout - perfOut) / secs, queue, chunks, plugin.sectionCache().size()));
+        } else {
+            s.sendMessage("§7 Run §f/rac perf §7again for the anticheat's CPU use since now.");
+        }
+        perfAt = now;
+        perfTotal = total;
+        perfTicks = ticks;
+        perfTickNs = tickNs;
+        perfIn = pin;
+        perfOut = pout;
     }
+
+    private long perfAt, perfTotal, perfTicks, perfTickNs, perfIn, perfOut;
 
     @Override
     public List<String> onTabComplete(CommandSender s, Command command, String alias, String[] a) {

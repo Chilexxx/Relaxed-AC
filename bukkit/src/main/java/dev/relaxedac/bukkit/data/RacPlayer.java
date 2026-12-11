@@ -574,6 +574,17 @@ public final class RacPlayer {
             return;
         }
         if (floodClosed) return;
+        Perf.packetsIn.increment();
+        long perfStart = System.nanoTime();
+        try {
+            inboundChecked(ctx, packet);
+        } finally {
+            Perf.inNanos.add(System.nanoTime() - perfStart);
+        }
+    }
+
+    /** The inbound path; the time spent forwarding packets is taken back out of the anticheat's share. */
+    private void inboundChecked(ChannelHandlerContext ctx, Packet<?> packet) {
         if (packet instanceof ServerboundPongPacket pong && latency.isOurs(pong.getId())) {
             boolean inOrder = latency.answer(pong.getId());
             if (inOrder) {
@@ -604,7 +615,7 @@ public final class RacPlayer {
                 plugin.debugError(name, t);
                 allow = true;
             }
-            if (allow) ctx.fireChannelRead(packet);
+            if (allow) forward(ctx, packet);
             return;
         }
         if (buffered.isEmpty()) bufferStartNanos = System.nanoTime();
@@ -656,6 +667,7 @@ public final class RacPlayer {
 
     /** Processes one buffered client tick, runs every check, then forwards what survives in order. */
     private void processTick(ChannelHandlerContext ctx) {
+        long perfStart = System.nanoTime();
         tick.reset();
         boolean hasTickEnd = false;
         int moveIndex = -1;
@@ -752,7 +764,15 @@ public final class RacPlayer {
                 }
             }
         }
-        for (Packet<?> pk : out) if (pk != null) ctx.fireChannelRead(pk);
+        Perf.tick(System.nanoTime() - perfStart);
+        for (Packet<?> pk : out) if (pk != null) forward(ctx, pk);
+    }
+
+    /** Hands a packet on to the server; its handling is the server's time, not ours. */
+    private static void forward(ChannelHandlerContext ctx, Packet<?> pk) {
+        long t = System.nanoTime();
+        ctx.fireChannelRead(pk);
+        Perf.inNanos.add(-(System.nanoTime() - t));
     }
 
     private static ServerboundMovePlayerPacket withGround(ServerboundMovePlayerPacket m, boolean ground) {
@@ -1085,27 +1105,42 @@ public final class RacPlayer {
     // ------------------------------------------------------------------------------------------
 
     public void outbound(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+        long perfStart = System.nanoTime();
         if (msg instanceof ClientboundBundlePacket bundle) {
             for (Packet<?> sub : bundle.subPackets()) track(ctx, sub);
         } else if (msg instanceof Packet<?> p) {
             track(ctx, p);
         }
+        Perf.packetsOut.increment();
+        Perf.outNanos.add(System.nanoTime() - perfStart);
         ctx.write(msg, promise);
     }
 
-    /** Post-ping id for the change being written now (coalesced, written right after this task). */
+    /**
+     * Post-ping id for the change being written now. Coalesced: every change until the ping is written shares it,
+     * and pings are at least {@code performance.ping-interval-ms} apart (one per server tick by default). A later
+     * ping is still after the change, so it only keeps the change uncertain a little longer: more lenient, never
+     * stricter. Without the gap a busy area (players, mobs, block updates) costs one ping per entity update,
+     * 80-100 a second, which packet limiters such as ViaVersion's kick for.
+     */
     private int post(ChannelHandlerContext ctx) {
         if (deferredPing == Integer.MIN_VALUE) {
             deferredPing = latency.allocate();
-            ctx.executor().execute(() -> {
+            Runnable write = () -> {
                 int id = deferredPing;
                 deferredPing = Integer.MIN_VALUE;
+                lastPingNanos = System.nanoTime();
                 latency.written(id);
                 ctx.writeAndFlush(new ClientboundPingPacket(id));
-            });
+            };
+            long wait = lastPingNanos + plugin.config().pingGapNanos - System.nanoTime();
+            if (wait <= 0) ctx.executor().execute(write);
+            else ctx.executor().schedule(write, wait, TimeUnit.NANOSECONDS);
         }
         return deferredPing;
     }
+
+    private long lastPingNanos = System.nanoTime() - 1_000_000_000L;
 
     private int pre() { return latency.lastWrittenId(); }
 

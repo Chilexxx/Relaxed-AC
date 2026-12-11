@@ -81,6 +81,11 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     public long serverTicks() { return tickCounter; }
     private final long calibrationStart = System.currentTimeMillis();
 
+    /** Tasks waiting for the anticheat's worker threads. */
+    public int ioQueue() {
+        return io instanceof java.util.concurrent.ThreadPoolExecutor tpe ? tpe.getQueue().size() : -1;
+    }
+
     @Override
     public void onEnable() {
         long t0 = System.nanoTime();

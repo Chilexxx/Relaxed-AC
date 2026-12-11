@@ -561,8 +561,8 @@ public final class MovementProcessor {
         double offset = best.offset;
         if (tracing) {
             p.plugin().getLogger().info(String.format(Locale.ROOT,
-                    "[trace] %s t=%d off=%.6f cand=%s start=%s alts=%d->%d unc=%s dims=%d d=(%.5f,%.5f,%.5f) v=(%.5f,%.5f,%.5f) pend=[%s]",
-                    p.name, p.clientTicks(), best.offset, best.label, best.start == body ? "main" : "alt", altsBefore, alternates.size(),
+                    "[trace] %s t=%d off=%.6f in=%s cand=%s start=%s alts=%d->%d unc=%s dims=%d d=(%.5f,%.5f,%.5f) v=(%.5f,%.5f,%.5f) pend=[%s]",
+                    p.name, p.clientTicks(), best.offset, best.input.describe() + (best.input.attackSlowdown ? " atk" : "") + (best.body.onGround ? " g" : ""), best.label, best.start == body ? "main" : "alt", altsBefore, alternates.size(),
                     uncertainTick ? "true:" + (best.hard ? "h" : "") + (graceTicks > 0 ? "g" : "") + (p.effectExpiring() ? "e" : "")
                             + (p.fireworkUncertain() ? "f" : "") + (best.uncertain ? "c" : "") + (blockerUncertain ? "b" : "")
                             + (pushersLastTick > 0 ? "p" + pushersLastTick : "") : "false", dims, d.x - lastX, d.y - lastY, d.z - lastZ, best.body.delta.x(), best.body.delta.y(),
@@ -628,6 +628,7 @@ public final class MovementProcessor {
                     best.body.fallDistance = 0;
                     best.body.delta = best.body.delta.with(1, -env.gravity * 0.98);
                 }
+                unjumped(best, d);
             }
             accept(best.body, d);
         } else {
@@ -703,6 +704,17 @@ public final class MovementProcessor {
      * being judged (grace, movement the player is allowed by permission): the next tick then starts from the
      * client's real velocity instead of a prediction it did not follow.
      */
+    /**
+     * The candidate jumped but the client did not rise: an excused tick (just after a teleport, say) that the
+     * prediction explained with a jump that never happened. Vanilla starts the jump cooldown only on a real jump,
+     * so the client may still jump on its next tick on the ground.
+     */
+    private void unjumped(Candidate best, TickData d) {
+        if (!d.hasPos || best.body.noJumpDelay != 10 || !best.input.jump) return;
+        if (d.y - lastY > 1.0E-7) return;
+        best.body.noJumpDelay = 0;
+    }
+
     private Candidate solved(Candidate best, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,
                              List<Compensated.Change> uncertain) {
         if (best.offset <= EXACT || !d.hasPos || best.label.startsWith("bruteforce")) return best;

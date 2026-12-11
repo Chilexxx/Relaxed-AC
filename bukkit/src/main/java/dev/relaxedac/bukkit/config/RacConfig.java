@@ -48,6 +48,8 @@ public final class RacConfig {
     public final boolean punishmentsEnabled;
     public final boolean debug;
     public final int workerThreads;
+    /** Shortest time between two of our lag-compensation pings to one player (one per server tick by default). */
+    public final long pingGapNanos;
     public final int floodPacketsPerSecond;
     public final int floodSeconds;
     public final boolean cortexEnabled;
@@ -65,6 +67,7 @@ public final class RacConfig {
         punishmentsEnabled = c.getBoolean("punishments.enabled", false);
         debug = c.getBoolean("debug", false);
         workerThreads = Math.max(1, c.getInt("performance.worker-threads", Math.max(2, Runtime.getRuntime().availableProcessors() / 4)));
+        pingGapNanos = Math.max(0, c.getLong("performance.ping-interval-ms", 50)) * 1_000_000L;
         floodPacketsPerSecond = c.getInt("flood-guard.packets-per-second", 1500);
         floodSeconds = Math.max(1, c.getInt("flood-guard.seconds", 3));
         cortexEnabled = c.getBoolean("cortex.enabled", true);

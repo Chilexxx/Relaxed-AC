@@ -289,7 +289,7 @@ public final class BadPacketsCheck extends Check {
         }
         reminder++;
         if (reminder >= 20) {
-            if (strict()) violation("NoReminder", "no position packet for " + reminder + " ticks");
+            if (strict()) violation("NoReminder", "no position packet for " + reminder + " ticks (freecam or blink)");
             reminder = 0;
         }
     }

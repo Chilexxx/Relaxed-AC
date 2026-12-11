@@ -121,6 +121,7 @@ public final class InventoryCheck extends Check {
     // ------------------------------------------------------------------------------------------
 
     public void onClientClose(int id) {
+        trace("close " + id);
         closeAll();
     }
 
@@ -138,6 +139,7 @@ public final class InventoryCheck extends Check {
             clicksThisSecond++;
         }
         boolean allow = true;
+        trace("click " + id + " " + click.containerInput() + " slot=" + click.slotNum());
         if (screen == Screen.NONE) {
             if (id == 0) {
                 screen = Screen.PLAYER_INVENTORY;
@@ -252,7 +254,7 @@ public final class InventoryCheck extends Check {
     public void onInput(Input in) {
         if (settled() && player.strictMovement()) {
             String pressed = newlyPressed(lastInput, in);
-            if (pressed != null) violation("Move", "pressed " + pressed + " with a screen open");
+            if (pressed != null) leftOpen("Move", "pressed " + pressed + " with " + describe() + " open");
         }
         lastInput = in;
     }
@@ -278,7 +280,7 @@ public final class InventoryCheck extends Check {
     }
 
     public void sprintStarted() {
-        if (settled() && player.strictMovement()) violation("Sprint", "started sprinting with " + describe() + " open");
+        if (settled() && player.strictMovement()) leftOpen("Sprint", "started sprinting with " + describe() + " open");
     }
 
     /** Movement continued long after a screen opened (clients without input packets, e.g. via translators). */
@@ -315,6 +317,39 @@ public final class InventoryCheck extends Check {
         }
         clicksThisSecond = 0;
         buffer = Math.max(0, buffer - 1);
+    }
+
+    /**
+     * Walking or sprinting while the screen is still open for us. For the player's own inventory that means the
+     * client never sent its close: X-Carry (items kept in the crafting grid or on the cursor) or an inventory
+     * walk. Named X-Carry when it holds items there, and the server closes the inventory at once: the items go
+     * back and the open state matches the client again, instead of every later step flagging.
+     */
+    private void leftOpen(String type, String details) {
+        if (screen == Screen.PLAYER_INVENTORY) {
+            boolean carry = hasCarriedItems() && !player.compensated().env().instabuild;
+            if (carry) {
+                type = "X-Carry";
+                details += " (items kept in the crafting grid)";
+            } else {
+                details += " (inventory never closed: X-Carry or inventory walk)";
+            }
+            if (allowed(type)) return;
+            violation(type, details);
+            if (!forceCloseRequested) {
+                forceCloseRequested = true;
+                player.forceCloseInventory();
+            }
+            return;
+        }
+        violation(type, details);
+    }
+
+    private void trace(String what) {
+        if (player.traced()) {
+            player.plugin().getLogger().info("[trace-inv] " + player.name + " t=" + player.clientTicks() + " " + what
+                    + " screen=" + screen + " carried=" + hasCarriedItems());
+        }
     }
 
     private boolean hasCarriedItems() {

@@ -696,7 +696,7 @@ public final class WorldChecks {
         VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
         Vec3 headLook = (held.attackRange() != null || !p.snapshot().fresh()) && headYaw != yaw ? lookVector(headYaw, pitch) : null;
         for (Target tg : targets) {
-            if (p.bedrock()) bedrockAim(tg, look, pitch);
+            if (p.bedrock() && p.vehicleId() < 0) bedrockAim(tg, look, pitch);
             verify(tg, look, headLook, maxDist, blockRange);
         }
     }

@@ -106,6 +106,15 @@ public final class VehicleProcessor {
         lastMoveTick = Integer.MIN_VALUE;
     }
 
+    /** Where the ridden vehicle is: as the client last steered it, or where the server moved it. Null when unknown. */
+    public double[] place() {
+        int vid = p.vehicleId();
+        EntityTracker.Tracked t = vid >= 0 ? p.entities().get(vid) : null;
+        if (t == null) return null;
+        if (vid == vehicleId && body != null && p.clientTicks() - lastMoveTick <= 5) return new double[]{lastX, lastY, lastZ};
+        return new double[]{t.x, t.y, t.z};
+    }
+
     /** Returns false to drop the packet (the client is then snapped back to the last legit position). */
     public boolean onMove(ServerboundMoveVehiclePacket mv, VehicleCheck check) {
         Vec3 pos = mv.position();

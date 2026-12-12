@@ -775,6 +775,15 @@ public final class RacPlayer {
         ServerboundMovePlayerPacket move = null;
         Packet<?>[] out = buffered.toArray(new Packet<?>[0]);
         buffered.clear();
+        if (bedrock && vehicleId >= 0 && movement.initialized) {
+            // Geyser sends no position of a passenger: it would still be where it got in
+            double[] at = vehicles.place();
+            if (at != null) {
+                movement.lastX = at[0];
+                movement.lastY = at[1] + 0.2;
+                movement.lastZ = at[2];
+            }
+        }
         try {
             checks.beforeTick();
         } catch (Throwable t) {

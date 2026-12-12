@@ -316,6 +316,14 @@ public final class CombatChecks {
         double base = custom != null ? Math.max(custom.maxReach(), env.creative ? custom.maxCreativeReach() : 0) + custom.hitboxMargin() : entityRange;
         if (env.creative) base = Math.max(base, 5.0);
         double limit = base + rc.num("bedrock-margin", 0.6);
+        boolean riding = p.vehicleId() >= 0;
+        if (riding) {
+            // the seat height, and how far the vehicle went in the time the hit took to get here
+            EntityTracker.Tracked seat = p.entities().get(p.vehicleId());
+            if (seat == null) return;
+            Box was = seat.recentBox(window);
+            limit += 1.0 + Math.hypot(Math.max(0, was.maxX() - was.minX() - seat.width), Math.max(0, was.maxZ() - was.minZ() - seat.width));
+        }
         double feet = p.movement().lastY;
         float bsc = (float) p.compensated().env().scale;
         double[] eyes = {feet + 1.62 * bsc, feet + 1.54 * bsc, feet + Pose.CROUCHING.eye(bsc), feet + Pose.SWIMMING.eye(bsc)};
@@ -325,14 +333,14 @@ public final class CombatChecks {
             p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-hit] %s bedrock %s %s#%d closest=%.4f limit=%.2f window=%dms",
                     p.name, what, e.type, id, closest, limit, window));
         }
-        if (attack && wallHit.active() && closest > 0.5) {
+        if (attack && !riding && wallHit.active() && closest > 0.5) {
             // no line from any eye height to any part of the mob, wherever it was in that time
             if (p.world().hasPending() || anyVisible(pb, eyes)) wallHit.relax(0.25);
             else if (wallHit.buffered(1.0, 3.0, "Bedrock", 1.0, String.format(Locale.ROOT, "Bedrock: hit %s through blocks, %.1f blocks away", e.type, closest))) {
                 if (wallHit.stopsBedrock("Bedrock")) cancelAttacks = true;
             }
         }
-        if (attack && closest > 0.8) {
+        if (attack && !riding && closest > 0.8) { // the look of a passenger turns with the vehicle
             float yaw = p.movement().yaw, pitch = p.movement().pitch;
             // the look of this tick and of the one before: a quick turn of the head is no aura
             double angle = Math.min(angleTo(pb, eyes[0], yaw, pitch), angleTo(pb, eyes[0], lastYaw, lastPitch));

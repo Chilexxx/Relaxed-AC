@@ -34,7 +34,15 @@ public final class LenientMovementCheck extends Check {
     private boolean prevKnown, prevSupported;
     /** The last tick began just above the ground and moved like one in the air: it keeps the drag of the air. */
     private boolean prevAirborne;
+    private final EvenBursts bursts = new EvenBursts();
     private double advantage;
+    private int safeTick, lastSpeedTick = -1000;
+
+    /** A player who is ahead of what their legs allow goes back to where that began, not to their last step. */
+    private boolean keepSafe(TickData t) {
+        return player.bedrock() && safeKnown && advantage > 0.05 && player.clientTicks() - safeTick < 60
+                && Math.hypot(t.x - safeX, t.z - safeZ) < 16 && Math.abs(t.y - safeY) < 8;
+    }
     private double airStartY = Double.NaN;
     private int bedrockSkip;
     /** Bedrock: from the client's own take-off with an elytra until it stands on something or is in water. */
@@ -67,6 +75,10 @@ public final class LenientMovementCheck extends Check {
         if (env.mayfly || env.spectator || env.creative || player.allows(dev.relaxedac.bukkit.perm.Behaviour.FLY)) {
             reset(t);
             return;
+        }
+        if (player.bedrock() && bursts.move(System.nanoTime()) && !allowed("FakeLag")) {
+            flag("FakeLag", 1.5, "Bedrock: all moves keep arriving in equal bursts at equal times");
+            if (config().bool("bedrock-setback", true)) setback();
         }
         double dx = t.x - lastX, dy = t.y - lastY, dz = t.z - lastZ;
         double h = Math.hypot(dx, dz);
@@ -143,11 +155,12 @@ public final class LenientMovementCheck extends Check {
                 noGravityTicks = Math.max(0, noGravityTicks - 1);
             }
         }
-        if (t.onGround && risingAirTicks == 0 && noGravityTicks == 0) {
+        if (t.onGround && risingAirTicks == 0 && noGravityTicks == 0 && !keepSafe(t)) {
             safeX = t.x;
             safeY = t.y;
             safeZ = t.z;
             safeKnown = true;
+            safeTick = player.clientTicks();
         }
         lastDy = dy;
         lastX = t.x;
@@ -281,9 +294,13 @@ public final class LenientMovementCheck extends Check {
             advantage = Math.max(0, advantage - (supported ? 0.005 : 0.001));
         }
         double limit = config().num("bedrock-speed-buffer", 0.3);
+        // caught moments ago: no second run-up
+        boolean again = player.clientTicks() - lastSpeedTick < 200;
+        if (again) limit /= 3;
         if (advantage > limit && !allowed("Speed")) {
             flag("Speed", Math.min(5, advantage * 3), String.format(Locale.ROOT, "Bedrock: %.3f b/t, physics allow %.3f (advantage %.2f blocks)", h, bound, advantage));
-            advantage = limit / 3;
+            advantage = 0;
+            lastSpeedTick = player.clientTicks();
             if (config().bool("bedrock-setback", true)) setback();
         }
         // jump height: from the last block stood on, no higher than this jump strength reaches

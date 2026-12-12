@@ -195,6 +195,11 @@ public final class CortexBridge {
         double[] err = errorsTo(b.centerX(), b.centerY(), b.centerZ());
         double reach = Math.sqrt(b.distanceToSqr(eyeX(), eyeY(), eyeZ()));
         boolean hit = rayHits(b);
+        trace("A %d %d %.4f %.4f %.3f %s", tick(), id, err[0], err[1], reach, hit);
+        if (t.type.equals("end_crystal")) {
+            pc.onCrystalAttack(tick(), id);
+            return;
+        }
         pc.onAttack(tick(), id, (float) err[0], (float) err[1], reach, hit, chargeTicks());
         lastTarget = id;
         lastTargetTick = tick();
@@ -280,6 +285,7 @@ public final class CortexBridge {
             double[] err = errorsTo(b.centerX(), b.centerY(), b.centerZ());
             double dist = Math.max(0.3, Math.sqrt(b.distanceToSqr(eyeX(), eyeY(), eyeZ())));
             double radius = Math.toDegrees(Math.atan(target.width / 2.0 / dist));
+            trace("E %d %d %.4f %.4f %.3f %.3f", tick(), target.id, err[0], err[1], radius, dist);
             pc.onRotation(tick(), m.yaw, m.pitch, flags, target.id, (float) err[0], (float) err[1], (float) radius);
         }
     }

@@ -258,6 +258,35 @@ public final class BadPacketsCheck extends Check {
         return true;
     }
 
+    // the looks of the last 30 s, to tell when a held item use was really clicked
+    private static final int LOOKS = 600;
+    private final float[] lookYaw = new float[LOOKS], lookPitch = new float[LOOKS];
+    private int looks;
+
+    /**
+     * An item use carries the look of the tick it was clicked in, and the movement packet of that tick follows it.
+     * A look from many ticks ago, while the movement of all the ticks since came through, means the use was held back
+     * on its own; lag holds everything. Returns true if it was judged (and flagged) as that.
+     */
+    public boolean heldUse(float useYaw, float usePitch) {
+        for (int back = 3; back <= Math.min(looks, LOOKS); back++) {
+            int i = Math.floorMod(looks - back, LOOKS);
+            if (lookYaw[i] != useYaw || lookPitch[i] != usePitch) continue;
+            violation("DelayPackets", String.format(Locale.ROOT, "item use held back for %.1f s while movement kept coming"
+                    + " (lag delays both)", (back - 1) / 20.0));
+            return true;
+        }
+        return false;
+    }
+
+    /** End of every client tick, after {@link #heldUse}. */
+    public void look(float yaw, float pitch) {
+        int i = looks % LOOKS;
+        lookYaw[i] = yaw;
+        lookPitch[i] = pitch;
+        if (++looks >= 2 * LOOKS) looks -= LOOKS;
+    }
+
     private void remember(TickData t) {
         if (t.hasPos) {
             sentX = t.x;
@@ -325,10 +354,18 @@ public final class BadPacketsCheck extends Check {
     // other invariants
     // ------------------------------------------------------------------------------------------
 
-    /** Predicted block actions carry a strictly increasing sequence number (per client level). */
+    /**
+     * Predicted block actions carry a strictly increasing sequence number (per client level), given out as they are
+     * sent. The connection keeps every packet in order, so lag makes them late but never swaps two of them: an older
+     * number after a newer one means the client itself held the older click back.
+     */
     public void sequence(int seq, String what) {
         if (seq <= 0) return; // ABORT and other unpredicted actions use 0
-        if (judged() && seq <= lastSequence) violation("Sequence", what + " sequence " + seq + " after " + lastSequence);
+        if (judged() && seq <= lastSequence) {
+            if (seq == lastSequence) violation("Sequence", what + " sequence " + seq + " sent twice");
+            else violation("DelayPackets", what + " held back: click " + seq + " arrived after click " + lastSequence
+                    + " (lag keeps clicks in order)");
+        }
         lastSequence = Math.max(lastSequence, seq);
     }
 

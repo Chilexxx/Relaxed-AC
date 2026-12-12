@@ -93,7 +93,8 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             case "debug" -> {
                 RacPlayer rp = target(s, a);
                 if (rp == null) return true;
-                s.sendMessage(P + rp.movement().describe());
+                s.sendMessage(P + "§f" + rp.name + "§7: " + rp.movement().describePlain());
+                if (!(s instanceof Player)) s.sendMessage("§8" + rp.movement().describe()); // console only: for developers
             }
             case "perf" -> perf(s);
             case "calibration" -> {
@@ -158,10 +159,10 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 return plugin.history().history(uuid, d, null, 0, 15).thenAccept(rows -> {
                     s.sendMessage(P + "§f" + a[1] + " §7- last " + d + " days, newest first:");
                     for (var r : rows) {
-                        s.sendMessage(String.format(Locale.ROOT, "§8%s §7[%s] §f%s§7/%s §8x%d %s §8VL %.1f | §7%s §8| %s",
+                        s.sendMessage(String.format(Locale.ROOT, "§8%s §7[%s] §f%s§7/%s §8x%d %s §8| §7%s %s",
                                 TIME.format(Instant.ofEpochMilli(r.time())), r.server(), r.check(), r.type(), r.merged(),
-                                dev.relaxedac.common.style.Certainty.label(r.check(), r.type(), r.vl()), r.vl(),
-                                r.details(), r.client() == null || r.client().isEmpty() ? "" : "§3" + r.client()));
+                                dev.relaxedac.common.style.Certainty.label(r.check(), r.type(), r.vl()),
+                                dev.relaxedac.common.style.PlainReason.of(r.check(), r.type(), r.details()), r.client() == null || r.client().isEmpty() ? "" : "§3" + r.client()));
                     }
                 });
             }).exceptionally(t -> {

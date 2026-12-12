@@ -97,7 +97,7 @@ public final class HistoryMenus {
                 total += c.flags();
                 if (slot >= 45) break;
                 m.set(slot++, Menu.item(icon(c.check()), "§f" + cap(c.check()) + " §8x" + c.flags(),
-                        "§7Highest VL: §f" + String.format(Locale.ROOT, "%.1f", c.maxVl()),
+                        "§7Highest: " + dev.relaxedac.common.style.Certainty.label(c.check(), "", c.maxVl()),
                         "§7Last flag: §f" + ago(c.lastTime()),
                         "", "§eClick for the timeline"), e -> openTimeline(viewer, uuid, name, days, c.check(), 0));
             }
@@ -123,16 +123,18 @@ public final class HistoryMenus {
             for (int i = 0; i < Math.min(PAGE, rows.size()); i++) {
                 FlagStore.Row r = rows.get(i);
                 List<String> lore = new ArrayList<>();
-                lore.add("§7When: §f" + TIME.format(Instant.ofEpochMilli(r.time())) + " §8(" + ago(r.time()) + ")");
-                lore.add("§7Zone: §f" + r.server());
-                lore.add("§7VL: §f" + String.format(Locale.ROOT, "%.1f", r.vl()) + (r.merged() > 1 ? " §8(x" + r.merged() + " in 3s)" : ""));
-                lore.add("§7Ping: §f" + r.ping() + "ms");
-                lore.add("§7Client: " + clientColor(r.client()) + (r.client() == null || r.client().isEmpty() ? "unknown" : r.client()));
+                // one plain sentence and how sure it is; the numbers behind it are in flags.log
+                lore.addAll(Menu.wrap("§f", dev.relaxedac.common.style.PlainReason.of(r.check(), r.type(), r.details()), 40));
+                lore.add("");
+                lore.add("§7Sure: " + dev.relaxedac.common.style.Certainty.label(r.check(), r.type(), r.vl()));
+                lore.add("§7When: §f" + ago(r.time()) + " §8(" + TIME.format(Instant.ofEpochMilli(r.time())) + ")");
+                lore.add("§7Ping: §f" + r.ping() + "ms" + (r.server() == null || r.server().isEmpty() ? "" : " §7on §f" + r.server()));
+                if (r.client() != null && !r.client().isEmpty() && !r.client().equals("unknown")) lore.add("§7Client: " + clientColor(r.client()) + r.client());
                 if (r.clientScore() > 0) lore.add("§7ClientGuard score: §f" + r.clientScore());
                 if (r.bedrock()) lore.add("§2Bedrock player");
-                lore.addAll(Menu.wrap("§8", r.details(), 40));
                 m.set(i, Menu.item(r.details() != null && r.details().startsWith("[calibrating]") ? Material.GRAY_DYE : icon(r.check()),
-                        "§f" + cap(r.check()) + " §7(" + r.type() + ")", lore));
+                        "§f" + (r.check().equalsIgnoreCase("cortex") ? r.type() : cap(r.check()) + " §7(" + r.type() + ")")
+                                + (r.merged() > 1 ? " §8x" + r.merged() : ""), lore));
             }
             if (rows.isEmpty()) m.set(22, Menu.item(Material.LIME_DYE, "§aNo flags in this period"));
             nav(m, viewer, page, rows.size() > PAGE, days, (d, pg) -> openTimeline(viewer, uuid, name, d, check, pg));

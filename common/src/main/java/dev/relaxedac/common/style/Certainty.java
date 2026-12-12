@@ -43,6 +43,10 @@ public final class Certainty {
             case "NoReminder", "PingSpoof", "Blink", "TickEnd", "Input" -> {
                 return 0.10;
             }
+            // packets in an order no connection can produce
+            case "DelayPackets" -> {
+                return 0.95;
+            }
             default -> {
             }
         }

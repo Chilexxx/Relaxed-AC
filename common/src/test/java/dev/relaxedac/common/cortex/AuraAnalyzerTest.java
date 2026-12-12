@@ -266,4 +266,71 @@ class AuraAnalyzerTest {
         assertTrue(AuraAnalyzer.keyAngle(1 | 4) == -45);
         assertTrue(Double.isNaN(AuraAnalyzer.keyAngle(4 | 8)));
     }
+
+    /** Fights with smooth strafing turns in whole mouse counts; {@code noRepeat}: an equal step is moved by a count. */
+    private static PlayerCortex turns(boolean noRepeat, long seed, int ticks) {
+        PlayerCortex p = new CortexEngine(new CortexConfig(), 1, () -> 1_765_000_000_000L).newPlayer(new java.util.UUID(5, seed));
+        java.util.Random r = new java.util.Random(seed);
+        double step = 1.2 * Math.pow(0.6 * 0.5 + 0.2, 3);
+        long yaw = 0, pitch = 0, last = 0;
+        for (int t = 1; t <= ticks; t++) {
+            boolean fight = t > 2000;
+            double speed = 22 * Math.sin(t / 9.0 + Math.sin(t / 50.0)) + r.nextGaussian() * 1.2;
+            long dy = Math.round(speed), dp = Math.round(r.nextGaussian() * 3);
+            if (noRepeat && fight && dy == last) dy += dy > 0 ? -1 : 1;
+            last = dy;
+            yaw += dy;
+            if (Math.abs((pitch + dp) * step) > 60) dp = -dp;
+            pitch += dp;
+            if (fight) p.onRotation(t, (float) (yaw * step), (float) (pitch * step), 0, 7, 4f, 2f, 8f);
+            else p.onRotation(t, (float) (yaw * step), (float) (pitch * step), 0);
+            if (fight && t % (9 + r.nextInt(5)) == 0) p.onAttack(t, 7, 4f, 2f, 2.5, true);
+        }
+        return p;
+    }
+
+    @Test
+    void neverRepeatingAStepIsFlagged() {
+        PlayerCortex p = turns(true, 4, 8000);
+        System.out.println("[aura] no repeats: " + p.explain(Detector.KILL_AURA));
+        assertTrue(flagged(p));
+    }
+
+    @Test
+    void handWithRepeatsIsNotFlagged() {
+        for (int seed = 1; seed <= 8; seed++) {
+            PlayerCortex p = turns(false, seed, 30_000);
+            System.out.println("[aura] hand: " + p.explain(Detector.KILL_AURA));
+            assertFalse(flagged(p));
+        }
+    }
+
+    /** Place on obsidian, look up at the crystal and hit it: in one jump, or over three ticks like a fast hand. */
+    private static PlayerCortex crystals(boolean jump, long seed) {
+        PlayerCortex p = new CortexEngine(new CortexConfig(), 1, () -> 1_765_000_000_000L).newPlayer(new UUID(6, seed));
+        Random r = new Random(seed);
+        float pitch = 40;
+        long t = 0;
+        for (int n = 0; n < 60; n++) {
+            float up = 8 + r.nextFloat() * 10;
+            double[] path = jump ? new double[]{0, 1, 0, 0} : new double[]{0.15 + r.nextDouble() * 0.1, 0.5, 0.2, 0.05};
+            for (int k = 0; k < 4; k++) {
+                p.onRotation(++t, 0, pitch -= (float) (up * path[k]), 0);
+                if (k == 1) p.onCrystalAttack(t, 100 + n);
+            }
+            for (int k = 0; k < 6; k++) p.onRotation(++t, 0, pitch += (40 - pitch) / 3, 0);
+            for (int k = r.nextInt(6); k >= 0; k--) p.onRotation(++t, 0, pitch, 0);
+        }
+        return p;
+    }
+
+    @Test
+    void crystalAuraHasItsOwnName() {
+        PlayerCortex p = crystals(true, 1);
+        System.out.println("[aura] crystal: " + p.explain(Detector.CRYSTAL_AURA));
+        java.util.List<Finding> f = p.drainFindings();
+        assertTrue(f.stream().anyMatch(x -> x.type().equals("CrystalAura")));
+        assertFalse(f.stream().anyMatch(x -> x.detector() == Detector.KILL_AURA));
+        for (int seed = 1; seed <= 5; seed++) assertTrue(crystals(false, seed).drainFindings().isEmpty());
+    }
 }

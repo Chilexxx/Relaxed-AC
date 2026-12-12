@@ -27,6 +27,12 @@ public record AlertEvent(UUID player, String name, String zone, boolean fromProx
         return AlertFormat.alert(zone, name, bedrock, check, type, category, vl, maxVl, count, details, ping, punished);
     }
 
+    /** The line staff see: what happened in one plain sentence (the technical details are in alerts.log). */
+    public String staffLine() {
+        return AlertFormat.alert(zone, name, bedrock, check, type, category, vl, maxVl, count,
+                dev.relaxedac.common.style.PlainReason.of(check, type, details), ping, punished);
+    }
+
     /** Plain line for alerts.log (no colors, no severity bar, with the UUID). */
     public String plain() {
         String s = AlertFormat.strip(line());

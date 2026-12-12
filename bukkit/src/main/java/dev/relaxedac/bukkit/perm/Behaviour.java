@@ -87,7 +87,7 @@ public enum Behaviour {
                 case "Xray" -> XRAY;
                 case "AutoClicker" -> AUTOCLICKER;
                 case "Aim" -> AIM;
-                case "KillAura" -> KILLAURA;
+                case "KillAura", "CrystalAura" -> KILLAURA;
                 case "AutoFish" -> AUTOFISH;
                 case "EdgeJump" -> EDGEJUMP;
                 case "Freecam" -> FREECAM;

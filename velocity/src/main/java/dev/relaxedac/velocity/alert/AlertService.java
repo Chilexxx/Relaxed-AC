@@ -99,7 +99,7 @@ public final class AlertService {
     }
 
     private void display(AlertEvent e, RelaxedConfig cfg) {
-        String line = e.line();
+        String line = e.staffLine();
         if (cfg.alerts().console() && !consoleMuted) proxy.getConsoleCommandSource().sendMessage(Text.legacy(line));
         boolean toStaff = e.fromProxy() ? cfg.alerts().proxyChecksToStaff() : cfg.alerts().relay();
         if (!toStaff) return;
@@ -123,11 +123,11 @@ public final class AlertService {
                 .append(s).append("7Zone: ").append(s).append("f").append(e.zone()).append('\n')
                 .append(s).append("7Check: ").append(AlertFormat.categoryColor(e.category())).append(e.check())
                 .append(e.type().isEmpty() ? "" : s + "7 (" + e.type() + ")").append('\n')
-                .append(s).append("7VL: ").append(s).append("f").append(Text.fmt(e.vl()))
+                .append(s).append("7Sure: ").append(dev.relaxedac.common.style.Certainty.label(e.check(), e.type(), e.vl()))
                 .append(s).append("8 │ ").append(s).append("7Count: ").append(s).append("f").append(e.count()).append('\n')
                 .append(s).append("7Ping: ").append(AlertFormat.pingColor(e.ping())).append(e.ping()).append("ms").append('\n')
                 .append(s).append("7Client: ").append(s).append("f").append(Text.clean(brand, 40)).append('\n');
-        if (!e.details().isEmpty()) hover.append(s).append("7Details: ").append(s).append("f").append(e.details()).append('\n');
+        if (!e.details().isEmpty()) hover.append(s).append("7What: ").append(s).append("f").append(dev.relaxedac.common.style.PlainReason.of(e.check(), e.type(), e.details())).append('\n');
         hover.append(s).append("7Time: ").append(s).append("f").append(CLOCK.format(Instant.ofEpochMilli(e.time())));
 
         ClickEvent<?> click;

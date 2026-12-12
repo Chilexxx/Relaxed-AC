@@ -9,7 +9,8 @@ public enum Detector {
     BOT("Bot"),
     EDGE_JUMP("EdgeJump"),
     FREECAM("Freecam"),
-    KILL_AURA("KillAura");
+    KILL_AURA("KillAura"),
+    CRYSTAL_AURA("CrystalAura");
 
     public static final int COUNT = values().length;
     private static final Detector[] VALUES = values();

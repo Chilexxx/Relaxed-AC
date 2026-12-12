@@ -28,6 +28,8 @@ public final class CortexConfig implements Cloneable {
     public boolean edgeJumpEnabled = true;
     public boolean freecamEnabled = true;
     public boolean killAuraEnabled = true;
+    /** The same turn tests on end crystals only, counted apart from fights with players and mobs. */
+    public boolean crystalAuraEnabled = true;
 
     /** A detector may only flag when its (anytime-valid) p-value is at or below this. */
     public double flagP = 1e-6;
@@ -57,6 +59,7 @@ public final class CortexConfig implements Cloneable {
     public double vlEdgeJump = 5;
     public double vlFreecam = 5;
     public double vlKillAura = 5;
+    public double vlCrystalAura = 5;
 
     // ---------------------------------------------------------------- x-ray
     /** Alternative locations per session (N). p resolution is 1/(N+1). */
@@ -212,6 +215,27 @@ public final class CortexConfig implements Cloneable {
     public int auraMoveFixMinHits = 6;
     /** Move-fix windows are judged only this many ticks after an attack. */
     public int auraMoveFixCombatTicks = 60;
+    /**
+     * No repeats: windows of this many pairs of turns in a row that are at most one mouse count apart, with none
+     * exactly equal. For a hand the pairs are equal 1 in 3 times or more (recorded: about half), so a window passes
+     * with at most 0.67^10 = 2%.
+     */
+    public int auraRepeatWindow = 10;
+    public double auraRepeatMinDeg = 1.25;
+    public int auraRepeatMinCounts = 6;
+    public double auraRepeatNullRate = 0.05;
+    public int auraRepeatMinTrials = 5;
+    public int auraRepeatMinHits = 5;
+    /**
+     * Crystals: of the hits with a turn of at least this many degrees in the ticks around them, the share where all
+     * of it happens in one tick, out of a still view and back into a still view (each at most 5% of it). Recorded:
+     * a crystal aura 34 of 51, the player's own mouse in fights 0 of 42.
+     */
+    public double crystalJumpMinDeg = 5;
+    public double crystalJumpStillShare = 0.05;
+    public double crystalJumpNullRate = 0.15;
+    public int crystalJumpMinTrials = 8;
+    public int crystalJumpMinHits = 7;
 
     // ---------------------------------------------------------------- auto fish
     /**
@@ -369,6 +393,7 @@ public final class CortexConfig implements Cloneable {
             case EDGE_JUMP -> edgeJumpEnabled;
             case FREECAM -> freecamEnabled;
             case KILL_AURA -> killAuraEnabled;
+            case CRYSTAL_AURA -> crystalAuraEnabled;
         };
     }
 
@@ -382,6 +407,7 @@ public final class CortexConfig implements Cloneable {
             case EDGE_JUMP -> vlEdgeJump;
             case FREECAM -> vlFreecam;
             case KILL_AURA -> vlKillAura;
+            case CRYSTAL_AURA -> vlCrystalAura;
         };
     }
 

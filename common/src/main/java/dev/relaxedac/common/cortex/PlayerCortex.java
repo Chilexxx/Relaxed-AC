@@ -37,7 +37,7 @@ public final class PlayerCortex {
     private final BotAnalyzer bot;
     private final EdgeJumpAnalyzer edge;
     private final FreecamAnalyzer freecam;
-    private final AuraAnalyzer aura;
+    private final AuraAnalyzer aura, crystal;
     private int keys;
     private final Analyzer[] analyzers = new Analyzer[Detector.COUNT];
     private final double[] pCache = new double[Detector.COUNT];
@@ -59,8 +59,9 @@ public final class PlayerCortex {
         this.bot = new BotAnalyzer(this, rotation);
         this.edge = new EdgeJumpAnalyzer(this);
         this.freecam = new FreecamAnalyzer(this);
-        this.aura = new AuraAnalyzer(this, rotation);
-        for (Analyzer a : List.of(xray, clicks, aim, fish, bot, edge, freecam, aura)) analyzers[a.detector().ordinal()] = a;
+        this.aura = new AuraAnalyzer(this, rotation, false);
+        this.crystal = new AuraAnalyzer(this, rotation, true);
+        for (Analyzer a : List.of(xray, clicks, aim, fish, bot, edge, freecam, aura, crystal)) analyzers[a.detector().ordinal()] = a;
         Arrays.fill(pCache, 1.0);
         refreshAll();
     }
@@ -115,6 +116,7 @@ public final class PlayerCortex {
             if (cfg.aimEnabled) aim.onTick(clientTick, flags, targetId, yawError, pitchError, hitboxRadius);
             if (cfg.botEnabled) bot.onTick(clientTick, flags, targetId >= 0);
             if (cfg.killAuraEnabled) aura.onTick(clientTick, flags, keys);
+            if (cfg.crystalAuraEnabled) crystal.onTick(clientTick, flags, keys);
             if (cfg.edgeJumpEnabled) edge.onRotation(clientTick, (flags & (FORCED | VEHICLE)) != 0 ? Float.NaN : yaw,
                     (flags & VEHICLE) != 0 ? -1 : rotation.offGridState(cfg));
         }
@@ -129,6 +131,7 @@ public final class PlayerCortex {
         CortexConfig cfg = engine.config();
         if (!cfg.enabled || bedrock) return;
         if (cfg.killAuraEnabled) aura.onSwing(clientTick);
+        if (cfg.crystalAuraEnabled) crystal.onSwing(clientTick);
         if (cfg.autoClickerEnabled) clicks.onSwing(clientTick);
     }
 
@@ -145,6 +148,15 @@ public final class PlayerCortex {
         onAttack(clientTick, targetId, yawError, pitchError, reach, hitboxHit, 0);
     }
 
+    /** A hit on an end crystal: judged on its own, not as a fight (every crystal is a new target that never moves). */
+    public void onCrystalAttack(long clientTick, int targetId) {
+        CortexConfig cfg = engine.config();
+        if (!cfg.enabled || bedrock) return;
+        aura.disengage();
+        if (cfg.crystalAuraEnabled) crystal.onAttack(clientTick, targetId, 0);
+        if (cfg.autoClickerEnabled) clicks.onAttack(clientTick);
+    }
+
     /**
      * An entity attack, with the attack cooldown of the held item.
      *
@@ -156,6 +168,7 @@ public final class PlayerCortex {
         CortexConfig cfg = engine.config();
         if (!cfg.enabled || bedrock) return;
         if (cfg.killAuraEnabled) aura.onAttack(clientTick, targetId, chargeTicks);
+        crystal.disengage();
         if (cfg.autoClickerEnabled) clicks.onAttack(clientTick);
         if (!cfg.aimEnabled) return;
         aim.onAttack(clientTick, targetId, yawError, pitchError, hitboxHit);
@@ -391,7 +404,7 @@ public final class PlayerCortex {
             double v = profile.vl[d.ordinal()];
             if (v > 0) vls.put(d.vlKey(), v);
         }
-        double combatP = Math.min(1, 3 * Math.min(pCache[Detector.AUTO_CLICKER.ordinal()],
+        double combatP = Math.min(1, 4 * Math.min(Math.min(pCache[Detector.AUTO_CLICKER.ordinal()], pCache[Detector.CRYSTAL_AURA.ordinal()]),
                 Math.min(pCache[Detector.AIM.ordinal()], pCache[Detector.KILL_AURA.ordinal()])));
         double combat = Math.max(CortexStats.evidence(combatP, 30), profile.externalCombatScore);
         return new NetProfile(suspicion(), vls, profile.xrayFisherSum, profile.xrayTrials, combat);

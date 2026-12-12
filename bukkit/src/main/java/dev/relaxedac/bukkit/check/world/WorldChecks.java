@@ -644,10 +644,11 @@ public final class WorldChecks {
         float yaw = p.movement().yaw, pitch = p.movement().pitch;
         if (t.hasUseRotation && p.strictMovement()) {
             if (Math.abs(t.useYaw - yaw) > 1.0E-4F || Math.abs(t.usePitch - pitch) > 1.0E-4F) {
-                p.checks().badPackets.impossible("Rotation", String.format(Locale.ROOT,
+                if (!p.checks().badPackets.heldUse(t.useYaw, t.usePitch)) p.checks().badPackets.impossible("Rotation", String.format(Locale.ROOT,
                         "item used facing %.2f/%.2f while looking %.2f/%.2f", t.useYaw, t.usePitch, yaw, pitch));
             }
         }
+        p.checks().badPackets.look(yaw, pitch);
         float headYaw = prevYaw;
         prevYaw = yaw;
         if (targets.isEmpty() || !eyeKnown) return;

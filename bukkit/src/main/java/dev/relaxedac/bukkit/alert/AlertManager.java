@@ -168,10 +168,9 @@ public final class AlertManager {
         hover.append(S).append("f").append(f.name()).append(S).append("7 \u00b7 ").append(cap(f.check())).append(" (").append(f.type()).append(")");
         if (server != null && !server.isEmpty()) hover.append(S).append("8 on ").append(server);
         hover.append('\n');
-        if (f.details() != null && !f.details().isEmpty()) hover.append(S).append("7").append(f.details()).append('\n');
-        hover.append(S).append("7Sure it is a cheat: ").append(dev.relaxedac.common.style.Certainty.label(f.check(), f.type(), f.vl())).append('\n');
-        hover.append(S).append("7VL ").append(S).append("f").append(String.format(java.util.Locale.ROOT, "%.1f", f.vl()));
-        hover.append(S).append("7  Ping ").append(AlertFormat.pingColor(f.ping())).append(f.ping()).append("ms\n");
+        hover.append(S).append("f").append(dev.relaxedac.common.style.PlainReason.of(f.check(), f.type(), f.details())).append('\n');
+        hover.append(S).append("7Sure: ").append(dev.relaxedac.common.style.Certainty.label(f.check(), f.type(), f.vl())).append('\n');
+        hover.append(S).append("7Ping: ").append(AlertFormat.pingColor(f.ping())).append(f.ping()).append("ms\n");
         if (f.client() != null && !f.client().isEmpty()) hover.append(S).append("7Client: ").append(S).append("3").append(f.client()).append('\n');
         if (f.bedrock()) hover.append(S).append("2Bedrock player\n");
         hover.append(S).append("eClick: /rac info ").append(f.name());

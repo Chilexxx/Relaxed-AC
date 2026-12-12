@@ -1104,7 +1104,16 @@ public final class MovementProcessor {
         p.setback(legit.x, legit.y, legit.z, yaw, pitch);
     }
 
-    /** Debug line for /rac debug. */
+    /** /rac debug in plain words: does the last move match the game's own rules, and how far is it off? */
+    public String describePlain() {
+        double cm = lastOffset * 100;
+        String verdict = cm < 0.1 ? "§aMoves exactly like the normal game"
+                : cm < 3 ? String.format(Locale.ROOT, "§eLast move was %.1f cm off the normal game", cm)
+                : String.format(Locale.ROOT, "§cLast move was %.0f cm off the normal game", cm);
+        return verdict + (body.onGround ? " §7(on the ground)" : " §7(in the air)");
+    }
+
+    /** Technical line for /rac debug. */
     public String describe() {
         return String.format(Locale.ROOT, "offset=%.6f cand=%s ground=%s pose=%s v=%s avg=%.1fus",
                 lastOffset, lastCandidate, body.onGround, body.pose, body.delta,

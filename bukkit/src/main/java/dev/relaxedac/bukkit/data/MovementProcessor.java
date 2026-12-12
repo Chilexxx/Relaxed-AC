@@ -775,6 +775,8 @@ public final class MovementProcessor {
                     pJump = kJump;
                     pShift = kShift;
                     from.delta = Vec3d.ZERO;
+                    from.onGround = false; // a teleport leaves the client as it was: in the air for one more tick
+                    from.noJumpDelay = 0;
                     setback(from); // where it jumped off
                     out.dropMove = d.hasMove;
                     return out;
@@ -973,6 +975,11 @@ public final class MovementProcessor {
             if ((mask & 2) != 0) in.usingItem = !in.usingItem;
             if ((mask & 4) != 0) in.attackSlowdown = true;
             if ((mask & 16) != 0) in.riptide = false;
+        }
+        if ((mask & 1) != 0 && in.flying != b.flying && Compensated.changesFlying(uncertain)) {
+            // the client's own flying is what the server just made it, not a key it pressed
+            if (in == base) in = base.clone();
+            in.flying = b.flying;
         }
         CollisionWorld w = (mask & 8) != 0 ? p.optimisticCollisionWorld() : p.collisionWorld();
         w.touchedUncertain = false;

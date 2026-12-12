@@ -118,6 +118,12 @@ public final class Compensated {
         return e;
     }
 
+    /** Whether the server may have switched flying on or off in this tick. */
+    public static boolean changesFlying(List<Change> uncertain) {
+        for (Change c : uncertain) if (c.body != null && !c.bodyConsumed && c.label.equals("abilities")) return true;
+        return false;
+    }
+
     public static boolean hasBody(List<Change> uncertain) {
         for (Change c : uncertain) if (c.body != null && !c.bodyConsumed) return true;
         return false;

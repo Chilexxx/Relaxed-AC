@@ -7,21 +7,31 @@ A prediction-based anticheat for **Minecraft 26.x** with an adaptive pattern eng
 | Paper / Spigot / Purpur / Folia (26.x) | `RelaxedAC-Bukkit-<version>.jar` |
 | Velocity 3.4+/4.x proxy | `RelaxedAC-Velocity-<version>.jar` |
 
-> 🚧 **Work in progress.** This README is filled in as each system lands. See *Status* below.
+> **Beta.** RelaxedAC works and can be downloaded, but it has been tested on a small test server, not yet on a busy one. See [Status](#status).
 
-## Design goals
+## Install
+
+1. Download the jar from the [Releases page](https://github.com/Chilexxx/Relaxed-AC/releases).
+2. Put `RelaxedAC-Bukkit-<version>.jar` in the `plugins` folder of your server and restart it.
+3. Use `/rac settings` in game to choose how strict it is.
+
+Only for networks: put `RelaxedAC-Velocity-<version>.jar` in the `plugins` folder of the Velocity proxy too, and follow [Network setup](#network-setup-velocity).
+
+It does not ban anybody on its own. Watch the alerts for a while before you let it punish players.
+
+## Features
 
 - **Prediction engine.** Vanilla 26.x physics are re-implemented and every movement the client sends is checked against all inputs a legitimate client could have pressed. This covers walking, sprinting, sneaking, swimming, lava, elytra, knockback, cobwebs, bubble columns, climbing and vehicles: boats, horses, camels, pigs, striders and minecarts.
 - **Asynchronous, multithreaded.** Movement and combat checks run on each player's Netty thread. Heavy analysis runs on a separate worker pool, and the main thread does almost nothing.
 - **Per-player world replica.** Built from the chunk and block packets each player actually receives, so ghost blocks and fake blocks cause no false flags. Chunks are kept the way the client keeps them (same storage, same rules for when a chunk is dropped), so the replica has terrain exactly when the client has it, also right after a teleport far away and back. Blocks the player places are in the replica from the click on, as on the client, so the movement of that very tick already stands on them.
 - **Lag compensation.** Ping/pong transactions mark exactly when the client received knockback, teleports, block changes, abilities, effects, attributes and entity positions.
-- **Bedrock-aware.** Geyser/Floodgate players are detected and every check has a Bedrock policy, so Bedrock players aren't false-flagged.
+- **Bedrock-aware.** Geyser/Floodgate players are detected and judged by rules of their own, because the exact Java rules do not fit their game.
 - **Cortex adaptive engine.** Statistical pattern detection for x-ray (counterfactual tunnel replay test), autoclickers and aim. Staff feedback trains the model online.
 - **Network-aware.** The Velocity module relays alerts across every zone and keeps player profiles across server switches, so hopping servers doesn't reset violation levels. It also adds proxy-level checks.
 
 ## Build it yourself
 
-Relaxed AC is installed by building it from source. You need:
+Only needed if you want to change the code. You need:
 
 - **JDK 25** (for example [Adoptium Temurin 25](https://adoptium.net/temurin/releases/?version=25)).
 - **Internet on the first build.** Gradle downloads the official Minecraft 26.2 server jar from Mojang, plus the Spigot and Velocity APIs, to compile against. Nothing from Mojang ends up in the jars.
@@ -90,20 +100,22 @@ shows what a player is currently allowed.
 - **Packet floods** are cut off before they cost the server anything: `flood-guard` in `config.yml` (default 1500 packets a second for 3 seconds, or 8x that in a single second) closes the connection. Paper and most proxies have their own limiter in front of this; the guard is there for setups that have none.
 - **Heuristics (Cortex)** look for patterns a human practically never produces: x-ray mining paths, autoclicker timing, aimbot rotations, auto-fishing, pathing and mining bots such as Baritone (yaw that twitches every tick while the pitch never moves, digs that start exactly on a block or face centre, re-aims that take a single tick, rotation or key sequences that repeat tick for tick, a lever or button pressed on a fixed timer), scaffolds that aim and click like a player (a bridge built at walking pace without sneaking where every block is the only click made, a tower clicked on the same tick of every jump), edge-jump parkour, freecam interactions and fake-lag rhythms. They calibrate to each server for 48 hours (logging what they *would* flag), only flag on overwhelming statistical evidence, and never punish on their own by default.
 - **It flags; it does not punish.** A flag alerts staff, goes into the history, and the cheated action is undone (set back or cancelled). Nothing bans automatically, anywhere: bans are a staff decision (`/racn ban`). The only automatic removals are kicks: a blocklisted client brand on the proxy (`action: kick`, can be set to `alert`) and a packet flood. `punish-commands` exist for servers that want their own kick or notification command at a violation level, and are off by default.
-- **Bedrock (Geyser/Floodgate)** and clients joining through a protocol translator (ViaVersion on the backend or proxy) get lenient envelope checks instead of 1:1 prediction, so they are not false-flagged.
+- **Bedrock (Geyser/Floodgate)** and clients joining through a protocol translator (ViaVersion on the backend or proxy) get lenient envelope checks instead of 1:1 prediction, to avoid false flags.
 - **ClientGuard** (optional): when installed, every flag records which client the player was using at that moment (Vanilla, modded, or a recognised cheat client).
 
 ## Status
 
-Under active development and testing. Current state:
+**Beta.** Developed and tested on Minecraft 26.2.
 
-- [x] Packet layer, per-player world replica, latency compensation
-- [x] 1:1 player prediction engine, vehicle prediction engine (boats, horses, camels, pigs, striders, happy ghast, nautilus)
-- [x] Combat, world/interaction, inventory/GUI and packet-rule checks
-- [x] Cortex heuristics with auto-calibration
-- [x] Velocity network module, flag history database, history and settings GUIs
-- [x] Paper, Spigot and Folia load and run; legit bot suite (10 scenarios incl. Bedrock): no false flags
-- [ ] Validation with the real 26.2 client and real cheat clients (Meteor, Wurst)
+Tested:
+- Normal play and common cheats (such as scaffold, kill aura, reach, spider and fly), in game with real Java and Bedrock clients and with test bots
+- Loading and running on Paper, Spigot and Folia
+
+Not tested yet:
+- A busy server with many real players
+- Every cheat client and every setting they have
+
+Found a false flag or a cheat that gets through? Open an [issue](https://github.com/Chilexxx/Relaxed-AC/issues) with the alert text and what the player was doing.
 
 ## License
 

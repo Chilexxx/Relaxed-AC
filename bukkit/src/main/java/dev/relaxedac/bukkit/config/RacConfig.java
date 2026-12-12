@@ -35,6 +35,28 @@ public final class RacConfig {
         }
     }
 
+    /** How strict the anticheat is with Bedrock players, on top of each check's own policy. */
+    public enum BedrockStrictness {
+        OFF, CAREFUL, NORMAL, STRICT;
+
+        public static BedrockStrictness of(String s) {
+            try {
+                return valueOf(String.valueOf(s).toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                return NORMAL;
+            }
+        }
+    }
+
+    /** Wider limits for {@link BedrockStrictness#CAREFUL}; a value set by hand in the check wins. */
+    private static final Map<String, Map<String, Object>> CAREFUL = Map.of(
+            "reach", Map.of("bedrock-margin", 1.0, "bedrock-buffer", 4.0),
+            "envelope", Map.of("bedrock-speed-margin", 1.1, "bedrock-speed-buffer", 0.8, "bedrock-jump-slack", 0.3),
+            "timer", Map.of("bedrock-catch-up-ticks", 200.0),
+            "nuker", Map.of("bedrock-blocks", 5),
+            "multiaura", Map.of("bedrock-targets", 4),
+            "fastbreak", Map.of("bedrock-min-progress", 0.6));
+
     private static final CheckConfig DEFAULT = new CheckConfig(true, 0, 100, List.of(), 6, 0,
             BedrockPolicy.OFF, 0, Map.of());
 
@@ -54,7 +76,20 @@ public final class RacConfig {
     public final int floodSeconds;
     public final boolean cortexEnabled;
     public final List<String> exemptWorlds;
+    public final BedrockStrictness bedrockStrictness;
+    /** Whether what a Bedrock player does wrong is undone (or only reported). */
+    public final boolean bedrockStop;
     private final Map<String, CheckConfig> checks = new HashMap<>();
+
+    /** VL from which staff see a flag of this check. */
+    public double alertVl(CheckConfig c, boolean bedrock) {
+        if (!bedrock) return c.alertVl();
+        return switch (bedrockStrictness) {
+            case CAREFUL -> c.alertVl() + 3;
+            case STRICT -> 0;
+            default -> c.alertVl();
+        };
+    }
 
     public RacConfig(FileConfiguration c) {
         serverName = c.getString("server-name", "server");
@@ -72,6 +107,8 @@ public final class RacConfig {
         floodSeconds = Math.max(1, c.getInt("flood-guard.seconds", 3));
         cortexEnabled = c.getBoolean("cortex.enabled", true);
         exemptWorlds = c.getStringList("exempt-worlds");
+        bedrockStrictness = BedrockStrictness.of(c.getString("bedrock.strictness", "normal"));
+        bedrockStop = c.getBoolean("bedrock.stop-cheats", true);
         ConfigurationSection cs = c.getConfigurationSection("checks");
         if (cs != null) {
             for (String name : cs.getKeys(false)) {
@@ -85,6 +122,9 @@ public final class RacConfig {
                 } catch (IllegalArgumentException e) {
                     bp = BedrockPolicy.OFF;
                 }
+                if (bedrockStrictness == BedrockStrictness.OFF) bp = BedrockPolicy.OFF;
+                if (bedrockStrictness == BedrockStrictness.CAREFUL) CAREFUL.getOrDefault(name.toLowerCase(Locale.ROOT), Map.of()).forEach(extra::putIfAbsent);
+                if (!bedrockStop) extra.put("bedrock-setback", false);
                 checks.put(name.toLowerCase(Locale.ROOT), new CheckConfig(
                         s.getBoolean("enabled", true),
                         s.getDouble("setback-vl", 0),

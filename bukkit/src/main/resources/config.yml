@@ -97,6 +97,11 @@ cortex:
   calibration-hours: 48
   # tuning:                # advanced Cortex knobs, see CORTEX.md (flagP, minConfidence, ...)
 
+# Bedrock players (phone, tablet, console; through Geyser). In game: /rac settings > Bedrock players.
+bedrock:
+  strictness: normal       # off = never checked, careful = wider limits and later alerts, normal, strict = alerts at once
+  stop-cheats: true        # false: staff are told, nothing a Bedrock player does is undone
+
 # Per check: enabled, alert-vl (VL before staff see it), setback-vl (VL before the action is
 # undone; 0 = always), punish-vl + punish-commands, decay-per-minute, bedrock (off/lenient/full).
 # Placeholders in punish-commands: %player% %uuid% %check% %type% %vl%

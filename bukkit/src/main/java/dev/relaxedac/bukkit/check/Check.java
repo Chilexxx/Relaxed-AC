@@ -86,6 +86,7 @@ public abstract class Check {
         flags++;
         lastFlagMillis = System.currentTimeMillis();
         player.plugin().alerts().flag(player, this, type, details, c);
+        if (player.bedrock() && !player.plugin().config().bedrockStop) return false;
         return vl >= c.setbackVl();
     }
 

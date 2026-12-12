@@ -154,7 +154,7 @@ public final class AlertManager {
             if (now - last[0] >= 1000 || f.punish()) {
                 last[0] = now;
                 count.set(0);
-                boolean show = f.config() == null || f.vl() >= f.config().alertVl();
+                boolean show = f.config() == null || f.vl() >= plugin.config().alertVl(f.config(), f.bedrock());
                 if (show) {
                     if (plugin.config().consoleAlerts) Bukkit.getConsoleSender().sendMessage(line);
                     net.md_5.bungee.api.chat.BaseComponent[] compact = compact(server, f, n);

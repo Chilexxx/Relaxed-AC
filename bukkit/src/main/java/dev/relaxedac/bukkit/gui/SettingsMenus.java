@@ -1,6 +1,7 @@
 package dev.relaxedac.bukkit.gui;
 
 import dev.relaxedac.bukkit.RelaxedAC;
+import dev.relaxedac.bukkit.config.RacConfig;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
@@ -158,6 +159,9 @@ public final class SettingsMenus {
         }
         int on = 0;
         for (Entry e : PROGRAMS) if (detectorOn(e)) on++;
+        RacConfig.BedrockStrictness bedrock = RacConfig.BedrockStrictness.of(cfg().getString("bedrock.strictness", "normal"));
+        m.set(32, text(Material.BEDROCK, "§fBedrock players", "Their own rules for players on a phone, tablet or console", "",
+                "§7Now: §f" + BEDROCK_NAMES[bedrock.ordinal()], "§eClick to open"), e -> openBedrock(p));
         m.set(33, text(Material.ENDER_EYE, "§fPlays like a program", "X-ray, auto clickers, aim help, kill aura, farm bots and macros", "",
                 onOff(on, PROGRAMS.size()), "§eClick to open"), e -> openPrograms(p));
         m.set(34, text(Material.BELL, "§fAlerts and punishments", "Who sees flags, where they are saved, automatic punishments", "", "§eClick to open"),
@@ -168,6 +172,7 @@ public final class SettingsMenus {
             if (!e.isShiftClick()) return;
             for (Category c : CATEGORIES) for (Entry check : c.checks()) reset(check.key());
             cfg().set("cortex.tuning", null);
+            resetBedrock();
             apply(p, "Everything is back to normal.");
             openMain(p);
         });
@@ -358,6 +363,70 @@ public final class SettingsMenus {
             openPrograms(p);
         });
         m.open(p);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Bedrock players
+    // ------------------------------------------------------------------------------------------
+
+    private static final String[] BEDROCK_NAMES = {"Do not check them", "Careful", "Normal", "Strict"};
+    private static final String[][] BEDROCK_WHAT = {{"Bedrock players are never flagged."},
+            {"Wider limits, and staff only see it", "when it repeats. Fewest false flags."},
+            {"Recommended."}, {"Staff see everything at the first sign."}};
+
+    private void openBedrock(Player p) {
+        Menu m = new Menu(6, "§8Bedrock players");
+        m.set(4, text(Material.KNOWLEDGE_BOOK, "§bHow this works",
+                "Players on a phone, tablet or console have a different game, so the exact Java rules do not fit them. These settings only count for them."));
+        int now = RacConfig.BedrockStrictness.of(cfg().getString("bedrock.strictness", "normal")).ordinal();
+        m.set(10, Menu.item(Material.SPYGLASS, "§bHow strict?"));
+        for (RacConfig.BedrockStrictness s : RacConfig.BedrockStrictness.values()) {
+            int i = s.ordinal();
+            option(m, 12 + i, i == now, BEDROCK_NAMES[i], BEDROCK_WHAT[i], () -> {
+                cfg().set("bedrock.strictness", s.name().toLowerCase(java.util.Locale.ROOT));
+                apply(p, "Bedrock players: §f" + BEDROCK_NAMES[i]);
+                openBedrock(p);
+            });
+        }
+        boolean stop = cfg().getBoolean("bedrock.stop-cheats", true);
+        m.set(19, Menu.item(Material.IRON_DOOR, "§bWhat happens to the cheater?"));
+        option(m, 21, !stop, "Only tell staff", new String[]{"Nothing they do is undone."}, () -> bedrockStop(p, false));
+        option(m, 22, stop, "Stop the cheat", new String[]{"As set for each cheat."}, () -> bedrockStop(p, true));
+        int slot = 27;
+        for (Category c : CATEGORIES) {
+            for (Entry check : c.checks()) {
+                String path = "checks." + check.key() + ".bedrock";
+                String policy = cfg().getString(path, "off").toLowerCase(java.util.Locale.ROOT);
+                boolean full = policy.equals("full"), care = policy.equals("lenient");
+                m.set(slot++, text(full ? Material.ORANGE_DYE : care ? Material.LIME_DYE : Material.GRAY_DYE, "§f" + check.name(), check.what(), "",
+                        full ? "§6Checked like a Java player §7(can be wrong)" : care ? "§aChecked with care" : "§7Not checked", "", "§eClick to change"), e -> {
+                    String next = full ? "off" : care ? "full" : "lenient";
+                    cfg().set(path, next);
+                    apply(p, "Bedrock, " + check.name() + ": §f" + (next.equals("off") ? "not checked" : next.equals("full") ? "like a Java player" : "with care"));
+                    openBedrock(p);
+                });
+            }
+        }
+        back(m, 45, () -> openMain(p));
+        m.set(53, Menu.item(Material.BARRIER, "§cReset this page", "§7Back to the recommended settings."), e -> {
+            resetBedrock();
+            apply(p, "Bedrock players: back to normal");
+            openBedrock(p);
+        });
+        m.open(p);
+    }
+
+    private void bedrockStop(Player p, boolean stop) {
+        cfg().set("bedrock.stop-cheats", stop);
+        apply(p, "Bedrock players: §f" + (stop ? "cheats are stopped" : "only tell staff"));
+        openBedrock(p);
+    }
+
+    private void resetBedrock() {
+        cfg().set("bedrock.strictness", "normal");
+        cfg().set("bedrock.stop-cheats", true);
+        YamlConfiguration shipped = shippedDefaults();
+        for (String check : checks()) cfg().set("checks." + check + ".bedrock", shipped.getString("checks." + check + ".bedrock", "off"));
     }
 
     // ------------------------------------------------------------------------------------------

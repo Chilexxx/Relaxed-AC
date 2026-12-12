@@ -402,7 +402,7 @@ public final class LenientMovementCheck extends Check {
             double more = dy - (prevDy - 0.08) * 0.98;
             if (more <= 0.03) lift = Math.max(0, lift - 0.01);
             else if ((lift += more) > config().num("bedrock-lift-buffer", 0.35) && !allowed("AirJump")) {
-                flag(dy > 0.3 ? "AirJump" : dy > 0.03 && atWall(t) ? "Spider" : dy > -0.03 ? "Fly" : "Glide", Math.min(3, more * 3 + 1), String.format(Locale.ROOT,
+                flag(dy > 0.3 && dy > prevDy + 0.1 ? "AirJump" : dy > 0.03 && atWall(t) ? "Spider" : dy > -0.03 ? "Fly" : "Glide", Math.min(3, more * 3 + 1), String.format(Locale.ROOT,
                         "Bedrock: moved %.2f blocks %s in the air, gravity allows %.2f", Math.abs(dy), dy > 0 ? "up" : "down", (prevDy - 0.08) * 0.98));
                 lift = 0.2;
                 airStartY = t.y;
@@ -425,7 +425,7 @@ public final class LenientMovementCheck extends Check {
         if ((t.y - airStartY > apex || shot) && !allowed("Vertical")) {
             // gravity slows a jump down with every tick, however high it goes; flying does not slow down
             boolean flying = dy >= prevDy - 0.02 && prevDy > 0.05 && !(shot && prevDy < start);
-            flag(!flying ? "HighJump" : atWall(t) ? "Spider" : "Fly", Math.min(5, Math.max(0, t.y - airStartY - apex) * 3 + 1), shot
+            flag(!flying ? "HighJump" : dy > 0.3 && dy > prevDy + 0.1 ? "AirJump" : atWall(t) ? "Spider" : "Fly", Math.min(5, Math.max(0, t.y - airStartY - apex) * 3 + 1), shot
                     ? String.format(Locale.ROOT, "Bedrock: went up %.2f blocks in one tick (a jump starts with %.2f)", dy, jump)
                     : String.format(Locale.ROOT, "Bedrock: rose %.2f blocks above the ground it left (jump reaches %.2f)", t.y - airStartY, apex));
             airStartY = t.y; // one flag per climb

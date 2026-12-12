@@ -784,7 +784,9 @@ public final class MovementProcessor {
             }
         }
         // the other side of an uncertain environment change (body changes move the player at once)
-        if (envMaybe != null && !bodyMaybe) {
+        // Flying that was switched off shows one tick later only: until then both have moved the same. Not when the
+        // change was seen in the movement already, the other side would go on flying.
+        if (bodyMaybe ? (best.mask & 1) == 0 && Compensated.repeatable(uncertain) : envMaybe != null) {
             addAlternate(best, evaluate(best.start, d, base, best.mask ^ 1, env, envMaybe, uncertain));
         }
     }

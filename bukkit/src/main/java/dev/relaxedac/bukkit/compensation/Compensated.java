@@ -123,6 +123,17 @@ public final class Compensated {
         return false;
     }
 
+    /**
+     * Whether every uncertain change of the body only sets something that can be set again (flying, the pose): both
+     * sides of it can be followed, and the change still reaches the side that has not got it.
+     */
+    public static boolean repeatable(List<Change> uncertain) {
+        for (Change c : uncertain) {
+            if (c.body != null && !c.bodyConsumed && !c.label.equals("abilities") && !c.label.equals("pose") && !c.label.equals("spin")) return false;
+        }
+        return true;
+    }
+
     public static void applyBody(List<Change> uncertain, PlayerBody body) {
         for (Change c : uncertain) if (c.body != null && !c.bodyConsumed) c.body.accept(body);
     }

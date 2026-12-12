@@ -523,6 +523,17 @@ public final class MovementProcessor {
             if (pc.offset < best.offset) best = pc;
         }
 
+        // The last tick was explained by a piston, with a velocity that was only one of the possible ones (a slime block
+        // may have launched the player or not): when it does not go on that way, the movement tells the real one.
+        boolean velocityGuessed = false;
+        if (pistonGuess && best.offset > EXACT && best.offset <= PISTON_PUSH && d.hasPos && graceTicks == 0) {
+            Candidate sc = solved(best, d, base, env, envMaybe, uncertain);
+            if (sc.offset < best.offset) {
+                best = sc;
+                velocityGuessed = true;
+            }
+        }
+
         // A piston moved the player after its last tick (PistonMovingBlockEntity.moveCollidedEntities runs with
         // the block entities, after the player; it uses Entity.move, which leaves the velocity alone, and a
         // slime block on the piston sets the velocity to 1 along the push). This tick then starts from a place
@@ -548,6 +559,8 @@ public final class MovementProcessor {
             }
             if (pc.offset < best.offset) best = pc;
         }
+
+        pistonGuess = best.label.contains("+piston");
 
         // Right after a stretch we did not simulate (spectator, vehicle, exemption, respawn...) the velocity
         // the client carries is unknown: the estimate from positions is only approximate (spectator fly speed
@@ -604,7 +617,7 @@ public final class MovementProcessor {
         // anything further than a block a tick on each axis.
         boolean pistonUncertain = best.offset <= PISTON_PUSH * 2.0 && p.pistonNear(predictedBox);
         boolean hardUncertain = best.hard || graceTicks > 0 || p.effectExpiring() || p.fireworkUncertain()
-                || pistonUncertain;
+                || pistonUncertain || velocityGuessed;
         // Something that may or may not be in the way: an entity the client is still interpolating, a player
         // or mob overlapping us (vanilla entity pushing), a shulker box lid, a block change still in flight.
         // That explains being stopped or held up, not moving further than the prediction: anything beyond
@@ -705,6 +718,7 @@ public final class MovementProcessor {
             accept(best.body, d);
         } else {
             boolean setback = p.checks().simulation.handle(offset, type, best.label, d.hasPos);
+            keepJumpDelay(before, best.body, d);
             if (setback && allowSetback()) {
                 setback(best.body);
                 out.dropMove = d.hasMove;
@@ -789,6 +803,7 @@ public final class MovementProcessor {
         alternates.add(c.body);
     }
 
+    private boolean pistonGuess;
     private int pushersLastTick;
     private int certainPushersLastTick;
     private int pushSamples, unpushedSamples;
@@ -820,6 +835,16 @@ public final class MovementProcessor {
         if (!d.hasPos || best.body.noJumpDelay != 10 || !best.input.jump) return;
         if (d.y - lastY > 1.0E-7) return;
         best.body.noJumpDelay = 0;
+    }
+
+    /**
+     * A tick we could not explain: the client's jump cooldown runs on all the same, through a setback too. Without
+     * this a player who holds the jump key is expected to jump the moment it lands after being set back.
+     */
+    private void keepJumpDelay(PlayerBody before, PlayerBody body, TickData d) {
+        if (!kJump) return;
+        boolean jumped = d.hasPos && d.y - lastY > 0.2 && before.noJumpDelay <= 1;
+        body.noJumpDelay = jumped ? 10 : Math.max(body.noJumpDelay, before.noJumpDelay - 1);
     }
 
     private Candidate solved(Candidate best, TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe,

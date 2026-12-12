@@ -760,7 +760,26 @@ public final class MovementProcessor {
         if (before.onGround) groundTicks++;
         else groundTicks = 0;
         if (before.onGround && best.input.jump && !best.body.onGround && best.body.delta.y() > 0 && !uncertainTick) {
-            reportJump(before, best);
+            int walkOff = reportJump(before, best);
+            if (!pJump && kJump && p.strictMovement()) {
+                tapFrom = before.clone();
+                tapTick = p.clientTicks();
+                tapWalkOff = best.input.shift ? 3 : walkOff;
+            }
+        } else if (tapFrom != null) {
+            PlayerBody from = tapFrom;
+            tapFrom = null;
+            if (p.clientTicks() - tapTick == 1 && edgeTaps.jump(tapWalkOff, !kJump)) {
+                boolean back = p.checks().simulation.flag("Parkour", 1.0, "presses jump for a single tick right at the edge, again and again");
+                if (back && d.hasPos && allowSetback()) {
+                    pJump = kJump;
+                    pShift = kShift;
+                    from.delta = Vec3d.ZERO;
+                    setback(from); // where it jumped off
+                    out.dropMove = d.hasMove;
+                    return out;
+                }
+            }
         }
 
         // Ground spoof: the server trusts onGround for fall damage; rewrite it to the simulated value.
@@ -986,9 +1005,12 @@ public final class MovementProcessor {
     }
 
     private int groundTicks;
+    private final dev.relaxedac.bukkit.check.movement.EdgeTaps edgeTaps = new dev.relaxedac.bukkit.check.movement.EdgeTaps();
+    private PlayerBody tapFrom;
+    private int tapTick, tapWalkOff;
 
     /** Auto-parkour evidence: how many ticks later the player would have walked off the edge without jumping. */
-    private void reportJump(PlayerBody before, Candidate best) {
+    private int reportJump(PlayerBody before, Candidate best) {
         int walkOff = 3;
         PlayerBody b = before.clone();
         TickInput in = best.input.clone();
@@ -1004,6 +1026,7 @@ public final class MovementProcessor {
         }
         double speed = Math.hypot(best.body.delta.x(), best.body.delta.z());
         p.cortex().onJump(walkOff, groundTicks, Double.NaN, speed, best.input.shift);
+        return walkOff;
     }
 
     private Candidate bruteForce(TickData d, TickInput base, Candidate ref, PlayerEnv env, PlayerEnv envMaybe,

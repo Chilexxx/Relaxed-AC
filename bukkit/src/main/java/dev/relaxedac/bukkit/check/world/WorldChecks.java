@@ -550,6 +550,11 @@ public final class WorldChecks {
             place.flag("Air", 1.0, "used an item on air at " + pos.getX() + "," + pos.getY() + "," + pos.getZ());
             return cancelPlace(use);
         }
+        if (!p.bedrock() && p.clientTicks() < scaffoldUntil) {
+            // still judged, so that it stays stopped for as long as the scaffold runs
+            targets.add(new Target("scaffold", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
+            return cancelPlace(use);
+        }
         noteOwnChange(pos.getX(), pos.getY(), pos.getZ());
         noteOwnChange(placed.getX(), placed.getY(), placed.getZ());
         p.world().clientPredictPlace(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
@@ -857,8 +862,10 @@ public final class WorldChecks {
                 : tg.what.equals("scaffold") ? "Scaffold" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
         if ((type.equals("Place") || type.equals("Scaffold")) && keepsBuildingBlind(tg.x, tg.y, tg.z, type.equals("Scaffold"))) type = "AutoBuild";
         // one unexplained click can still be the 0.0002 blocks of movement a client does not report: two in a row is not
-        interact.buffered(1.0, p.strictMovement() ? 1.0 : 2.5, type, 1.0,
+        boolean stop = interact.buffered(1.0, p.strictMovement() ? 1.0 : 2.5, type, 1.0,
                 tg.what + " " + tg.x + "," + tg.y + "," + tg.z + ": " + mismatch);
+        // the click was judged after it went through: the next blocks are not placed, for as long as it goes on
+        if (stop && tg.place && !type.equals("Reach")) scaffoldUntil = p.clientTicks() + 40;
         if (!pointOnly) p.cortex().onHiddenInteraction(tg.x, tg.y, tg.z);
     }
 

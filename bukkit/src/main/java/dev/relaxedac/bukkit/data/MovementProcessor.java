@@ -616,6 +616,18 @@ public final class MovementProcessor {
         // A piston and the blocks it moves carry and block the player in ways we only bound: it cannot move
         // anything further than a block a tick on each axis.
         boolean pistonUncertain = best.offset <= PISTON_PUSH * 2.0 && p.pistonNear(predictedBox);
+        // Whether the player stood on something, and when it jumped, can be unknown for a moment after the piston is
+        // done as well: up to three ticks are let go for every piston, no more than a jump each.
+        if (p.pistonNear(predictedBox.inflate(1.0))) {
+            if (p.clientTicks() - lastPistonTick > 10) pistonSlack = 3;
+            lastPistonTick = p.clientTicks();
+        }
+        if (!pistonUncertain && best.offset > tolerance && best.offset <= 0.6 && d.hasPos && pistonSlack > 0
+                && p.clientTicks() - lastPistonTick <= 10) {
+            pistonSlack--;
+            pistonUncertain = true;
+            if (p.traced()) p.plugin().getLogger().info("[trace-piston] " + p.name + " t=" + p.clientTicks() + " let go " + best.offset + " " + best.label);
+        }
         boolean hardUncertain = best.hard || graceTicks > 0 || p.effectExpiring() || p.fireworkUncertain()
                 || pistonUncertain || velocityGuessed;
         // Something that may or may not be in the way: an entity the client is still interpolating, a player
@@ -804,6 +816,7 @@ public final class MovementProcessor {
     }
 
     private boolean pistonGuess;
+    private int lastPistonTick = -1000, pistonSlack;
     private int pushersLastTick;
     private int certainPushersLastTick;
     private int pushSamples, unpushedSamples;

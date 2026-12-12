@@ -40,7 +40,9 @@ public abstract class Check {
      * any Bukkit permissions plugin). Allowed behaviour is never flagged, set back or cancelled.
      */
     public boolean allowed(String type) {
-        return player.allowances().allows(name, type);
+        // A check that does not count for this player (switched off, off for Bedrock) may not cancel anything either:
+        // Bedrock players lost a block when two placements of a fast bridge arrived in one tick.
+        return player.allowances().allows(name, type) || !active() || !typeApplies(type);
     }
 
     /** Lenient mode for Bedrock players on checks whose policy is LENIENT. */

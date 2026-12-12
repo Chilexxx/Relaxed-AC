@@ -162,7 +162,7 @@ public final class SettingsMenus {
         RacConfig.BedrockStrictness bedrock = RacConfig.BedrockStrictness.of(cfg().getString("bedrock.strictness", "normal"));
         m.set(32, text(Material.BEDROCK, "§fBedrock players", "Their own rules for players on a phone, tablet or console", "",
                 "§7Now: §f" + BEDROCK_NAMES[bedrock.ordinal()], "§eClick to open"), e -> openBedrock(p));
-        m.set(33, text(Material.ENDER_EYE, "§fPlays like a program", "X-ray, auto clickers, aim help, kill aura, farm bots and macros", "",
+        m.set(33, text(Material.ENDER_EYE, "§fCortex", "X-ray, auto clickers, aim help, kill aura, farm bots and macros", "",
                 onOff(on, PROGRAMS.size()), "§eClick to open"), e -> openPrograms(p));
         m.set(34, text(Material.BELL, "§fAlerts and punishments", "Who sees flags, where they are saved, automatic punishments", "", "§eClick to open"),
                 e -> openGeneral(p));
@@ -329,7 +329,7 @@ public final class SettingsMenus {
     }
 
     private void openPrograms(Player p) {
-        Menu m = new Menu(6, "§8Plays like a program");
+        Menu m = new Menu(6, "§8Cortex");
         m.set(4, text(Material.KNOWLEDGE_BOOK, "§bHow this works",
                 "One odd click proves nothing. These checks watch a player for a while and only alert when a person could hardly play like that.",
                 "", "§7They tell staff. They never stop or punish."));
@@ -359,7 +359,7 @@ public final class SettingsMenus {
         back(m, 45, () -> openMain(p));
         m.set(53, Menu.item(Material.BARRIER, "§cReset this page", "§7Everything on, normal proof."), e -> {
             cfg().set("cortex.tuning", null);
-            apply(p, "Plays like a program: back to normal");
+            apply(p, "Cortex: back to normal");
             openPrograms(p);
         });
         m.open(p);
@@ -440,7 +440,7 @@ public final class SettingsMenus {
         toggle(m, 12, p, "alerts.log-file", true, Material.PAPER, "Write a log file", "Every flag with all its numbers, in plugins/RelaxedAC/flags.log.");
         toggle(m, 13, p, "alerts.console", true, Material.COMMAND_BLOCK, "Alerts in the console", "Flags also appear in the server console.");
         toggle(m, 15, p, "punishments.enabled", false, Material.IRON_AXE, "Automatic punishments", "Runs the punish-commands from config.yml, for checks that are set to punish. Off is safer: then staff decide.");
-        toggle(m, 16, p, "cortex.enabled", true, Material.ENDER_EYE, "Plays like a program", "Turns that whole group on or off.");
+        toggle(m, 16, p, "cortex.enabled", true, Material.ENDER_EYE, "Cortex", "Turns that whole group on or off.");
         back(m, 27, () -> openMain(p));
         m.open(p);
     }

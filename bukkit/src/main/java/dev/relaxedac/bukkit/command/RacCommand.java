@@ -174,7 +174,7 @@ public final class RacCommand implements TabExecutor, TabCompleter {
         PlayerCortex pc = rp.cortex().cortex();
         if (pc != null) {
             double q = pc.suspicion();
-            s.sendMessage("§7 Plays like a program: " + (q >= 0.9 ? "§c" : q >= 0.5 ? "§6" : "§a") + Math.round(q * 100) + "% §8(/rac cortex " + rp.name + ")");
+            s.sendMessage("§7 Cortex: " + (q >= 0.9 ? "§c" : q >= 0.5 ? "§6" : "§a") + Math.round(q * 100) + "% §8(/rac cortex " + rp.name + ")");
         }
         String allowed = rp.allowances().describe();
         if (!allowed.equals("nothing")) s.sendMessage("§7 Allowed by permission: §f" + allowed);
@@ -187,7 +187,7 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             case "simulation", "envelope" -> "Moves in a way the game does not allow";
             case "badpackets" -> "Sends things a normal game never sends";
             case "groundspoof" -> "Lies about standing on the ground";
-            case "cortex" -> "Plays like a program";
+            case "cortex" -> "Cortex";
             case "interact", "place" -> "Uses or places blocks in an impossible way";
             case "inventory" -> "Moves items in an impossible way";
             default -> Character.toUpperCase(check.charAt(0)) + check.substring(1);

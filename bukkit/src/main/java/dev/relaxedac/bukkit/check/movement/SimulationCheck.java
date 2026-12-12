@@ -64,7 +64,7 @@ public final class SimulationCheck extends Check {
             case "Velocity" -> "ignored knockback by " + d + " blocks";
             case "Jesus" -> "stayed on top of a fluid (" + d + " blocks off)";
             case "DelayPackets" -> "walks at eating / blocking speed but never sent the use (lag keeps packets in order)";
-            case "Teleport", "Blink" -> "jumped " + d + " blocks in one tick";
+            case "Teleport", "Blink" -> d + " blocks away from where it should be";
             case "NoMove" -> "position " + d + " blocks off while claiming to stand still";
             default -> "movement " + d + " blocks off vanilla physics";
         };

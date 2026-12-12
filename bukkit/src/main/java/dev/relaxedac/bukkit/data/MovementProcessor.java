@@ -1095,7 +1095,7 @@ public final class MovementProcessor {
     private boolean recentJumpCheat() { return p.clientTicks() - jumpCheatTick <= 3; }
 
     private String classify(PlayerBody predicted, TickData d, int mask) {
-        if (!d.hasPos) return "NoMove";
+        if (!d.hasPos) return p.checks().badPackets.blinkedRecently() ? "Blink" : "NoMove";
         double ax = predicted.x - lastX, ay = predicted.y - lastY, az = predicted.z - lastZ;
         double bx = d.x - lastX, by = d.y - lastY, bz = d.z - lastZ;
         if (Math.sqrt(bx * bx + by * by + bz * bz) - Math.sqrt(ax * ax + ay * ay + az * az) > 3.0) {

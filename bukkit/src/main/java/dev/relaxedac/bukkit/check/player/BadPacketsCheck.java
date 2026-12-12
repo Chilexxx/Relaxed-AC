@@ -59,11 +59,15 @@ public final class BadPacketsCheck extends Check {
         return active() && player.strictMovement() && player.settled();
     }
 
+    /** What held-back movement also sets off, while it is held and when it is all released in one tick. */
+    private static final java.util.Set<String> BLINK_NOISE = java.util.Set.of("NoStatus", "Status", "SameRotation", "TinyMove", "DoubleMove");
+
     private void violation(String type, String details) {
         // a non-finite position or a pitch past ±90° is impossible for any client, translated ones included,
         // and no packet from before we hooked in can carry one either
         boolean universal = type.equals("Invalid") || type.equals("Pitch");
         if (universal ? !active() : !judged()) return;
+        if (blinkedRecently() && BLINK_NOISE.contains(type)) return; // all of it comes from the blink, already flagged
         flag(type, 1.0, details);
     }
 
@@ -351,12 +355,12 @@ public final class BadPacketsCheck extends Check {
         reminder++;
         if (reminder >= 20) {
             var m = player.movement();
-            if (strict() && (m.kForward ^ m.kBackward || m.kLeft ^ m.kRight || m.kJump)) {
+            if (strict() && (blinkedRecently() || m.kForward ^ m.kBackward || m.kLeft ^ m.kRight || m.kJump)) {
                 // The client runs its ticks and the player holds the movement keys, yet no position comes, not even
                 // the one vanilla sends every second when it cannot move: the movement is held back. The player is
                 // put back now, while it happens, so there is nothing to gain from releasing it later.
                 blinkTick = player.clientTicks();
-                if (flag("Blink", 1.0, "movement keys held but no position for " + reminder + " ticks")) m.requestSetback();
+                if (flag("Blink", 1.0, "held back its movement: no position for " + reminder + " ticks")) m.requestSetback();
             } else if (strict()) {
                 violation("NoReminder", "no position packet for " + reminder + " ticks (freecam or blink)");
             }

@@ -91,6 +91,7 @@ public final class PlainReason {
             case "Velocity" -> "Took less knockback than they should";
             case "Jesus" -> "Walked on water";
             case "Spider" -> "Climbed a wall";
+            case "DelayPackets" -> "Ate or blocked while hiding it from the server (not lag)";
             case "NoPush" -> "Cannot be pushed by mobs or players";
             case "NoMove" -> "Said they stood still but moved";
             default -> "Moved in a way the game does not allow";
@@ -99,6 +100,7 @@ public final class PlainReason {
 
     private static String interact(String t) {
         return switch (t) {
+            case "AutoBuild" -> "Keeps placing blocks without looking at them (auto builder, printer or scaffold)";
             case "Scaffold" -> "Built with blocks they were not looking at (scaffold)";
             case "AutoCrystal" -> "Placed a crystal without looking at the spot";
             case "Place" -> "Placed a block without looking at the spot";

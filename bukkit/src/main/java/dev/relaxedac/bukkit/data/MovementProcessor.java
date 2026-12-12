@@ -614,6 +614,7 @@ public final class MovementProcessor {
         // the ground is still judged, so a speed hack is caught unless speed is allowed too.
         boolean flyAllowed = p.allows(Behaviour.FLY) && !(d.onGround && best.body.onGround);
         String type = offset <= tolerance || uncertainTick || flyAllowed ? null : classify(best.body, d, best.mask);
+        if (type != null && silentUse(d, base, env, envMaybe, uncertain, dims)) type = "DelayPackets";
         if (type != null && p.checks().simulation.allowed(type)) type = null; // allowed by permission
         if (type != null && usingItem && !useUncertain && !useOffhand && d.hasPos) {
             // the use may have ended on a hotbar key the server hears of next tick (see slotKeyOwed)
@@ -1010,6 +1011,35 @@ public final class MovementProcessor {
         in.flying = flyingClient && (p.compensated().env().mayfly || p.allows(Behaviour.FLY));
         in.riptide = d.riptideRelease;
         return in;
+    }
+
+    /** Client tick of the last item use the client told us about. */
+    public int lastUseTick = Integer.MIN_VALUE / 2;
+    /** A use that ended on the server may go on for a moment on the client: no verdict this long after one. */
+    private static final int SILENT_USE_TICKS = 100;
+
+    /**
+     * The client moves exactly as slow as somebody eating or blocking, with a usable item in hand, and never told
+     * us of a use. Vanilla sends the use in the tick it starts, before that tick's movement, and the connection
+     * keeps that order however slow it is: the use was held back while the movement went on.
+     */
+    private boolean silentUse(TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe, List<Compensated.Change> uncertain, int dims) {
+        if (usingItem || serverUsing || useEndPending != 0 || useUncertainTicks > 0 || !d.hasPos || !p.strictMovement()) return false;
+        if (p.clientTicks() - lastUseTick < SILENT_USE_TICKS) return false;
+        if (!(kForward ^ kBackward) && !(kLeft ^ kRight)) return false; // only walking shows the slowdown
+        var main = p.snapshot().slot(p.heldSlot());
+        var off = p.snapshot().slot(9);
+        for (var item : new dev.relaxedac.bukkit.nms.VanillaData.ItemInfo[]{main, off}) {
+            if (item.empty() || !item.usable()) continue;
+            TickInput in = base.clone();
+            in.usingItem = true;
+            in.itemUseSpeedMultiplier = item.useSpeed();
+            for (int mask : masksByPopularity(dims & ~2)) {
+                if ((mask & 2) != 0) continue;
+                if (evaluate(body, d, in, mask, env, envMaybe, uncertain).offset < EXACT) return true;
+            }
+        }
+        return false;
     }
 
     private int jumpCheatTick = Integer.MIN_VALUE;

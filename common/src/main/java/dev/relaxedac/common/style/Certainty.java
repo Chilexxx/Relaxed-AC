@@ -45,7 +45,7 @@ public final class Certainty {
             }
             // packets in an order no connection can produce
             case "DelayPackets" -> {
-                return 0.95;
+                return check.equals("simulation") ? 0.60 : 0.95;
             }
             default -> {
             }

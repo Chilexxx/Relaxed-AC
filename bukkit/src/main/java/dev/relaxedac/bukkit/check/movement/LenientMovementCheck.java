@@ -32,6 +32,8 @@ public final class LenientMovementCheck extends Check {
     /** Horizontal speed carried into the next tick: what was moved, but never more than physics allowed (plus float slack). */
     private double prevCarry;
     private boolean prevKnown, prevSupported;
+    /** The last tick began just above the ground and moved like one in the air: it keeps the drag of the air. */
+    private boolean prevAirborne;
     private double advantage;
     private double airStartY = Double.NaN;
     private int bedrockSkip;
@@ -160,8 +162,19 @@ public final class LenientMovementCheck extends Check {
     private void bedrockModel(TickData t, double dx, double dy, double dz, double h, PlayerEnv env, boolean exemptMotion) {
         PlayerEnv maybe = player.compensated().maybeEnv(player.compensated().uncertain());
         boolean special = !plainAround(lastX, lastY, lastZ) || !plainAround(t.x, t.y, t.z);
-        boolean supported = !nothingBelowAt(lastX, lastY, lastZ)
-                || player.recentPlaces.standsOn(lastX, lastY, lastZ, 0.3 * env.scale, player.clientTicks());
+        double half = 0.3 * env.scale;
+        int now = player.clientTicks();
+        // Entity#move resolves the fall before the steps sideways: a player who came down on the last bit of a block
+        // (or walked off it) was on the ground for this tick although nothing is below where that move ended.
+        boolean edge = prevKnown && prevDy <= 0;
+        double edgeX = lastX - prevMx, edgeZ = lastZ - prevMz;
+        boolean supported = !nothingBelowAt(lastX, lastY, lastZ) || edge && !nothingBelowAt(edgeX, lastY, edgeZ)
+                || player.recentPlaces.standsOn(lastX, lastY, lastZ, half, now)
+                || edge && player.recentPlaces.standsOn(edgeX, lastY, edgeZ, half, now);
+        // a hair above the ground (a jump that ends on a block placed under it): still in the air for this tick
+        boolean touching = supported && (!nothingBelowAt(lastX, lastY, lastZ, 0.001) || edge && !nothingBelowAt(edgeX, lastY, edgeZ, 0.001)
+                || player.recentPlaces.under(lastX, lastY, lastZ, half, now, 0.001)
+                || edge && player.recentPlaces.under(edgeX, lastY, edgeZ, half, now, 0.001));
         if (exemptMotion || special || env.slowFalling && dy > 0 || env.levitation >= 0 || player.movement().body.fallFlying
                 || pushedByEntities(t) || bedrockSkip > 0) {
             if (bedrockSkip > 0) bedrockSkip--;
@@ -173,6 +186,7 @@ public final class LenientMovementCheck extends Check {
             prevDy = dy;
             prevKnown = true;
             prevSupported = supported;
+            prevAirborne = supported && !touching;
             airStartY = Double.NaN;
             advantage = Math.max(0, advantage - 0.01);
             return;
@@ -202,9 +216,9 @@ public final class LenientMovementCheck extends Check {
         double v = prevKnown ? prevCarry : h;
         double inertia = 0;
         if (prevSupported) inertia = Math.max(fMin, fMax) * 0.91;
-        if (!prevSupported || prevDy2 > 1.0E-3) inertia = Math.max(inertia, 0.91);
+        if (!prevSupported || prevAirborne || prevDy2 > 1.0E-3) inertia = Math.max(inertia, 0.91);
         boolean groundPossible = supported;
-        boolean airPossible = !supported || prevDy > 1.0E-3;
+        boolean airPossible = !touching || prevDy > 1.0E-3;
         double accel = 0;
         if (groundPossible) {
             for (double f : new double[]{fMin, 0.6, fMax}) accel = Math.max(accel, speed * (f > 0.6 ? 0.21600002 / (f * f * f) : 1.0));
@@ -248,6 +262,8 @@ public final class LenientMovementCheck extends Check {
             airStartY = t.y; // one flag per climb
             if (config().bool("bedrock-setback", true)) setback();
         }
+        // only when it moved no faster than the air allows: the push of the ground and the drag of the air exclude each other
+        prevAirborne = supported && !touching && h <= v * inertia + 0.026 + 0.003;
         prevMx = dx;
         prevMz = dz;
         prevCarry = prevKnown ? Math.min(h, bound * 1.005 + 0.002) : h;
@@ -291,8 +307,12 @@ public final class LenientMovementCheck extends Check {
     }
 
     private boolean nothingBelowAt(double x, double y, double z) {
+        return nothingBelowAt(x, y, z, 0.0625);
+    }
+
+    private boolean nothingBelowAt(double x, double y, double z, double depth) {
         double hw = 0.3 * player.compensated().env().scale;
-        var area = new dev.relaxedac.bukkit.engine.math.Box(x - hw, y - 0.0625, z - hw, x + hw, y, z + hw);
+        var area = new dev.relaxedac.bukkit.engine.math.Box(x - hw, y - depth, z - hw, x + hw, y, z + hw);
         var w = player.collisionWorld().context(y, false, player.compensated().env().leatherBoots, 0);
         w.touchedUnloaded = false;
         boolean free = w.noCollision(area);

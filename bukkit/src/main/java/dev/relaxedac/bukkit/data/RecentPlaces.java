@@ -24,10 +24,15 @@ public final class RecentPlaces {
 
     /** Whether feet at this position stand on top of a block placed just now (half width {@code hw}). */
     public boolean under(double x, double y, double z, double hw, int tick) {
+        return under(x, y, z, hw, tick, 0.0625);
+    }
+
+    /** The same with how far above (or in) the block's top the feet may be. */
+    public boolean under(double x, double y, double z, double hw, int tick, double gap) {
         for (int i = 0; i < Math.min(count, SIZE); i++) {
             int age = tick - at[i];
             if (age < 0 || age > TICKS) continue;
-            if (Math.abs(y - (ys[i] + 1)) < 0.0625 && x + hw > xs[i] && x - hw < xs[i] + 1 && z + hw > zs[i] && z - hw < zs[i] + 1) return true;
+            if (Math.abs(y - (ys[i] + 1)) < gap && x + hw > xs[i] && x - hw < xs[i] + 1 && z + hw > zs[i] && z - hw < zs[i] + 1) return true;
         }
         return false;
     }

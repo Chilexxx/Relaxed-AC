@@ -501,6 +501,20 @@ public final class MovementProcessor {
             if (perStart != null) perStart.add(startBest);
             if (best == null || fitsBetter(startBest, best, d)) best = startBest;
         }
+        // Flying ends in two ways: by a double press of jump, before the move of that tick, or by touching the ground
+        // at the end of it. In the second case the move itself was still flown.
+        if (best.offset > EXACT && d.flyingToggle == 0 && !base.flying) {
+            TickInput flown = base.clone();
+            flown.flying = true;
+            for (int s = 0; s <= alternates.size(); s++) {
+                PlayerBody start = s == 0 ? body : alternates.get(s - 1);
+                if (!start.flying) continue;
+                for (int mask : masksByPopularity(dims)) {
+                    Candidate c = evaluate(start, d, flown, mask, env, envMaybe, uncertain);
+                    if (!c.body.flying && c.body.onGround && c.offset < best.offset) best = c;
+                }
+            }
+        }
 
         // An entity overlapped us at the end of the last tick: LivingEntity.pushEntities (after travel) added
         // up to 0.05 per axis per entity to the velocity this tick starts with, from a position we only
@@ -1191,7 +1205,7 @@ public final class MovementProcessor {
         return fluid;
     }
 
-    private int jumpCheatTick = Integer.MIN_VALUE;
+    private int jumpCheatTick = -1000; // not MIN_VALUE: the difference to it overflows
     private String jumpCheatType = "NoJumpDelay";
 
     private String jumpCheat(String type) {

@@ -37,6 +37,10 @@ public final class LenientMovementCheck extends Check {
     private double advantage;
     private double airStartY = Double.NaN;
     private int bedrockSkip;
+    /** Bedrock: from the client's own take-off with an elytra until it stands on something or is in water. */
+    private boolean gliding;
+    private int glideEndTick = -1000;
+    private int glideHover;
 
     public LenientMovementCheck(RacPlayer p) {
         super(p, "envelope", "movement");
@@ -81,6 +85,7 @@ public final class LenientMovementCheck extends Check {
         }
         boolean exemptMotion = player.recentlyKnockedBack() || player.movement().body.fallFlying
                 || player.fireworkBoosts() > 0 || env.riptideStrength > 0;
+        if (player.bedrock()) exemptMotion |= bedrockGlide(t, dx, dy, dz, env);
         if (player.bedrock()) bedrockModel(t, dx, dy, dz, h, env, exemptMotion);
         if (!exemptMotion && h > maxH) {
             if (flag("Speed", Math.min(5, (h - maxH) * 4 + 1), String.format(Locale.ROOT, "moved %.2f b/t (max %.2f)", h, maxH)) && (config().bool("setback", !player.bedrock()))) setback(); // alert-only settings and allowances hold
@@ -148,6 +153,34 @@ public final class LenientMovementCheck extends Check {
         lastX = t.x;
         lastY = t.y;
         lastZ = t.z;
+    }
+
+    /**
+     * Whether this tick's movement is (or still carries the speed of) a glide. The server's gliding flag is not
+     * enough: it ends and starts again behind the client's back, for instance when the client asks twice.
+     */
+    private boolean bedrockGlide(TickData t, double dx, double dy, double dz, PlayerEnv env) {
+        boolean elytra = !player.snapshot().fresh() || player.snapshot().canGlide() || player.glideUnsure();
+        if ((t.startFallFlying || player.movement().body.fallFlying) && elytra) {
+            if (!gliding) glideHover = 0;
+            gliding = true;
+        }
+        if (!gliding) return player.clientTicks() - glideEndTick < 40;
+        if (!elytra || t.onGround && !nothingBelow(t) || fluidBelow(t)) {
+            gliding = false;
+            glideEndTick = player.clientTicks();
+            return true;
+        }
+        // wings never hold anybody in place: without speed there is no lift
+        if (Math.abs(dy) < 0.02 && dx * dx + dz * dz < 0.0025 && env.levitation < 0 && !nearClimbableOrFluid() && !entityBelow(t)) {
+            if (++glideHover > 30) {
+                glideHover = 15;
+                if (flag("Fly", 1.0, "hung still in the air with an elytra") && config().bool("bedrock-setback", true)) setback();
+            }
+        } else {
+            glideHover = Math.max(0, glideHover - 1);
+        }
+        return true;
     }
 
     /**

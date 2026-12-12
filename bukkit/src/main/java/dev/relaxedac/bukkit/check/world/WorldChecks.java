@@ -514,7 +514,7 @@ public final class WorldChecks {
     public boolean onUseItemOn(ServerboundUseItemOnPacket use, TickData tick) {
         BlockHitResult hit = use.getHitResult();
         BlockPos pos = hit.getBlockPos();
-        p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM_ON");
+        p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM_ON", use.getHand());
         if (p.clientTicks() < scaffoldUntil && hit.getDirection().getStepY() == 0 && interact.stopsBedrock("Scaffold")) {
             // still judged, so that it stays stopped for as long as the scaffold runs
             targets.add(new Target("scaffold", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, true));
@@ -623,7 +623,7 @@ public final class WorldChecks {
     }
 
     public boolean onUseItem(ServerboundUseItemPacket use, TickData tick) {
-        p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM");
+        p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM", use.getHand());
         p.movement().lastUseTick = p.clientTicks();
         p.cortex().onUseClick();
         if (use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND) usesThisTick++;

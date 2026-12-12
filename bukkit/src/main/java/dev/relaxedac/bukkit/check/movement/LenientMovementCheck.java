@@ -132,7 +132,8 @@ public final class LenientMovementCheck extends Check {
             waterGround = 0;
         }
         // sustained flight: rising or hovering in the air without anything that allows it
-        boolean ground = t.onGround && fakeGround == 0;
+        // (Geyser does not always pass on that a Bedrock player stands: a block under the feet is no flight)
+        boolean ground = t.onGround && fakeGround == 0 || player.bedrock() && !nothingBelow(t);
         if (ground) {
             airTicks = 0;
             risingAirTicks = 0;
@@ -210,6 +211,15 @@ public final class LenientMovementCheck extends Check {
      * never are. Vertically, no jump goes higher than the jump strength allows.
      */
     private double hoverY = Double.NaN;
+    private int levelTicks;
+
+    /** Something solid right above the head (of a player who stands, crouches or swims). */
+    private boolean ceiling(TickData t, PlayerEnv env) {
+        double hw = 0.3 * env.scale;
+        return !player.collisionWorld().context(t.y, false, false, 0)
+                .noCollision(new dev.relaxedac.bukkit.engine.math.Box(t.x - hw, t.y + 0.5, t.z - hw, t.x + hw, t.y + 2, t.z + hw));
+    }
+
     private int hoverTicks;
 
     /** Feet that stay at one height above the water, with nothing but the water below them. */
@@ -224,6 +234,17 @@ public final class LenientMovementCheck extends Check {
         if (tp != null && player.name.startsWith(tp) && (above || at >= 0 && table.has(at, water))) {
             player.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-water] %s t=%d y=%.4f dy=%.4f above=%b supported=%b free=%b entity=%b n=%d",
                     player.name, now, t.y, t.y - lastY, above, supported, nothingBelow(t), entityBelow(t), hoverTicks));
+        }
+        // in the water one sinks, bobs or swims the way one looks: walking on at exactly one height is none of these
+        if (at >= 0 && table.has(at, water) && !supported && Math.abs(t.y - lastY) < 5.0E-4 && Math.hypot(t.x - lastX, t.z - lastZ) > 0.1
+                && Math.abs(player.movement().pitch) > 2 && env.levitation < 0 && !gliding && nothingBelow(t) && !entityBelow(t) && !ceiling(t, env)) {
+            if (++levelTicks >= 15 && !allowed("Jesus")) {
+                levelTicks = 8;
+                flag("Jesus", 1.5, "Bedrock: walks through the water at exactly one height");
+                if (config().bool("bedrock-setback", true)) setback();
+            }
+        } else {
+            levelTicks = 0;
         }
         if (!above || supported || !nothingBelow(t) || player.recentPlaces.standsOn(t.x, t.y, t.z, 0.3 * env.scale, now) || entityBelow(t)
                 || env.levitation >= 0 || gliding || player.movement().body.fallFlying) {

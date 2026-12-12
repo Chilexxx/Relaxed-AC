@@ -404,14 +404,25 @@ public final class BadPacketsCheck extends Check {
      * sent. The connection keeps every packet in order, so lag makes them late but never swaps two of them: an older
      * number after a newer one means the client itself held the older click back.
      */
-    public void sequence(int seq, String what) {
+    public void sequence(int seq, String what) { sequence(seq, what, null); }
+
+    private Object lastHand;
+    private int lastSequenceTick;
+
+    /** {@code hand}: which hand clicked, or null for mining. */
+    public void sequence(int seq, String what, Object hand) {
         if (seq <= 0) return; // ABORT and other unpredicted actions use 0
         if (judged() && seq <= lastSequence) {
             if (seq == lastSequence) violation("Sequence", what + " sequence " + seq + " sent twice");
-            else violation("DelayPackets", what + " held back: click " + seq + " arrived after click " + lastSequence
+            else if (seq == lastSequence - 1 && hand != null && lastHand != null && hand != lastHand && lastSequenceTick == player.clientTicks()) {
+                // the second click was made inside the first one: a module that lets the other hand click along
+                violation("OffhandInteract", "both hands clicked at once, the second before the first (" + seq + " after " + lastSequence + ")");
+            } else violation("DelayPackets", what + " held back: click " + seq + " arrived after click " + lastSequence
                     + " (lag keeps clicks in order)");
         }
         lastSequence = Math.max(lastSequence, seq);
+        lastHand = hand;
+        lastSequenceTick = player.clientTicks();
     }
 
     public void illegalFly() { violation("Fly", "started flying without permission"); }

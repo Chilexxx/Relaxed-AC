@@ -398,8 +398,14 @@ public final class SettingsMenus {
                 String path = "checks." + check.key() + ".bedrock";
                 String policy = cfg().getString(path, "off").toLowerCase(java.util.Locale.ROOT);
                 boolean full = policy.equals("full"), care = policy.equals("lenient");
+                String other = switch (check.key()) { // found for Bedrock players by the rules of another check
+                    case "simulation", "groundspoof" -> "Far too fast";
+                    case "hitbox" -> "Several targets at once";
+                    case "place" -> "Uses blocks without looking";
+                    default -> null;
+                };
                 m.set(slot++, text(full ? Material.ORANGE_DYE : care ? Material.LIME_DYE : Material.GRAY_DYE, "§f" + check.name(), check.what(), "",
-                        full ? "§6Checked like a Java player §7(can be wrong)" : care ? "§aChecked with care" : "§7Not checked", "", "§eClick to change"), e -> {
+                        full ? "§6Checked like a Java player §7(can be wrong)" : care ? other != null ? "§aCovered by: " + other : "§aChecked with care" : "§7Not checked", "", "§eClick to change"), e -> {
                     String next = full ? "off" : care ? "full" : "lenient";
                     cfg().set(path, next);
                     apply(p, "Bedrock, " + check.name() + ": §f" + (next.equals("off") ? "not checked" : next.equals("full") ? "like a Java player" : "with care"));

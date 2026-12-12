@@ -111,15 +111,15 @@ bedrock:
 # Geyser tip: gameplay.forward-player-ping: true in Geyser's config lets lag compensation measure Bedrock
 # players' real latency (otherwise Geyser answers for them and Bedrock checks fall back to wider margins).
 checks:
-  simulation:   { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: off }
-  groundspoof:  { enabled: true, alert-vl: 2, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: off }
+  simulation:   { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: lenient }
+  groundspoof:  { enabled: true, alert-vl: 2, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: lenient }
   timer:        { enabled: true, alert-vl: 0, setback-vl: 2, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   envelope:     { enabled: true, alert-vl: 1, setback-vl: 3, punish-vl: 0, decay-per-minute: 6, bedrock: lenient }
   vehicle:      { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: off }
   badpackets:   { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 3, bedrock: lenient }
   inventory:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
   reach:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
-  hitbox:       { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  hitbox:       { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   wallhit:      { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
   multiaura:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   noswing:      { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
@@ -127,5 +127,5 @@ checks:
   fastbreak:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   nuker:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   interact:     { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
-  place:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  place:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   cortex:       { enabled: true, alert-vl: 0, setback-vl: 1000, punish-vl: 0, decay-per-minute: 0.5, bedrock: full }

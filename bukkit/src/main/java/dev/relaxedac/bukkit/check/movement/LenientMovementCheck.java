@@ -41,6 +41,7 @@ public final class LenientMovementCheck extends Check {
     private boolean gliding;
     private int glideEndTick = -1000;
     private int glideHover;
+    private int lastRiseTick = -1000;
 
     public LenientMovementCheck(RacPlayer p) {
         super(p, "envelope", "movement");
@@ -291,7 +292,10 @@ public final class LenientMovementCheck extends Check {
         double jump = Math.max(env.jumpStrength, maybe != null ? maybe.jumpStrength : 0) + (jb >= 0 ? 0.1 * (jb + 1) : 0);
         double apex = jumpApex(jump) + config().num("bedrock-jump-slack", 0.1);
         if (t.y - airStartY > apex && !allowed("Vertical")) {
-            flag("Vertical", Math.min(5, (t.y - airStartY - apex) * 3 + 1), String.format(Locale.ROOT, "Bedrock: rose %.2f blocks above the ground it left (jump reaches %.2f)", t.y - airStartY, apex));
+            // in the air for longer than the way up of a jump takes, or again right after being set back: that is flying
+            boolean flying = airTicks > 8 || player.clientTicks() - lastRiseTick < 100;
+            lastRiseTick = player.clientTicks();
+            flag(flying ? "Fly" : "HighJump", Math.min(5, (t.y - airStartY - apex) * 3 + 1), String.format(Locale.ROOT, "Bedrock: rose %.2f blocks above the ground it left (jump reaches %.2f)", t.y - airStartY, apex));
             airStartY = t.y; // one flag per climb
             if (config().bool("bedrock-setback", true)) setback();
         }

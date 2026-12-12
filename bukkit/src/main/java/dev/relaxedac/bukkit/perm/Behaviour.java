@@ -61,7 +61,7 @@ public enum Behaviour {
         String t = type == null ? "" : type;
         return switch (check) {
             case "simulation", "envelope" -> switch (t) {
-                case "Fly", "FastFall", "Gravity", "Vertical", "Elytra", "AirJump", "NoJumpDelay" -> FLY;
+                case "Fly", "HighJump", "FastFall", "Gravity", "Vertical", "Elytra", "AirJump", "NoJumpDelay" -> FLY;
                 case "Speed" -> SPEED;
                 case "Step" -> STEP;
                 case "NoSlow" -> NOSLOW;

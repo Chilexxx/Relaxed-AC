@@ -36,4 +36,17 @@ class BedrockAimTest {
         for (int i = 0; i < 20; i++) if (never.side(0.9, 100, false, i * 6)) flags++;
         assertTrue(flags >= 10, flags + " flags");
     }
+
+    @Test
+    void hitsBehindTheBack() {
+        BedrockAim touch = new BedrockAim(), aura = new BedrockAim(), mouse = new BedrockAim();
+        int flags = 0;
+        for (int i = 0; i < 30; i++) mouse.click(0.05);
+        for (int i = 0; i < 200; i++) {
+            assertFalse(touch.hit(i % 60, i * 8)); // taps mobs all over the screen
+            assertFalse(mouse.hit(i % 10 == 0 ? 30 : 5, i * 8)); // a mob ran past now and then
+            if (aura.hit(i * 37 % 180, i * 9)) flags++;
+        }
+        assertTrue(flags > 20, flags + " flags");
+    }
 }

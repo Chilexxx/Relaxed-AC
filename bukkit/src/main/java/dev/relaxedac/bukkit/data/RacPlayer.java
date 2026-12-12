@@ -1421,6 +1421,7 @@ public final class RacPlayer {
             if (motion.id() == entityId) {
                 compensated.add(pre(), post(ctx), null, b -> b.delta = dv, "velocity");
                 lastKnockbackTick = clientTicks;
+                if (bedrock) latency.onAnswer(post(ctx), () -> checks.lenient.knocked(dv.y()));
             } else if (motion.id() == sentVehicleId) {
                 int vid = motion.id();
                 latency.onAnswer(post(ctx), () -> {

@@ -59,6 +59,7 @@ public final class LenientMovementCheck extends Check {
 
     public void onTick(TickData t) {
         groundOverride = -1;
+        if (player.bedrock()) knockback(t);
         // A tick without a position (only turning, or a status packet) moves nothing: the air counters carry on,
         // else a fly cheat that sends a rotation every few ticks would never reach the limits.
         // The Bedrock speed model needs consecutive positions though: after a gap it starts over, as before.
@@ -208,6 +209,67 @@ public final class LenientMovementCheck extends Check {
      * flagged, so rounding, Geyser's collision corrections and Bedrock's own small physics differences
      * never are. Vertically, no jump goes higher than the jump strength allows.
      */
+    private double hoverY = Double.NaN;
+    private int hoverTicks;
+
+    /** Feet that stay at one height above the water, with nothing but the water below them. */
+    private void walkOnWater(TickData t, PlayerEnv env, boolean supported, int now) {
+        var table = player.plugin().blockTable();
+        int water = dev.relaxedac.bukkit.engine.block.BlockTable.F_WATER | dev.relaxedac.bukkit.engine.block.BlockTable.F_LAVA;
+        int bx = (int) Math.floor(t.x), bz = (int) Math.floor(t.z), feet = (int) Math.floor(t.y);
+        int at = player.world().state(bx, feet, bz), under = player.world().state(bx, feet - 1, bz), over = player.world().state(bx, feet + 1, bz);
+        boolean above = at >= 0 && over >= 0 && !table.has(over, water)
+                && (table.has(at, water) ? t.y - feet >= 0.75 : under >= 0 && table.has(under, water) && t.y - feet < 0.3);
+        String tp = player.plugin().traceMovementPrefix;
+        if (tp != null && player.name.startsWith(tp) && (above || at >= 0 && table.has(at, water))) {
+            player.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-water] %s t=%d y=%.4f dy=%.4f above=%b supported=%b free=%b entity=%b n=%d",
+                    player.name, now, t.y, t.y - lastY, above, supported, nothingBelow(t), entityBelow(t), hoverTicks));
+        }
+        if (!above || supported || !nothingBelow(t) || player.recentPlaces.standsOn(t.x, t.y, t.z, 0.3 * env.scale, now) || entityBelow(t)
+                || env.levitation >= 0 || gliding || player.movement().body.fallFlying) {
+            hoverTicks = 0;
+            hoverY = Double.NaN;
+            return;
+        }
+        if (!(Math.abs(t.y - hoverY) < 0.07)) {
+            hoverY = t.y;
+            hoverTicks = 0;
+        } else if (++hoverTicks >= 12 && !allowed("Jesus")) {
+            hoverTicks = 6;
+            flag("Jesus", 1.5, "Bedrock: stays on top of the water with nothing to stand on");
+            if (config().bool("bedrock-setback", true)) setback();
+        }
+    }
+
+    private int knockTick = -1000, knockWait = -1, lastLiftTick = -1000, knocksIgnored;
+
+    /** The client has got a knockback that throws it upwards. */
+    public void knocked(double up) {
+        if (up < 0.2 || knockWait >= 0 || !has || !prevSupported || !prevKnown || gliding || player.vehicleId() >= 0 || player.dead()) return;
+        double hw = 0.3 * player.compensated().env().scale;
+        var head = new dev.relaxedac.bukkit.engine.math.Box(lastX - hw, lastY + 0.5, lastZ - hw, lastX + hw, lastY + 2.4, lastZ + hw);
+        if (!plainAround(lastX, lastY, lastZ) || !player.collisionWorld().context(lastY, false, false, 0).noCollision(head)) return;
+        knockTick = player.clientTicks();
+        knockWait = 30; // the answer can come from Geyser itself, long before the game has it
+    }
+
+    private void knockback(TickData t) {
+        if (t.hasPos && has && t.y - lastY > 0.1) lastLiftTick = player.clientTicks();
+        if (knockWait < 0) return;
+        if (player.movement().hasPendingTeleport() || player.movement().ticksSinceTeleport() < 40 || player.dead() || player.vehicleId() >= 0) {
+            knockWait = -1;
+        } else if (lastLiftTick >= knockTick - 10) {
+            knockWait = -1;
+            knocksIgnored = Math.max(0, knocksIgnored - 1);
+        } else if (player.clientTicks() - knockTick > knockWait) {
+            knockWait = -1;
+            if (++knocksIgnored >= 3 && !allowed("Velocity")) {
+                knocksIgnored = 2;
+                flag("Velocity", 1.5, "Bedrock: was not moved by the last hits it took");
+            }
+        }
+    }
+
     private int lastSprintTick = -1000, lastUprightTick;
 
     private void bedrockModel(TickData t, double dx, double dy, double dz, double h, PlayerEnv env, boolean exemptMotion) {
@@ -228,6 +290,7 @@ public final class LenientMovementCheck extends Check {
         boolean touching = supported && (!nothingBelowAt(lastX, lastY, lastZ, 0.001) || edge && !nothingBelowAt(edgeX, lastY, edgeZ, 0.001)
                 || player.recentPlaces.under(lastX, lastY, lastZ, half, now, 0.001)
                 || edge && player.recentPlaces.under(edgeX, lastY, edgeZ, half, now, 0.001));
+        walkOnWater(t, env, supported, now);
         if (exemptMotion || special || env.slowFalling && dy > 0 || env.levitation >= 0 || player.movement().body.fallFlying
                 || pushedByEntities(t) || bedrockSkip > 0) {
             if (bedrockSkip > 0) bedrockSkip--;

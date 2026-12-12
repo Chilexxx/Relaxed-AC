@@ -701,7 +701,7 @@ public final class WorldChecks {
         }
     }
 
-    private final BedrockAim bedrockAim = new BedrockAim();
+    public final BedrockAim bedrockAim = new BedrockAim();
     private int scaffoldUntil;
 
     private void bedrockAim(Target tg, Vec3 look, float pitch) {

@@ -21,6 +21,23 @@ public final class BedrockAim {
         }
     }
 
+    private double blindHits;
+    private int lastHitTick;
+
+    /**
+     * A hit on a mob {@code angle} degrees away from the look. A finger on a screen only reaches what is on the screen,
+     * somebody with a crosshair only what is near it. True when it keeps happening.
+     */
+    public boolean hit(double angle, int tick) {
+        blindHits = Math.max(0, blindHits - (tick - lastHitTick) / 200.0);
+        lastHitTick = tick;
+        if (angle > BEHIND || angle > 20 && hasCrosshair()) blindHits++;
+        else if (angle < 8) blindHits = Math.max(0, blindHits - 0.5);
+        if (blindHits < 4 || angle < 20) return false;
+        blindHits = 3.5;
+        return true;
+    }
+
     public boolean hasCrosshair() { return aimed >= 10 && aimed >= 4 * elsewhere; }
 
     /**

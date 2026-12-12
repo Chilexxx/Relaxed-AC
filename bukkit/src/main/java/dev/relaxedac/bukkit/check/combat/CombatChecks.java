@@ -36,6 +36,7 @@ public final class CombatChecks {
     /** Set during a tick when its attack packets must not reach the server. */
     public boolean cancelAttacks;
     private int auraUntil;
+    private final ClickRate clickRate = new ClickRate();
     private long lastAttackMillis;
 
     public CombatChecks(RacPlayer p, CheckManager m) {
@@ -57,6 +58,8 @@ public final class CombatChecks {
         eyeY = p.movement().lastY + p.movement().body.pose.eye((float) p.compensated().env().scale);
         swung = false;
         cancelAttacks = false;
+        lastYaw = p.movement().yaw;
+        lastPitch = p.movement().pitch;
     }
 
     /** A teleport was accepted in this tick: the client attacks from the new position. */
@@ -91,6 +94,10 @@ public final class CombatChecks {
         if (p.heldCertainly(VanillaData.ItemInfo::piercing)) {
             badAttack.flag("Spear", 1.0, "attack packet while holding a spear (vanilla stabs)");
             return false;
+        }
+        if (p.bedrock() && clickRate.hitAt(System.nanoTime() / 1.0E6)) {
+            multiAura.flag("AutoClicker", 1.0, "Bedrock: one hit on nearly every tick, never two (20 a second)");
+            auraUntil = p.clientTicks() + 40;
         }
         if (p.bedrock()) {
             // A Bedrock touch screen can tap two mobs within one tick; three is no hand.
@@ -279,6 +286,20 @@ public final class CombatChecks {
      * place the entity had within the recent window (latency plus Bedrock's interpolation), the hit must be
      * within the attack range plus a margin for Bedrock's hit detection.
      */
+    private float lastYaw, lastPitch;
+
+    /** Degrees between a look and the nearest part of a box. */
+    private double angleTo(Box b, double ey, float yaw, float pitch) {
+        Vec3 look = WorldChecks.lookVector(yaw, pitch);
+        double best = -1;
+        for (int i = 0; i < 125; i++) {
+            double x = b.minX() + (b.maxX() - b.minX()) * (i % 5) / 4 - eyeX, y = b.minY() + (b.maxY() - b.minY()) * (i / 5 % 5) / 4 - ey,
+                    z = b.minZ() + (b.maxZ() - b.minZ()) * (i / 25) / 4 - eyeZ;
+            best = Math.max(best, (x * look.x + y * look.y + z * look.z) / Math.max(1.0E-6, Math.sqrt(x * x + y * y + z * z)));
+        }
+        return Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, best))));
+    }
+
     private void verifyBedrock(EntityTracker.Tracked e, int id, String what, boolean attack, double entityRange,
                                AttackRange custom, PlayerEnv env) {
         dev.relaxedac.bukkit.config.RacConfig.CheckConfig rc = reach.config();
@@ -295,6 +316,18 @@ public final class CombatChecks {
         if (tracePrefix != null && p.name.startsWith(tracePrefix)) {
             p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-hit] %s bedrock %s %s#%d closest=%.4f limit=%.2f window=%dms",
                     p.name, what, e.type, id, closest, limit, window));
+        }
+        if (attack && closest > 0.8) {
+            float yaw = p.movement().yaw, pitch = p.movement().pitch;
+            // the look of this tick and of the one before: a quick turn of the head is no aura
+            double angle = Math.min(angleTo(pb, eyes[0], yaw, pitch), angleTo(pb, eyes[0], lastYaw, lastPitch));
+            if (p.plugin().traceMovementPrefix != null && p.name.startsWith(p.plugin().traceMovementPrefix))
+                p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-aim] %s %.0f degrees, crosshair=%b", p.name, angle, p.checks().world.bedrockAim.hasCrosshair()));
+            if (p.checks().world.bedrockAim.hit(angle, p.clientTicks()) && !multiAura.allowed("Aura")) {
+                multiAura.flag("Aura", 1.0, String.format(Locale.ROOT, "Bedrock: keeps hitting mobs it does not look at (%s, %.0f degrees away)", e.type, angle));
+                auraUntil = p.clientTicks() + 40;
+                if (multiAura.stopsBedrock("Aura")) cancelAttacks = true;
+            }
         }
         if (closest > limit && attack) {
             // out of reach of every place the mob was in: that hit does not count, whatever is thought of the player

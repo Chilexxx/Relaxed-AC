@@ -59,7 +59,7 @@ public abstract class Check {
         return switch (name) {
             case "badpackets" -> java.util.List.of("Invalid", "Pitch");
             case "reach" -> java.util.List.of("Bedrock");
-            case "multiaura" -> java.util.List.of("Bedrock");
+            case "multiaura" -> java.util.List.of("Bedrock", "Aura", "AutoClicker");
             case "nuker", "fastbreak" -> java.util.List.of("Bedrock");
             case "timer" -> java.util.List.of("Speed");
             case "interact" -> java.util.List.of("Scaffold");

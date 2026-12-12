@@ -98,7 +98,7 @@ public final class CombatChecks {
                     && multiAura.flag("Bedrock", 1.0, tick.attacked.size() + " different targets in one tick (Bedrock)")) {
                 auraUntil = p.clientTicks() + 40; // none of its hits count, nor those of the next two seconds
             }
-            if (p.clientTicks() < auraUntil && !multiAura.allowed("Bedrock")) {
+            if (p.clientTicks() < auraUntil && multiAura.stopsBedrock("Bedrock")) {
                 cancelAttacks = true; // the first ones of this tick as well
                 return false;
             }
@@ -298,7 +298,7 @@ public final class CombatChecks {
         }
         if (closest > limit && attack) {
             // out of reach of every place the mob was in: that hit does not count, whatever is thought of the player
-            if (!reach.allowed("Bedrock")) cancelAttacks = true;
+            if (reach.stopsBedrock("Bedrock")) cancelAttacks = true;
             if (reach.buffered(1.0, rc.num("bedrock-buffer", 2.0), "Bedrock", Math.min(5.0, (closest - limit) * 3 + 1),
                     String.format(Locale.ROOT, "Bedrock: %s %s at %.2f blocks (max %.2f)", what, e.type, closest, limit))) {
                 cancelAttacks = true;

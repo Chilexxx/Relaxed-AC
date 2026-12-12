@@ -81,6 +81,11 @@ public abstract class Check {
      * Records a violation. Returns true when the configured setback threshold is reached, so the
      * caller should prevent the action (setback, cancel, rewrite).
      */
+    /** Whether what this check finds is undone for a Bedrock player (the owner can choose to only tell staff). */
+    public boolean stopsBedrock(String type) {
+        return player.bedrock() && player.plugin().config().bedrockStop && !allowed(type);
+    }
+
     public boolean flag(String type, double amount, String details) {
         // a check that is switched off (or off for Bedrock, or bypassed by permission) neither flags nor acts
         if (!active() || allowed(type) || !typeApplies(type)) return false;

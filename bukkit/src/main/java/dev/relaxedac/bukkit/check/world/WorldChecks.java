@@ -515,6 +515,11 @@ public final class WorldChecks {
         BlockHitResult hit = use.getHitResult();
         BlockPos pos = hit.getBlockPos();
         p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM_ON");
+        if (p.clientTicks() < scaffoldUntil && hit.getDirection().getStepY() == 0 && interact.stopsBedrock("Scaffold")) {
+            // still judged, so that it stays stopped for as long as the scaffold runs
+            targets.add(new Target("scaffold", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, true));
+            return cancelPlace(use);
+        }
         if (p.bedrock()) {
             BlockPos next = pos.relative(hit.getDirection());
             p.recentPlaces.note(next.getX(), next.getY(), next.getZ(), p.clientTicks());
@@ -697,6 +702,7 @@ public final class WorldChecks {
     }
 
     private final BedrockAim bedrockAim = new BedrockAim();
+    private int scaffoldUntil;
 
     private void bedrockAim(Target tg, Vec3 look, float pitch) {
         if (tg.location == null || tg.unstable && !tg.place || env().instabuild && !tg.place) return;
@@ -715,6 +721,7 @@ public final class WorldChecks {
         boolean underFeet = Math.abs(tg.y + 1 - p.movement().lastY) < 1.3 && Math.abs(tg.x + 0.5 - eyeX) < 1 && Math.abs(tg.z + 0.5 - eyeZ) < 1;
         double angle = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, best))));
         if (bedrockAim.side(off, angle, ahead && underFeet, p.clientTicks())) {
+            scaffoldUntil = p.clientTicks() + 60;
             interact.flag("Scaffold", 1.0, angle > 60 ? String.format(Locale.ROOT, "Bedrock: keeps placing blocks it does not look at (%.0f degrees away)", angle)
                     : String.format(Locale.ROOT, "Bedrock: keeps placing blocks %.2f blocks beside the crosshair", off));
         }

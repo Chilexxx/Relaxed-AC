@@ -62,6 +62,7 @@ public final class SimulationCheck extends Check {
             case "Step" -> "stepped " + d + " blocks higher than vanilla";
             case "NoSlow" -> "moved " + d + " blocks too fast while using an item";
             case "Velocity" -> "ignored knockback by " + d + " blocks";
+            case "Jesus" -> "stayed on top of a fluid (" + d + " blocks off)";
             case "DelayPackets" -> "walks at eating / blocking speed but never sent the use (lag keeps packets in order)";
             case "NoMove" -> "position " + d + " blocks off while claiming to stand still";
             default -> "movement " + d + " blocks off vanilla physics";

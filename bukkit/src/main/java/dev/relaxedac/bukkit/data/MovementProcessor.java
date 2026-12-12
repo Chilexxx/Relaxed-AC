@@ -681,10 +681,19 @@ public final class MovementProcessor {
                 out.dropMove = d.hasMove;
                 return out;
             }
+            // Flagged, and the client goes on from where it is. A small error is followed (the next tick starts from
+            // the velocity the movement implies): judged from our own, the same error would be flagged again on every
+            // tick until friction has worn it off. A cheat that keeps adding speed is off again on the next tick.
+            if (d.hasPos && offset < FOLLOW_OFFSET) best = solved(best, d, base, env, envMaybe, uncertain);
+            if (!d.hasPos) {
+                // it did not move: without this the predicted place drifts further away from it every tick
+                best.body.setPos(lastX, lastY, lastZ);
+                best.body.delta = Vec3d.ZERO;
+            }
             accept(best.body, d);
         }
 
-        if (!d.hasMove && !uncertainTick) {
+        if (!d.hasMove && !uncertainTick && !p.checks().groundSpoof.claimedAirRecently()) {
             p.checks().badPackets.missingStatus(best.body.onGround, best.body.horizontalCollision);
         }
         if (before.onGround) groundTicks++;
@@ -1019,18 +1028,20 @@ public final class MovementProcessor {
     private static final int SILENT_USE_TICKS = 100;
 
     /**
-     * The client moves exactly as slow as somebody eating or blocking, with a usable item in hand, and never told
+     * The client moves exactly as slow as somebody eating or blocking, with such an item in the hotbar, and never told
      * us of a use. Vanilla sends the use in the tick it starts, before that tick's movement, and the connection
      * keeps that order however slow it is: the use was held back while the movement went on.
      */
     private boolean silentUse(TickData d, TickInput base, PlayerEnv env, PlayerEnv envMaybe, List<Compensated.Change> uncertain, int dims) {
-        if (usingItem || serverUsing || useEndPending != 0 || useUncertainTicks > 0 || !d.hasPos || !p.strictMovement()) return false;
+        if (usingItem || serverUsing) lastUseTick = p.clientTicks();
+        if (useEndPending != 0 || useUncertainTicks > 0 || !d.hasPos || !p.strictMovement()) return false;
         if (p.clientTicks() - lastUseTick < SILENT_USE_TICKS) return false;
         if (!(kForward ^ kBackward) && !(kLeft ^ kRight)) return false; // only walking shows the slowdown
-        var main = p.snapshot().slot(p.heldSlot());
-        var off = p.snapshot().slot(9);
-        for (var item : new dev.relaxedac.bukkit.nms.VanillaData.ItemInfo[]{main, off}) {
-            if (item.empty() || !item.usable()) continue;
+        // the whole hotbar and the off hand: the hotbar key before the use may be held back with it
+        java.util.Set<Float> speeds = new java.util.HashSet<>();
+        for (int slot = 0; slot <= 9; slot++) {
+            var item = p.snapshot().slot(slot);
+            if (item.empty() || !item.usable() || item.useSpeed() >= 1.0F || !speeds.add(item.useSpeed())) continue;
             TickInput in = base.clone();
             in.usingItem = true;
             in.itemUseSpeedMultiplier = item.useSpeed();
@@ -1040,6 +1051,25 @@ public final class MovementProcessor {
             }
         }
         return false;
+    }
+
+    private static final double FOLLOW_OFFSET = 0.03;
+
+    /** On top of a fluid (it is under the feet, not around the body) and not sinking into it. */
+    private boolean onFluid(TickData d) {
+        if (d.y < lastY - 1.0E-7) return false;
+        var t = p.plugin().blockTable();
+        var w = p.world();
+        int below = McMath.floor(d.y - 0.15), body = McMath.floor(d.y + 0.6);
+        boolean fluid = false;
+        for (int i = 0; i < 4; i++) {
+            int x = McMath.floor(d.x + ((i & 1) == 0 ? -0.3 : 0.3)), z = McMath.floor(d.z + ((i & 2) == 0 ? -0.3 : 0.3));
+            if (t.isFluid(w.confirmed(x, body, z))) return false;
+            int s = w.confirmed(x, below, z);
+            if (t.isFluid(s)) fluid = true;
+            else if (dev.relaxedac.bukkit.nms.VanillaData.fullOutline(s)) return false; // the shore: something to stand on
+        }
+        return fluid;
     }
 
     private int jumpCheatTick = Integer.MIN_VALUE;
@@ -1056,6 +1086,7 @@ public final class MovementProcessor {
 
     private String classify(PlayerBody predicted, TickData d, int mask) {
         if (!d.hasPos) return "NoMove";
+        if (onFluid(d)) return "Jesus";
         double dy = d.y - predicted.y;
         double dh = Math.hypot(d.x - predicted.x, d.z - predicted.z);
         if (usingItem && dh > Math.abs(dy)) return "NoSlow";

@@ -19,7 +19,8 @@ public final class PlainReason {
             case "badpackets", "badattack" -> packets(t);
             case "simulation", "envelope" -> movement(t);
             case "groundspoof" -> t.equals("NoFall") ? "Lied about standing on the ground to take no fall damage"
-                    : t.equals("Criticals") ? "Lied about being in the air to land critical hits" : "Lied about standing on the ground";
+                    : t.equals("Criticals") ? "Lied about being in the air to land critical hits"
+                    : t.equals("AntiHunger") ? "Pretends not to walk or sprint, to lose no hunger" : "Lied about standing on the ground";
             case "vehicle" -> "Moved a boat or mount in a way the game does not allow";
             case "timer" -> t.equals("PingSpoof") || t.equals("Blink") ? "Held back the connection while still playing"
                     : "Played faster than normal game speed";
@@ -63,11 +64,13 @@ public final class PlainReason {
         return switch (t) {
             case "DelayPackets" -> "Held back clicks and sent them later (not lag)";
             case "Sequence", "Order", "Reorder" -> "Sent actions in an impossible order";
+            case "Scaffold" -> "Places blocks under their feet like a program (scaffold)";
             case "Rotation", "SameRotation", "Pitch" -> "Looked two ways at once";
             case "MultiTarget" -> "Hit several targets at the same moment";
             case "Teleport" -> "Answered a teleport wrongly";
             case "NoReminder" -> "Stopped sending their position (freecam, blink or a freeze)";
             case "Sprint", "DoubleSprint" -> "Sprinted in a way the game does not allow";
+            case "AntiHunger" -> "Pretends not to walk or sprint, to lose no hunger";
             case "Input", "DoubleInput" -> "The keys pressed do not match the movement";
             case "DoubleMove" -> "Moved twice in one moment";
             case "Abilities", "DoubleAbilities", "Fly" -> "Tried to fly without permission";
@@ -100,8 +103,8 @@ public final class PlainReason {
 
     private static String interact(String t) {
         return switch (t) {
-            case "AutoBuild" -> "Keeps placing blocks without looking at them (auto builder, printer or scaffold)";
-            case "Scaffold" -> "Built with blocks they were not looking at (scaffold)";
+            case "AutoBuild" -> "Keeps placing blocks without looking at them (auto builder or printer)";
+            case "Scaffold" -> "Places blocks under their feet without looking at them (scaffold)";
             case "AutoCrystal" -> "Placed a crystal without looking at the spot";
             case "Place" -> "Placed a block without looking at the spot";
             default -> "Clicked something they were not looking at";

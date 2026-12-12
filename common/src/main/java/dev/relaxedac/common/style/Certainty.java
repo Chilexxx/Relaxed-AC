@@ -40,7 +40,7 @@ public final class Certainty {
     private static double weight(String check, String type) {
         switch (type) {
             // a frozen game, a dropped connection or a rejoin does this too
-            case "NoReminder", "PingSpoof", "Blink", "TickEnd", "Input" -> {
+            case "NoReminder", "PingSpoof", "Blink", "TickEnd", "Input", "AntiHunger" -> {
                 return 0.10;
             }
             // packets in an order no connection can produce

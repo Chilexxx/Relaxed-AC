@@ -786,26 +786,28 @@ public final class WorldChecks {
         trace(tg, "mismatch: " + mismatch);
         String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.what.equals("crystal") ? "AutoCrystal"
                 : tg.what.equals("scaffold") ? "Scaffold" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
-        if ((type.equals("Place") || type.equals("Scaffold")) && keepsBuildingBlind(tg.x, tg.y, tg.z)) type = "AutoBuild";
+        if ((type.equals("Place") || type.equals("Scaffold")) && keepsBuildingBlind(tg.x, tg.y, tg.z, type.equals("Scaffold"))) type = "AutoBuild";
         // one unexplained click can still be the 0.0002 blocks of movement a client does not report: two in a row is not
         interact.buffered(1.0, p.strictMovement() ? 1.0 : 2.5, type, 1.0,
                 tg.what + " " + tg.x + "," + tg.y + "," + tg.z + ": " + mismatch);
         if (!pointOnly) p.cortex().onHiddenInteraction(tg.x, tg.y, tg.z);
     }
 
-    /** Where and when the last clicks that did not match the crosshair were: {tick, block}. */
+    /** Where and when the last clicks that did not match the crosshair were: {tick, block, 1 = under the feet}. */
     private final java.util.ArrayDeque<long[]> blindPlaces = new java.util.ArrayDeque<>();
 
     /**
      * Five different blocks within ten seconds clicked without looking at them, over more than a second (a burst of
-     * held-back packets arrives all at once): a program is building (printer, schematic builder, scaffold).
+     * held-back packets arrives all at once): a program is building (printer, schematic builder).
+     * When most of them went under the player's own feet it is a scaffold, which keeps its own name.
      */
-    private boolean keepsBuildingBlind(int x, int y, int z) {
+    private boolean keepsBuildingBlind(int x, int y, int z, boolean underFeet) {
         long now = p.clientTicks(), pos = BlockPos.asLong(x, y, z);
         blindPlaces.removeIf(b -> now - b[0] > 200 || b[1] == pos);
-        blindPlaces.addLast(new long[]{now, pos});
+        blindPlaces.addLast(new long[]{now, pos, underFeet ? 1 : 0});
         if (blindPlaces.size() > 32) blindPlaces.removeFirst();
-        return blindPlaces.size() >= 5 && now - blindPlaces.peekFirst()[0] > 20;
+        long under = blindPlaces.stream().filter(b -> b[2] == 1).count();
+        return under * 2 < blindPlaces.size() && blindPlaces.size() >= 5 && now - blindPlaces.peekFirst()[0] > 20;
     }
 
     /** testing.trace-movement: what the crosshair check made of every click of a traced player. */

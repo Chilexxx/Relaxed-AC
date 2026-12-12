@@ -1086,6 +1086,8 @@ public final class RacPlayer {
             return checks.world.onUseItem(use, tick) ? pk : null;
         }
         if (pk instanceof ServerboundUseItemOnPacket useOn) {
+            var clicked = useOn.getHitResult().getBlockPos();
+            bad.blockClicked(clicked.getX(), clicked.getY(), clicked.getZ());
             bad.phase(BadPacketsCheck.PHASE_ACTION, "use item on", passenger);
             bad.onInteraction();
             bad.onBlockClick();

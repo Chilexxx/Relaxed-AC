@@ -128,8 +128,25 @@ public final class BadPacketsCheck extends Check {
     public void phase(int p, String what, boolean passenger) {
         if (!strict()) return;
         if (passenger && p >= PHASE_SPRINT) return; // passengers send Rot + vehicle move before the sprint command
-        if (p < phase) violation("Order", what + " after " + phaseName(phase) + " in the same tick");
+        if (p < phase) violation(p == PHASE_ACTION && bridgesLate() ? "Scaffold" : "Order", what + " after " + phaseName(phase) + " in the same tick");
         else phase = p;
+    }
+
+    private final java.util.ArrayDeque<Integer> lateUnderFeet = new java.util.ArrayDeque<>();
+
+    /** A block clicked under the player's feet after this tick's movement went out (called before phase()). */
+    public void blockClicked(double x, double y, double z) {
+        var m = player.movement();
+        if (phase <= PHASE_ACTION || y > m.lastY - 0.9 || Math.abs(x + 0.5 - m.lastX) > 2.6 || Math.abs(z + 0.5 - m.lastZ) > 2.6) return;
+        lateUnderFeet.addLast(player.clientTicks());
+        if (lateUnderFeet.size() > 8) lateUnderFeet.removeFirst();
+    }
+
+    /** Clicks and swings after the movement, three or more of them on blocks under the feet within ten seconds. */
+    private boolean bridgesLate() {
+        int now = player.clientTicks();
+        lateUnderFeet.removeIf(t -> now - t > 200);
+        return lateUnderFeet.size() >= 3 && now - lateUnderFeet.peekLast() <= 2;
     }
 
     private static String phaseName(int p) {
@@ -406,7 +423,7 @@ public final class BadPacketsCheck extends Check {
         if (!judged()) return;
         buffer += 1;
         if (buffer > 3) {
-            flag("Input", 0.5, "reported " + reported + " but moved like " + actual);
+            flag(actual.equals(reported + " sprint") ? "AntiHunger" : "Input", 0.5, "reported " + reported + " but moved like " + actual);
             buffer = 2;
         }
     }

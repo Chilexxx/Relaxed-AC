@@ -68,8 +68,15 @@ public final class VehicleProcessor {
         lastX = x;
         lastY = y;
         lastZ = z;
-        grace = Math.max(grace, 2);
+        // Our own snap-back put the vehicle where we judged it legit, carrying on from the legit state: its next
+        // ticks are judged. Excusing them let boat fly climb a little after every snap-back.
+        boolean own = ownSnaps > 0 && Math.abs(x - snapX) < 1.0E-4 && Math.abs(y - snapY) < 1.0E-4 && Math.abs(z - snapZ) < 1.0E-4;
+        if (own) ownSnaps--;
+        else grace = Math.max(grace, 2);
     }
+
+    private int ownSnaps;
+    private double snapX, snapY, snapZ;
 
     /** A correction was confirmed for a vehicle we no longer ride. */
     public void correctionDropped() { if (corrections > 0) corrections--; }
@@ -140,6 +147,10 @@ public final class VehicleProcessor {
             long allowMs = Math.max(250, p.ping() * 2L + 150);
             if ((now - noSteerSince) / 1_000_000L > allowMs && p.vehicleStable() && p.snapshot().fresh() && check.active()) {
                 check.flag("Control", 1.0, "moved a " + tracked.type + " it cannot steer (saddle/harness/steering item)");
+                // the server never moved it, but the client keeps riding it around on its own screen: take the
+                // player off, so the cheat ends for the client too (and the alerts stop)
+                p.forceDismount();
+                noSteerSince = now;
                 return snapBack(pos);
             }
             // vanilla ignores moves for a mob the player does not control: nothing here is accepted as a position,
@@ -395,11 +406,25 @@ public final class VehicleProcessor {
         return dist2(pos, x, y, z) <= r * r;
     }
 
+    private int snapStreak, lastSnapTick = Integer.MIN_VALUE;
+
     private boolean snapBack(Vec3 attempted) {
+        // A client that ignores the corrections (entity control, vehicle "no setback") keeps flying on its own
+        // screen while the server holds the vehicle: after 5 corrections within 2 s the rider is taken off.
+        int now = p.clientTicks();
+        snapStreak = now - lastSnapTick <= 40 ? snapStreak + 1 : 1;
+        lastSnapTick = now;
+        if (snapStreak >= 5) {
+            snapStreak = 0;
+            p.forceDismount();
+        }
         // counted as a correction when it is written (RacPlayer.outbound), confirmed by the ping behind it
         p.send(new ClientboundMoveVehiclePacket(new Vec3(lastX, lastY, lastZ), lastYaw, lastPitch));
         if (body != null) body.setPos(lastX, lastY, lastZ);
-        grace = Math.max(grace, 2);
+        ownSnaps = Math.min(ownSnaps + 1, 8);
+        snapX = lastX;
+        snapY = lastY;
+        snapZ = lastZ;
         return false;
     }
 

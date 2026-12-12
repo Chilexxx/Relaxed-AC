@@ -317,7 +317,10 @@ public final class CortexBridge {
             }
         }
         XrayTrialPlan plan = pc.pollXrayPlan(System.nanoTime());
-        if (plan != null) p.plugin().xray().fill(p, plan);
+        if (plan != null) {
+            if (p.traced()) p.plugin().getLogger().info("[trace-xray] " + p.name + " mining session closed: replaying it");
+            p.plugin().xray().fill(p, plan);
+        }
     }
 
     public void evaluate(XrayTrialPlan plan) {

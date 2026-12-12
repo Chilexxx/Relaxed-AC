@@ -1169,6 +1169,10 @@ public final class RacPlayer {
         if (pk instanceof ServerboundSignUpdatePacket) {
             return checks.inventory.onSignUpdate();
         }
+        if (pk instanceof net.minecraft.network.protocol.game.ServerboundEditBookPacket book) {
+            checks.badPackets.onEditBook(book.pages(), book.title().isPresent());
+            return true;
+        }
         if (pk instanceof ServerboundChatPacket) {
             return checks.inventory.chat(false);
         }
@@ -1300,6 +1304,10 @@ public final class RacPlayer {
     }
 
     /** Server-side close of the player's inventory (X-Carry): crafting grid items return to the inventory. */
+    public void forceDismount() {
+        plugin.scheduler().runAtEntity(bukkit, () -> bukkit.leaveVehicle());
+    }
+
     public void forceCloseInventory() {
         plugin.scheduler().runAtEntity(bukkit, bukkit::closeInventory);
     }

@@ -334,6 +334,31 @@ public final class BadPacketsCheck extends Check {
 
     public void illegalFly() { violation("Fly", "started flying without permission"); }
 
+    private final java.util.ArrayDeque<Long> fullBooks = new java.util.ArrayDeque<>();
+
+    /**
+     * Book bots (spam, chunk-ban or lag books) fill many full pages, often with random characters from all over
+     * Unicode, book after book. A person types a page at a time: several thousand characters in one edit, or
+     * a stream of full books, cannot be typed.
+     */
+    public void onEditBook(java.util.List<String> pages, boolean signing) {
+        int chars = 0, wide = 0;
+        for (String page : pages) {
+            chars += page.length();
+            for (int i = 0; i < page.length(); i++) if (page.charAt(i) > 0x7FF) wide++;
+        }
+        long now = System.nanoTime();
+        while (!fullBooks.isEmpty() && now - fullBooks.peekFirst() > 60_000_000_000L) fullBooks.pollFirst();
+        boolean full = chars >= 4000 || pages.size() >= 50 && chars >= 2000;
+        if (full) fullBooks.addLast(now);
+        String what = String.format(java.util.Locale.ROOT, "%s a book: %d pages, %d characters", signing ? "signed" : "edited", pages.size(), chars);
+        if (chars >= 400 && wide * 2 > chars) {
+            violation("BookBot", what + ", " + (100 * wide / chars) + "% random wide characters");
+        } else if (fullBooks.size() >= 2) {
+            violation("BookBot", what + " (" + fullBooks.size() + " full books in a minute)");
+        }
+    }
+
     public void unknownTeleport(int id) { violation("Teleport", "accepted unknown teleport " + id); }
 
     public void sameSlot() { violation("Slot", "selected the already selected hotbar slot"); }

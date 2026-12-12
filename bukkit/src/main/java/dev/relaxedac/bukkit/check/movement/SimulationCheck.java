@@ -57,6 +57,8 @@ public final class SimulationCheck extends Check {
             case "Speed" -> "moved " + d + " blocks further than vanilla allows";
             case "Fly" -> "rose or hovered " + d + " blocks more than gravity allows";
             case "FastFall" -> "fell " + d + " blocks faster than vanilla";
+            case "Parkour" -> "jumped off an edge without pressing the jump key";
+            case "AutoJump" -> "jumped without pressing the jump key";
             case "AirJump" -> "jumped in mid-air (" + d + " blocks off; air jump or no jump delay)";
             case "NoJumpDelay" -> "jumped again before vanilla's jump cooldown ended (" + d + " blocks off)";
             case "Step" -> "stepped " + d + " blocks higher than vanilla";

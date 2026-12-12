@@ -89,7 +89,7 @@ public enum Behaviour {
                 case "Aim" -> AIM;
                 case "KillAura", "CrystalAura" -> KILLAURA;
                 case "AutoFish" -> AUTOFISH;
-                case "EdgeJump" -> EDGEJUMP;
+                case "EdgeJump", "Parkour" -> EDGEJUMP;
                 case "Freecam" -> FREECAM;
                 default -> BOT;
             };

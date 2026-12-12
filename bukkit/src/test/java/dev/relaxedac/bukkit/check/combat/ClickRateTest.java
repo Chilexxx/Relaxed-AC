@@ -11,7 +11,7 @@ class ClickRateTest {
     void programAndFingers() {
         ClickRate program = new ClickRate();
         int flags = 0;
-        for (int t = 0; t < 300; t++) if (t % 25 > 4 && program.hitAt(t * 50 + 7 + Math.sin(t * 7.3) * 8)) flags++;
+        for (int t = 0; t < 600; t++) if (t % 25 > 4 && program.hitAt(t * 50 + 7 + Math.sin(t * 7.3) * 20)) flags++;
         assertTrue(flags > 3, flags + " flags");
         for (int seed = 0; seed < 200; seed++) {
             Random r = new Random(seed);

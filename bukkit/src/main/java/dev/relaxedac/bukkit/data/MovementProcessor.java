@@ -570,9 +570,15 @@ public final class MovementProcessor {
 
         // Nothing explains the movement with the reported keys: brute-force the inputs (rare for legit
         // players; bounded for cheaters so it cannot be used to burn CPU).
+        keylessJump = false;
         if (best.offset > 1.0E-3 && bruteForceCooldown-- <= 0) {
             Candidate bf = bruteForce(d, base, best, env, envMaybe, uncertain);
-            if (bf != null && bf.offset < best.offset) {
+            // The game itself never leaves the ground without the jump key (its auto-jump presses it): a program did.
+            // The jump is not accepted, the tick is judged as the one without it.
+            keylessJump = bf != null && bf.offset < EXACT && bf.input.jump && !base.jump && !bf.uncertain && !best.uncertain
+                    && graceTicks == 0 && dims == 0 && d.hasPos && bf.start.onGround && d.y - lastY > 0.3
+                    && comp.uncertain().isEmpty() && pushersLastTick == 0 && p.clientTicks() - lastPistonTick > 10;
+            if (bf != null && bf.offset < best.offset && !keylessJump) {
                 // only meaningful on fully certain ticks (no pending blocks, server changes or collisions)
                 if (bf.offset < TOLERANCE && !bf.uncertain && !best.uncertain && graceTicks == 0 && dims == 0
                         && d.hasPos) { // without a position: see Blink
@@ -817,7 +823,7 @@ public final class MovementProcessor {
         alternates.add(c.body);
     }
 
-    private boolean pistonGuess;
+    private boolean pistonGuess, keylessJump;
     private int lastPistonTick = -1000, pistonSlack;
     private int pushersLastTick;
     private int certainPushersLastTick;
@@ -1174,6 +1180,7 @@ public final class MovementProcessor {
         if (Math.sqrt(bx * bx + by * by + bz * bz) - Math.sqrt(ax * ax + ay * ay + az * az) > 3.0) {
             return p.checks().badPackets.blinkedRecently() ? "Blink" : "Teleport";
         }
+        if (keylessJump) return predicted.onGround ? "AutoJump" : "Parkour"; // without the jump it walks off the edge
         if (onFluid(d)) return "Jesus";
         double dy = d.y - predicted.y;
         double dh = Math.hypot(d.x - predicted.x, d.z - predicted.z);

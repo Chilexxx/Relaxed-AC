@@ -90,6 +90,7 @@ public final class PlainReason {
             case "Speed" -> "Moved faster than possible";
             case "Fly" -> "Flew or hovered";
             case "FastFall" -> "Fell faster than possible";
+            case "Parkour" -> "Jumps off edges by itself";
             case "AirJump" -> "Jumped in mid-air";
             case "NoJumpDelay" -> "Jumped again too quickly";
             case "Step" -> "Stepped up too high";

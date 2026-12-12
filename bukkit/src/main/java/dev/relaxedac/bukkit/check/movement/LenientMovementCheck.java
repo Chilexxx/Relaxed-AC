@@ -400,6 +400,9 @@ public final class LenientMovementCheck extends Check {
             lift = Math.max(0, lift - 0.02);
         } else {
             double more = dy - (prevDy - 0.08) * 0.98;
+            // a fall that ends at once is a landing on a block only the client has (its placing was refused): gliding
+            // is slow tick after tick
+            if (dy <= 0) more = Math.min(more, 0.12);
             if (more <= 0.03) lift = Math.max(0, lift - 0.01);
             else if ((lift += more) > config().num("bedrock-lift-buffer", 0.35) && !allowed("AirJump")) {
                 flag(dy > 0.3 && dy > prevDy + 0.1 ? "AirJump" : dy > 0.03 && atWall(t) ? "Spider" : dy > -0.03 ? "Fly" : "Glide", Math.min(3, more * 3 + 1), String.format(Locale.ROOT,

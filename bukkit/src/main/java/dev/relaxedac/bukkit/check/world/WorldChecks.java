@@ -7,6 +7,7 @@ import dev.relaxedac.bukkit.data.TickData;
 import dev.relaxedac.bukkit.engine.player.PlayerBody;
 import dev.relaxedac.bukkit.engine.player.PlayerEnv;
 import dev.relaxedac.bukkit.engine.player.Pose;
+import dev.relaxedac.bukkit.engine.math.McMath;
 import dev.relaxedac.bukkit.nms.VanillaData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -300,7 +301,9 @@ public final class WorldChecks {
 
     private boolean flagProgress(LateDig l) {
         float perTick = Math.max(1.0E-6F, l.state < 0 ? 0.0F : destroyStepAt(l.state));
-        return fastBreak.flag("Progress", Math.min(5.0, (1.0F - l.progress) * 5.0F + 1.0F),
+        // it dug for as long as the block takes, but started at once: the pause after the block before was skipped
+        boolean skippedDelay = l.ticksTaken > 5 && l.ticksTaken >= (int) Math.ceil(1.0 / perTick);
+        return fastBreak.flag(skippedDelay ? "BreakDelay" : "Progress", Math.min(5.0, (1.0F - l.progress) * 5.0F + 1.0F),
                 String.format(Locale.ROOT, "%s broken at %.0f%% after %d ticks (needs ~%d)",
                         VanillaData.blockName(l.state), l.progress * 100.0F, l.ticksTaken, (int) Math.ceil(1.0 / perTick)));
     }
@@ -782,6 +785,19 @@ public final class WorldChecks {
         boolean pointOnly = offPoint != Double.MAX_VALUE && bestDist == Double.MAX_VALUE;
         if (pointOnly) {
             mismatch = String.format(Locale.ROOT, "clicked a point that is not where the crosshair meets the block (%.5f blocks off)", offPoint);
+        }
+        // too far whatever the look: the nearest point of the block is out of reach from every eye height it could have
+        double nearest = Double.MAX_VALUE;
+        for (double ey : eyes) {
+            double nx = eyeX - McMath.clamp(eyeX, tg.x, tg.x + 1.0), ny = ey - McMath.clamp(ey, tg.y, tg.y + 1.0),
+                    nz = eyeZ - McMath.clamp(eyeZ, tg.z, tg.z + 1.0);
+            nearest = Math.min(nearest, Math.sqrt(nx * nx + ny * ny + nz * nz));
+        }
+        if (nearest > blockRange + 0.1) {
+            String far = String.format(Locale.ROOT, "%s %d,%d,%d: %.2f blocks away (max %.2f)", tg.what, tg.x, tg.y, tg.z, nearest, blockRange);
+            trace(tg, "mismatch: " + far);
+            interact.flag("Reach", 1.0, far);
+            return;
         }
         trace(tg, "mismatch: " + mismatch);
         String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.what.equals("crystal") ? "AutoCrystal"

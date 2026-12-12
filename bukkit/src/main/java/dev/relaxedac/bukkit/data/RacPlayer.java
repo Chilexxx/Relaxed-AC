@@ -280,6 +280,7 @@ public final class RacPlayer {
     public CortexBridge cortex() { return cortex; }
     public TickData tickData() { return tick; }
     private long loadDeadline = System.nanoTime() + 5_000_000_000L;
+    private int movesUnloaded;
 
     /**
      * The client finished loading the level ({@code ServerboundPlayerLoadedPacket}). Until then a vanilla
@@ -290,6 +291,16 @@ public final class RacPlayer {
         if (clientLoaded) return true;
         return !strictMovement() && System.nanoTime() > loadDeadline;
     }
+
+    /**
+     * A tick with a new position from a client that has not said it finished loading. A vanilla client never sends
+     * one (only the answer to a teleport); one that does so for half a second is in the world and is judged like any
+     * other. Some cheat clients leave the packet out after a respawn, which would switch every movement check off.
+     */
+    void movedWhileLoading() {
+        if (!clientLoaded && strictMovement() && ++movesUnloaded >= 10) clientLoaded = true;
+    }
+
     public int vehicleId() { return vehicleId; }
     private int lastVehicleChangeTick = -1000;
 
@@ -1180,8 +1191,10 @@ public final class RacPlayer {
             return checks.inventory.onSignUpdate();
         }
         if (pk instanceof net.minecraft.network.protocol.game.ServerboundEditBookPacket book) {
-            checks.badPackets.onEditBook(book.pages(), book.title().isPresent());
-            return true;
+            if (!checks.badPackets.onEditBook(book.pages(), book.title().isPresent())) return true;
+            // never written: the client shows its own copy of the pages, so it gets the real book back
+            plugin.scheduler().runAtEntity(bukkit, bukkit::updateInventory);
+            return false;
         }
         if (pk instanceof ServerboundChatPacket) {
             return checks.inventory.chat(false);
@@ -2035,6 +2048,7 @@ public final class RacPlayer {
             movement.initialized = false;
             movement.graceTicks = 40;
             clientLoaded = false;
+            movesUnloaded = 0;
             loadDeadline = System.nanoTime() + 5_000_000_000L;
             dead = false;
             cameraElsewhere = false; // a new player entity is its own camera

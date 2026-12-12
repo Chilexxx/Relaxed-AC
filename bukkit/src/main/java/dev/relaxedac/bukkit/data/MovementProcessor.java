@@ -383,11 +383,18 @@ public final class MovementProcessor {
                 || p.compensated().env().spectator || p.exempt() || !p.predicts();
         if (skip) {
             slotKeyOwed = false;
+            if (d.hasPos && initialized && !p.dead()) p.movedWhileLoading();
+            if (d.hasPos && ++skippedMoves % 100 == 40 && p.traced()) {
+                p.plugin().getLogger().info("[trace-skip] " + p.name + " not judged: initialized=" + initialized + " loaded=" + p.clientLoaded()
+                        + " vehicle=" + p.vehicleId() + "/" + p.vehicleSettled() + " dead=" + p.dead() + " sleeping=" + p.sleeping()
+                        + " spectator=" + p.compensated().env().spectator + " exempt=" + p.exempt() + " predicts=" + p.predicts());
+            }
             p.compensated().dropAnswered(); // nothing else consumes them while ticks are not simulated
             endKnown0();
             resync(d);
             return out;
         }
+        skippedMoves = 0;
         if (slotKeyOwed) {
             slotKeyOwed = false;
             PlayerBody slow = owedBody;
@@ -533,7 +540,8 @@ public final class MovementProcessor {
             Candidate bf = bruteForce(d, base, best, env, envMaybe, uncertain);
             if (bf != null && bf.offset < best.offset) {
                 // only meaningful on fully certain ticks (no pending blocks, server changes or collisions)
-                if (bf.offset < TOLERANCE && !bf.uncertain && !best.uncertain && graceTicks == 0 && dims == 0) {
+                if (bf.offset < TOLERANCE && !bf.uncertain && !best.uncertain && graceTicks == 0 && dims == 0
+                        && d.hasPos) { // without a position: see Blink
                     p.checks().badPackets.inputMismatch(base.describe(), bf.input.describe());
                 }
                 best = bf;
@@ -1054,6 +1062,8 @@ public final class MovementProcessor {
     }
 
     private static final double FOLLOW_OFFSET = 0.03;
+    /** Position packets in a row that were not judged. */
+    private int skippedMoves;
 
     /** On top of a fluid (it is under the feet, not around the body) and not sinking into it. */
     private boolean onFluid(TickData d) {
@@ -1086,6 +1096,11 @@ public final class MovementProcessor {
 
     private String classify(PlayerBody predicted, TickData d, int mask) {
         if (!d.hasPos) return "NoMove";
+        double ax = predicted.x - lastX, ay = predicted.y - lastY, az = predicted.z - lastZ;
+        double bx = d.x - lastX, by = d.y - lastY, bz = d.z - lastZ;
+        if (Math.sqrt(bx * bx + by * by + bz * bz) - Math.sqrt(ax * ax + ay * ay + az * az) > 3.0) {
+            return p.checks().badPackets.blinkedRecently() ? "Blink" : "Teleport";
+        }
         if (onFluid(d)) return "Jesus";
         double dy = d.y - predicted.y;
         double dh = Math.hypot(d.x - predicted.x, d.z - predicted.z);

@@ -29,7 +29,7 @@ public final class PlainReason {
             case "hitbox" -> "Hit someone without looking at them";
             case "noswing" -> "Hit without swinging their arm";
             case "multiaura" -> "Hit several targets at the same moment";
-            case "fastbreak" -> "Broke a block much faster than possible";
+            case "fastbreak" -> t.equals("BreakDelay") ? "Skipped the short pause between breaking blocks" : "Broke a block much faster than possible";
             case "nuker" -> t.equals("Multi") ? "Broke several blocks at the same moment" : "Broke blocks in a way the game does not allow";
             case "interact" -> interact(t);
             case "place" -> t.equals("FastUse") ? "Placed blocks or used items too fast"
@@ -67,7 +67,8 @@ public final class PlainReason {
             case "Scaffold" -> "Places blocks under their feet like a program (scaffold)";
             case "Rotation", "SameRotation", "Pitch" -> "Looked two ways at once";
             case "MultiTarget" -> "Hit several targets at the same moment";
-            case "Teleport" -> "Answered a teleport wrongly";
+            case "Teleport" -> "Tried to teleport or answered a teleport wrongly";
+            case "Blink" -> "Held back their movement to jump ahead later (blink)";
             case "NoReminder" -> "Stopped sending their position (freecam, blink or a freeze)";
             case "Sprint", "DoubleSprint" -> "Sprinted in a way the game does not allow";
             case "AntiHunger" -> "Pretends not to walk or sprint, to lose no hunger";
@@ -94,6 +95,8 @@ public final class PlainReason {
             case "Velocity" -> "Took less knockback than they should";
             case "Jesus" -> "Walked on water";
             case "Spider" -> "Climbed a wall";
+            case "Teleport" -> "Jumped several blocks in an instant (click teleport)";
+            case "Blink" -> "Held back their movement to jump ahead later (blink)";
             case "DelayPackets" -> "Ate or blocked while hiding it from the server (not lag)";
             case "NoPush" -> "Cannot be pushed by mobs or players";
             case "NoMove" -> "Said they stood still but moved";
@@ -103,6 +106,7 @@ public final class PlainReason {
 
     private static String interact(String t) {
         return switch (t) {
+            case "Reach" -> "Used a block from too far away";
             case "AutoBuild" -> "Keeps placing blocks without looking at them (auto builder or printer)";
             case "Scaffold" -> "Places blocks under their feet without looking at them (scaffold)";
             case "AutoCrystal" -> "Placed a crystal without looking at the spot";

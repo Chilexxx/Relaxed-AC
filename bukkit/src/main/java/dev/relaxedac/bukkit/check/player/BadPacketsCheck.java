@@ -71,7 +71,22 @@ public final class BadPacketsCheck extends Check {
     // tick structure
     // ------------------------------------------------------------------------------------------
 
+    /** Extra movement packets in the tick being read, and the tick Blink was last seen in. */
+    private int extraMoves;
+    private int blinkTick = Integer.MIN_VALUE / 2;
+
+    /** Movement was held back until a moment ago: what comes now is the rest of the blink. */
+    public boolean blinkedRecently() { return player.clientTicks() - blinkTick <= 40; }
+
     public void beginTick() {
+        if (extraMoves > 0) {
+            // one flag for the whole tick: a click teleport or the end of a blink sends dozens at once
+            String what = (extraMoves + 1) + " movement packets in one tick";
+            if (blinkedRecently()) violation("Blink", "released the movement it held back: " + what);
+            else if (extraMoves >= 3) violation("Teleport", what);
+            else violation("DoubleMove", "two movement packets in one tick");
+            extraMoves = 0;
+        }
         phase = PHASE_ACTION;
         moves = inputs = sprints = abilities = 0;
         interacted = false;
@@ -166,7 +181,7 @@ public final class BadPacketsCheck extends Check {
      */
     public boolean duplicateMove() {
         if (!strict()) return false;
-        violation("DoubleMove", "two movement packets in one tick");
+        extraMoves++;
         return true;
     }
 
@@ -258,7 +273,7 @@ public final class BadPacketsCheck extends Check {
             remember(t);
             return true;
         }
-        if (t.hasPos && sentKnown && reminder < 19) {
+        if (t.hasPos && sentKnown && reminder < 19 && extraMoves == 0) {
             double dx = t.x - sentX, dy = t.y - sentY, dz = t.z - sentZ;
             if (dx * dx + dy * dy + dz * dz <= 4.0E-8) {
                 violation("TinyMove", String.format(Locale.ROOT, "position packet for %.2e blocks after %d ticks",
@@ -329,13 +344,22 @@ public final class BadPacketsCheck extends Check {
     public void afterTick(TickData t) {
         if (!player.tickEndMode() || player.vehicleId() >= 0 || !sentKnown || !player.clientLoaded()) return;
         if (t.hasPos) return;
-        if (player.cameraElsewhere()) {
+        if (player.cameraElsewhere() || player.dead()) { // a dead player is gone on its own client after a second
             reminder = 0; // sendPosition only runs while the player is its own camera
             return;
         }
         reminder++;
         if (reminder >= 20) {
-            if (strict()) violation("NoReminder", "no position packet for " + reminder + " ticks (freecam or blink)");
+            var m = player.movement();
+            if (strict() && (m.kForward ^ m.kBackward || m.kLeft ^ m.kRight || m.kJump)) {
+                // The client runs its ticks and the player holds the movement keys, yet no position comes, not even
+                // the one vanilla sends every second when it cannot move: the movement is held back. The player is
+                // put back now, while it happens, so there is nothing to gain from releasing it later.
+                blinkTick = player.clientTicks();
+                if (flag("Blink", 1.0, "movement keys held but no position for " + reminder + " ticks")) m.requestSetback();
+            } else if (strict()) {
+                violation("NoReminder", "no position packet for " + reminder + " ticks (freecam or blink)");
+            }
             reminder = 0;
         }
     }
@@ -393,9 +417,10 @@ public final class BadPacketsCheck extends Check {
     /**
      * Book bots (spam, chunk-ban or lag books) fill many full pages, often with random characters from all over
      * Unicode, book after book. A person types a page at a time: several thousand characters in one edit, or
-     * a stream of full books, cannot be typed.
+     * a stream of full books, cannot be typed. Returns true when the book must not be written (the packet is
+     * dropped): block-book-bots, on by default.
      */
-    public void onEditBook(java.util.List<String> pages, boolean signing) {
+    public boolean onEditBook(java.util.List<String> pages, boolean signing) {
         int chars = 0, wide = 0;
         for (String page : pages) {
             chars += page.length();
@@ -407,10 +432,16 @@ public final class BadPacketsCheck extends Check {
         if (full) fullBooks.addLast(now);
         String what = String.format(java.util.Locale.ROOT, "%s a book: %d pages, %d characters", signing ? "signed" : "edited", pages.size(), chars);
         if (chars >= 400 && wide * 2 > chars) {
-            violation("BookBot", what + ", " + (100 * wide / chars) + "% random wide characters");
+            return bookBot(what + ", " + (100 * wide / chars) + "% random wide characters");
         } else if (fullBooks.size() >= 2) {
-            violation("BookBot", what + " (" + fullBooks.size() + " full books in a minute)");
+            return bookBot(what + " (" + fullBooks.size() + " full books in a minute)");
         }
+        return false;
+    }
+
+    /** What a book says does not depend on the client's version or movement: judged for every Java client. */
+    private boolean bookBot(String details) {
+        return active() && flag("BookBot", 1.0, details) && config().bool("block-book-bots", true);
     }
 
     public void unknownTeleport(int id) { violation("Teleport", "accepted unknown teleport " + id); }
@@ -423,7 +454,7 @@ public final class BadPacketsCheck extends Check {
         if (!judged()) return;
         buffer += 1;
         if (buffer > 3) {
-            flag(actual.equals(reported + " sprint") ? "AntiHunger" : "Input", 0.5, "reported " + reported + " but moved like " + actual);
+            flag(actual.contains(" sprint") && !reported.contains(" sprint") ? "AntiHunger" : "Input", 0.5, "reported " + reported + " but moved like " + actual);
             buffer = 2;
         }
     }

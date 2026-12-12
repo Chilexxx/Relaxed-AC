@@ -38,12 +38,16 @@ public final class Certainty {
     }
 
     private static double weight(String check, String type) {
+        if (type.equals("Blink") && !check.equals("timer")) return 0.60; // its ticks kept coming: not a frozen game
         switch (type) {
             // a frozen game, a dropped connection or a rejoin does this too
             case "NoReminder", "PingSpoof", "Blink", "TickEnd", "Input", "AntiHunger" -> {
                 return 0.10;
             }
             // packets in an order no connection can produce
+            case "Reach" -> {
+                if (check.equals("interact")) return 0.60;
+            }
             case "DelayPackets" -> {
                 return check.equals("simulation") ? 0.60 : 0.95;
             }

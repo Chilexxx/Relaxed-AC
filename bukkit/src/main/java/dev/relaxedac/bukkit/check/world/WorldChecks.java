@@ -75,6 +75,9 @@ public final class WorldChecks {
     private final List<Target> targets = new ArrayList<>(4);
     private int distinctDigs;
     private long firstDigKey = Long.MIN_VALUE;
+    /** Bedrock: ticks of breaking that were missing in the last blocks together. */
+    private double missingTicks;
+    private final DigBudget digBudget = new DigBudget();
     private final it.unimi.dsi.fastutil.longs.LongArrayList digKeysThisTick = new it.unimi.dsi.fastutil.longs.LongArrayList(4);
     private int placements;
     /**
@@ -345,10 +348,12 @@ public final class WorldChecks {
                 long key = BlockPos.asLong(x, y, z);
                 if (p.bedrock()) {
                     // Geyser starts each block a Bedrock client names; ABORT + START or a quick sweep can name two
-                    // in one tick, a nuker names many.
-                    if (!digKeysThisTick.contains(key)) digKeysThisTick.add(key);
-                    if (!creative && digKeysThisTick.size() >= (int) nuker.config().num("bedrock-blocks", 3)
-                            && nuker.flag("Bedrock", 1.0, "started breaking " + digKeysThisTick.size() + " blocks in one tick (Bedrock)")) return false;
+                    // in one tick, and several client ticks can arrive together. A nuker keeps it up.
+                    boolean first = !digKeysThisTick.contains(key);
+                    if (first) digKeysThisTick.add(key);
+                    double perTick = Math.max(1, nuker.config().num("bedrock-blocks", 3) - 1);
+                    if (!creative && first && !digBudget.start(System.nanoTime(), perTick)
+                            && nuker.flag("Bedrock", 1.0, "keeps breaking more than " + (int) perTick + " blocks per tick (Bedrock)")) return false;
                 } else if (!p.tickEndMode()) {
                     // without tick ends one of our ticks may be several of the client's: not judged per tick
                 } else if (firstDigKey == Long.MIN_VALUE) firstDigKey = key;
@@ -402,10 +407,16 @@ public final class WorldChecks {
                 if (p.bedrock()) {
                     // Geyser counts break actions, not ticks, and lets a block go at 0.65 of the progress; a
                     // Bedrock client breaks at 1.0 by its own (sometimes slightly different) tool rules. Judge the
-                    // client ticks it took, with the fastest state the server knows of, and a wide margin.
-                    float min = (float) fastBreak.config().num("bedrock-min-progress", 0.8);
-                    if (progress < min && !uncertain && !p.world().unstableForDig(x, y, z) && state >= 0 && !p.handUnknown()) {
-                        float perTick = Math.max(1.0E-6F, destroyStepAt(state));
+                    // client ticks it took, with the fastest state the server knows of, and a wide margin. Ticks
+                    // arrive in bunches, so one block can look short by a few: what is missing is added up over
+                    // the blocks (a slow one pays some back) and only counts beyond a hiccup.
+                    float min = (float) fastBreak.config().num("bedrock-min-progress", 0.6);
+                    boolean known = !uncertain && !p.world().unstableForDig(x, y, z) && state >= 0 && !p.handUnknown();
+                    float perTick = known ? Math.max(1.0E-6F, destroyStepAt(state)) : 1.0F;
+                    double slack = fastBreak.config().num("bedrock-slack-ticks", 8);
+                    if (known) missingTicks = Math.max(0, missingTicks + (min - progress) / perTick);
+                    if (known && progress < min && missingTicks > slack) {
+                        missingTicks = slack; // the next block that is too fast counts at once
                         boolean cancel = fastBreak.flag("Bedrock", 1.0, String.format(Locale.ROOT,
                                 "broke %s at %.0f%% progress in %d ticks, needs %d (Bedrock)", VanillaData.blockName(state),
                                 progress * 100.0F, ticksTaken + 1, (int) Math.ceil(1.0 / perTick)));

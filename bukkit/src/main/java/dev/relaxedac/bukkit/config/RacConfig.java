@@ -55,7 +55,7 @@ public final class RacConfig {
             "timer", Map.of("bedrock-catch-up-ticks", 200.0),
             "nuker", Map.of("bedrock-blocks", 5),
             "multiaura", Map.of("bedrock-targets", 4),
-            "fastbreak", Map.of("bedrock-min-progress", 0.6));
+            "fastbreak", Map.of("bedrock-min-progress", 0.45));
 
     private static final CheckConfig DEFAULT = new CheckConfig(true, 0, 100, List.of(), 6, 0,
             BedrockPolicy.OFF, 0, Map.of());

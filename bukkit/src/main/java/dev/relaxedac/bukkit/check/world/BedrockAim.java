@@ -38,7 +38,14 @@ public final class BedrockAim {
         return true;
     }
 
-    public boolean hasCrosshair() { return aimed >= 10 && aimed >= 4 * elsewhere; }
+    /** Plays with a mouse or a controller, which always aim with the crosshair. */
+    public volatile boolean pointer;
+
+    /** Known from the input device, or learned from the clicks; clicks that say otherwise win over the device. */
+    public boolean hasCrosshair() {
+        if (pointer && aimed + elsewhere < 10) return elsewhere < 3 || aimed >= 4 * elsewhere;
+        return aimed >= 10 && aimed >= 4 * elsewhere || pointer && aimed >= 4 * elsewhere;
+    }
 
     /**
      * A block placed against the side of another. {@code offRay}: how far the click is from the line of sight in blocks,

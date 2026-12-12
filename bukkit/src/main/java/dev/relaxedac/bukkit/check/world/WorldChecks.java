@@ -948,7 +948,15 @@ public final class WorldChecks {
         return new Vec3(ySin * xCos, -xSin, yCos * xCos);
     }
 
+    private String bedrockInput;
+
     public void everySecond() {
+        if (p.bedrock()) {
+            String input = p.plugin().clients().bedrockInput(p.uuid);
+            bedrockAim.pointer = "KEYBOARD_MOUSE".equals(input) || "CONTROLLER".equals(input);
+            if (p.traced() && !java.util.Objects.equals(input, bedrockInput)) p.plugin().getLogger().info("[trace-input] " + p.name + " plays with " + input);
+            bedrockInput = input;
+        }
         fastBreak.relax(0.2);
         nuker.relax(0.2);
         interact.relax(0.25);

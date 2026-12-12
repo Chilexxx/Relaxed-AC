@@ -67,6 +67,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private String historyKey = "";
     private NetworkBridge network;
     private ClientDetector clients;
+
+    public ClientDetector clients() { return clients; }
     private ClientGuardBridge clientGuard;
     private CortexEngine cortexEngine;
     private XrayService xray;

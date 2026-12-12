@@ -17,6 +17,7 @@ public final class ClientDetector {
     private Method floodgateIs;
     private Object geyserApi;
     private Method geyserIs;
+    private Method geyserConnection, geyserInput;
     private Object viaApi;
     private Method viaVersion;
 
@@ -31,6 +32,8 @@ public final class ClientDetector {
             Class<?> c = Class.forName("org.geysermc.geyser.api.GeyserApi");
             geyserApi = c.getMethod("api").invoke(null);
             geyserIs = geyserApi.getClass().getMethod("isBedrockPlayer", UUID.class);
+            geyserConnection = c.getMethod("connectionByUuid", UUID.class);
+            geyserInput = Class.forName("org.geysermc.api.connection.Connection").getMethod("inputMode");
         } catch (Throwable ignored) {
         }
         try {
@@ -55,6 +58,17 @@ public final class ClientDetector {
         }
         // Floodgate's linked/unlinked Bedrock UUIDs start with 16 zero bytes
         return id.getMostSignificantBits() == 0L;
+    }
+
+    /** What a Bedrock player plays with, as Geyser knows it: KEYBOARD_MOUSE, CONTROLLER, TOUCH, VR; null when unknown. */
+    public String bedrockInput(UUID id) {
+        try {
+            if (geyserInput == null) return null;
+            Object connection = geyserConnection.invoke(geyserApi, id);
+            return connection != null && geyserInput.invoke(connection) instanceof Enum<?> mode ? mode.name() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /** Protocol version the client really speaks (differs from the server's behind ViaVersion). */

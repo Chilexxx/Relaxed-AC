@@ -95,6 +95,7 @@ public final class CombatChecks {
             badAttack.flag("Spear", 1.0, "attack packet while holding a spear (vanilla stabs)");
             return false;
         }
+        if (p.bedrock() && p.traced()) p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-rate] %s t=%d ms=%.1f", p.name, p.clientTicks(), System.nanoTime() / 1.0E6));
         if (p.bedrock() && clickRate.hitAt(System.nanoTime() / 1.0E6)) {
             multiAura.flag("AutoClicker", 1.0, "Bedrock: one hit on nearly every tick, never two (20 a second)");
             auraUntil = p.clientTicks() + 40;

@@ -38,6 +38,19 @@ class BedrockAimTest {
     }
 
     @Test
+    void scaffoldRightAfterJoining() {
+        BedrockAim mouse = new BedrockAim(), touch = new BedrockAim(), byHand = new BedrockAim();
+        mouse.pointer = byHand.pointer = true;
+        int flags = 0;
+        for (int i = 0; i < 20; i++) {
+            if (mouse.side(0.53, 8, false, i * 6)) flags++;
+            assertFalse(touch.side(0.53, 8, false, i * 6));
+            assertFalse(byHand.side(i % 5 == 0 ? 0.5 : 0.1, 5, false, i * 6));
+        }
+        assertTrue(flags >= 10, flags + " flags");
+    }
+
+    @Test
     void hitsBehindTheBack() {
         BedrockAim touch = new BedrockAim(), aura = new BedrockAim(), mouse = new BedrockAim();
         int flags = 0;

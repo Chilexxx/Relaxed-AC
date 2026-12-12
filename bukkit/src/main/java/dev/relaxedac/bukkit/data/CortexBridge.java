@@ -195,13 +195,20 @@ public final class CortexBridge {
         double[] err = errorsTo(b.centerX(), b.centerY(), b.centerZ());
         double reach = Math.sqrt(b.distanceToSqr(eyeX(), eyeY(), eyeZ()));
         boolean hit = rayHits(b);
-        pc.onAttack(tick(), id, (float) err[0], (float) err[1], reach, hit);
+        pc.onAttack(tick(), id, (float) err[0], (float) err[1], reach, hit, chargeTicks());
         lastTarget = id;
         lastTargetTick = tick();
         Vec3 c = new Vec3(b.centerX(), b.centerY(), b.centerZ());
         boolean los = visible(b);
         pc.onInteraction(new Interaction(System.nanoTime(), Interaction.Kind.ENTITY_ATTACK, los, angleTo(c.x, c.y, c.z),
                 c.distanceTo(new Vec3(eyeX(), eyeY(), eyeZ())), stationaryTicks >= 20, false));
+    }
+
+    /** Smallest gap (ticks since the last attack or swing) at which the client's attack is fully charged; 0 if unknown. */
+    private int chargeTicks() {
+        double speed = p.compensated().env().attackSpeed;
+        if (!(speed > 0.05) || speed > 1000) return 0;
+        return (int) Math.ceil(20.0 / speed - 0.5 - 1.0E-6);
     }
 
     public void onSwing() {
@@ -217,6 +224,10 @@ public final class CortexBridge {
     public void onForcedRotation() { forcedRotation = true; }
 
     public void onJump(int walkOffTicks, int groundTicks, double edgeDistance, double speed, boolean sneaking) {
+        if (p.traced()) {
+            p.plugin().getLogger().info(String.format(java.util.Locale.ROOT, "[trace-jump] %s t=%d walkOff=%d ground=%d edge=%.3f speed=%.3f sneak=%s",
+                    p.name, p.clientTicks(), walkOffTicks, groundTicks, edgeDistance, speed, sneaking));
+        }
         if (!on()) return;
         pc.onJump(new JumpSample(System.nanoTime(), walkOffTicks, groundTicks, edgeDistance, speed, sneaking));
     }

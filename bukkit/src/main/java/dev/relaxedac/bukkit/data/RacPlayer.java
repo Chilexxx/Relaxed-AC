@@ -293,6 +293,9 @@ public final class RacPlayer {
     public int vehicleId() { return vehicleId; }
     private int lastVehicleChangeTick = -1000;
 
+    /** Client tick of the last attack packet (Integer.MIN_VALUE / 2 before any). */
+    public int lastAttackTick = Integer.MIN_VALUE / 2;
+
     public boolean vehicleStable() { return vehicleChanges == 0; }
     /** No mount/dismount in flight or within the last 10 client ticks. */
     public boolean vehicleSettled() { return vehicleChanges == 0 && clientTicks - lastVehicleChangeTick > 10; }
@@ -1086,6 +1089,7 @@ public final class RacPlayer {
             bad.onInteraction();
             bad.onEntityClick();
             tick.attacks++;
+            lastAttackTick = clientTicks();
             return checks.combat.onAttack(atk.entityId(), tick) ? pk : null;
         }
         if (pk instanceof ServerboundInteractPacket it) {

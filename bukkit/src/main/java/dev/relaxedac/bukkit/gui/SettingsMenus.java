@@ -35,8 +35,8 @@ public final class SettingsMenus {
     private static final Material[] SENSITIVITY_GLASS = {Material.LIME_STAINED_GLASS_PANE, Material.GREEN_STAINED_GLASS_PANE,
             Material.YELLOW_STAINED_GLASS_PANE, Material.ORANGE_STAINED_GLASS_PANE, Material.RED_STAINED_GLASS_PANE};
     private static final double[] CONFIDENCE = {0.9, 0.75, 0.5, 0.35, 0.2};
-    private static final String[] DETECTORS = {"xray", "autoClicker", "aim", "autoFish", "bot", "edgeJump", "freecam"};
-    private static final String[] DETECTOR_NAMES = {"X-ray", "AutoClicker", "Aim / KillAura", "AutoFish", "Auto-mine bot", "Edge-jump parkour", "Freecam / ESP"};
+    private static final String[] DETECTORS = {"xray", "autoClicker", "aim", "autoFish", "bot", "edgeJump", "freecam", "killAura"};
+    private static final String[] DETECTOR_NAMES = {"X-ray", "AutoClicker", "Aim / KillAura", "AutoFish", "Auto-mine bot", "Edge-jump parkour", "Freecam / ESP", "KillAura (turns, timing)"};
 
     private final RelaxedAC plugin;
 

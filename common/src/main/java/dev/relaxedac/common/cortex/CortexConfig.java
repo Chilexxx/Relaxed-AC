@@ -27,6 +27,7 @@ public final class CortexConfig implements Cloneable {
     public boolean botEnabled = true;
     public boolean edgeJumpEnabled = true;
     public boolean freecamEnabled = true;
+    public boolean killAuraEnabled = true;
 
     /** A detector may only flag when its (anytime-valid) p-value is at or below this. */
     public double flagP = 1e-6;
@@ -55,6 +56,7 @@ public final class CortexConfig implements Cloneable {
     public double vlBot = 5;
     public double vlEdgeJump = 5;
     public double vlFreecam = 5;
+    public double vlKillAura = 5;
 
     // ---------------------------------------------------------------- x-ray
     /** Alternative locations per session (N). p resolution is 1/(N+1). */
@@ -167,6 +169,50 @@ public final class CortexConfig implements Cloneable {
     public double aimSwitchNullRate = 0.20;
     public int aimMinHits = 8;
 
+    // ---------------------------------------------------------------- kill aura (turn shape, timing, move fix)
+    /**
+     * Impulse turn onto a new target: within {@code auraImpulseWindowTicks} before an attack on a newly chosen
+     * target, one tick turns at least {@code auraImpulseMinDeg}, the tick before it turned at most
+     * {@code auraImpulseOnsetShare} of that, and the tick after it turns no faster (the turn starts at full speed).
+     * A hand needs at least one tick to accelerate a flick; a rotation that is set, not moved, does not.
+     */
+    public int auraImpulseWindowTicks = 10;
+    public double auraImpulseMinDeg = 10;
+    public double auraImpulseOnsetShare = 0.25;
+    /** A target counts as newly chosen when it differs from the last one attacked, or after this many ticks. */
+    public int auraReacquireTicks = 40;
+    /**
+     * The recorded player turned 0 of 58 big turns and 0 of 7 acquisitions this way (fastest turns 4-6 ticks), but
+     * a flick of 2-3 ticks (aim-trainer speed, 30° in 130 ms) starts with a short first tick too: simulated, 18%
+     * to 22% of such acquisitions pass. The null covers that; servers can lower it after calibration.
+     */
+    public double auraImpulseNullRate = 0.25;
+    public int auraImpulseMinTrials = 10;
+    public int auraImpulseMinHits = 6;
+    /**
+     * Cooldown lock: of the attacks that come within -2..+3 ticks of the first tick the attack is fully charged
+     * (counted from the last attack or swing), the share on exactly that tick. Rhythmic humans aiming for the
+     * charge land on it about half the time at best, spam clickers rarely.
+     */
+    public double auraCooldownNullRate = 0.55;
+    public int auraCooldownMinTrials = 30;
+    public int auraCooldownMinHits = 20;
+    /**
+     * Move fix (silent rotations): over {@code auraMoveFixTicks} ticks the yaw turns at least
+     * {@code auraMoveFixMinTurn}° while movement keys are held, the keys change, and at every tick of it the
+     * direction the keys push in the world stays within {@code auraMoveFixToleranceDeg}° of where it pointed
+     * before — the keys were re-mapped to the new yaw in the very ticks it turned. (A move fix keeps that direction
+     * within ±22.5° of the camera's, so it never drifts more than 45° plus the camera's own turn.)
+     */
+    public int auraMoveFixTicks = 5;
+    public double auraMoveFixMinTurn = 60;
+    public double auraMoveFixToleranceDeg = 50;
+    public double auraMoveFixNullRate = 0.10;
+    public int auraMoveFixMinTrials = 15;
+    public int auraMoveFixMinHits = 6;
+    /** Move-fix windows are judged only this many ticks after an attack. */
+    public int auraMoveFixCombatTicks = 60;
+
     // ---------------------------------------------------------------- auto fish
     /**
      * RTT-corrected bite→reel reaction below this is "superhuman". Vanilla shows the fish trail approaching
@@ -272,6 +318,16 @@ public final class CortexConfig implements Cloneable {
     public double edgeMinSpeed = 0.15;
     public int edgeMinJumps = 30;
     public int edgeMinHits = 20;
+    /** A jump whose only yaw change around take-off is one step of at least this many degrees, view still around it. */
+    public double edgeSnapMinDeg = 2.0;
+    /** Composite null for such snap-steered jumps (a human steers over several ticks). */
+    public double edgeSnapNullRate = 0.15;
+    public int edgeSnapMinJumps = 20;
+    public int edgeSnapMinHits = 10;
+    /** Composite null: share of a human's jumps whose turning is mostly off their own sensitivity grid. */
+    public double edgeGridNullRate = 0.20;
+    public int edgeGridMinJumps = 15;
+    public int edgeGridMinHits = 10;
 
     // ---------------------------------------------------------------- freecam / ESP
     public double freecamAngleDeg = 20;
@@ -300,6 +356,7 @@ public final class CortexConfig implements Cloneable {
             case BOT -> botEnabled;
             case EDGE_JUMP -> edgeJumpEnabled;
             case FREECAM -> freecamEnabled;
+            case KILL_AURA -> killAuraEnabled;
         };
     }
 
@@ -312,6 +369,7 @@ public final class CortexConfig implements Cloneable {
             case BOT -> vlBot;
             case EDGE_JUMP -> vlEdgeJump;
             case FREECAM -> vlFreecam;
+            case KILL_AURA -> vlKillAura;
         };
     }
 

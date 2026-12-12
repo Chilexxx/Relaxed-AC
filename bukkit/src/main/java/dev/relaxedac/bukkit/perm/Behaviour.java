@@ -22,7 +22,7 @@ public enum Behaviour {
 
     COMBAT(null, "All combat (reach, kill aura, criticals, auto clicker, aim)"),
     REACH(COMBAT, "Hitting from further than vanilla, through walls, outside the hitbox"),
-    KILLAURA(COMBAT, "Several targets per tick, no swing, impossible attack states"),
+    KILLAURA(COMBAT, "Several targets per tick, no swing, impossible attack states, kill-aura turn and timing patterns"),
     CRITICALS(COMBAT, "Critical hits without falling"),
     AUTOCLICKER(COMBAT, "Machine-like click timing"),
     AIM(COMBAT, "Aim assist / aimbot rotation patterns"),
@@ -61,11 +61,11 @@ public enum Behaviour {
         String t = type == null ? "" : type;
         return switch (check) {
             case "simulation", "envelope" -> switch (t) {
-                case "Fly", "FastFall", "Gravity", "Vertical", "Elytra" -> FLY;
+                case "Fly", "FastFall", "Gravity", "Vertical", "Elytra", "AirJump", "NoJumpDelay" -> FLY;
                 case "Speed" -> SPEED;
                 case "Step" -> STEP;
                 case "NoSlow" -> NOSLOW;
-                case "Velocity" -> KNOCKBACK;
+                case "Velocity", "NoPush" -> KNOCKBACK;
                 case "NoFall" -> NOFALL;
                 default -> MOVEMENT;
             };
@@ -87,6 +87,7 @@ public enum Behaviour {
                 case "Xray" -> XRAY;
                 case "AutoClicker" -> AUTOCLICKER;
                 case "Aim" -> AIM;
+                case "KillAura" -> KILLAURA;
                 case "AutoFish" -> AUTOFISH;
                 case "EdgeJump" -> EDGEJUMP;
                 case "Freecam" -> FREECAM;

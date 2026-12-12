@@ -477,6 +477,19 @@ public final class MovementProcessor {
         // An entity overlapped us at the end of the last tick: LivingEntity.pushEntities (after travel) added
         // up to 0.05 per axis per entity to the velocity this tick starts with, from a position we only
         // know approximately (the client interpolates mobs). Solve for the push the movement implies.
+        // NoPush: with a mob certainly inside the player's box the client must have been pushed. A tick that
+        // needs no push at all is a sample against it; many in a row is a client that ignores pushes.
+        if (p.traced() && pushersLastTick > 0 && certainPushersLastTick == 0) {
+            p.plugin().getLogger().info("[trace-push] " + p.name + " t=" + p.clientTicks() + " near=" + pushersLastTick
+                    + " certain=0 offset=" + best.offset);
+        }
+        if (certainPushersLastTick > 0 && d.hasPos && !best.label.startsWith("bruteforce") && p.vehicleId() < 0) {
+            if (best.offset <= EXACT) noPushSamples(false);
+            else {
+                Candidate pc = pushed(best, d, base, env, envMaybe, uncertain, Math.min(pushersLastTick, 4) * 0.05);
+                if (pc.offset <= EXACT) noPushSamples(true);
+            }
+        }
         if (pushersLastTick > 0 && best.offset > EXACT && d.hasPos && !best.label.startsWith("bruteforce")) {
             Candidate pc = pushed(best, d, base, env, envMaybe, uncertain, Math.min(pushersLastTick, 4) * 0.05);
             if (pc.offset < best.offset) best = pc;
@@ -556,6 +569,7 @@ public final class MovementProcessor {
         lastCandidate = best.label;
         Box predictedBox = best.body.box((float) env.scale);
         pushersLastTick = p.entities().pushCandidatesNear(predictedBox.inflate(0.2), p.entityId(), p.vehicleId());
+        certainPushersLastTick = p.entities().certainPushersIn(predictedBox.deflate(0.05), p.entityId(), p.vehicleId());
         double tolerance = p.strictMovement() ? TOLERANCE : TOLERANT_OFFSET;
         // A piston and the blocks it moves carry and block the player in ways we only bound: it cannot move
         // anything further than a block a tick on each axis.
@@ -725,6 +739,20 @@ public final class MovementProcessor {
     }
 
     private int pushersLastTick;
+    private int certainPushersLastTick;
+    private int pushSamples, unpushedSamples;
+
+    private void noPushSamples(boolean pushed) {
+        if (p.traced()) {
+            p.plugin().getLogger().info("[trace-push] " + p.name + " t=" + p.clientTicks() + " certain=" + certainPushersLastTick
+                    + " near=" + pushersLastTick + " pushed=" + pushed + " (" + unpushedSamples + "/" + pushSamples + " unpushed)");
+        }
+        pushSamples++;
+        if (!pushed) unpushedSamples++;
+        if (pushSamples < 20) return;
+        if (unpushedSamples >= 18) p.checks().simulation.noPush(unpushedSamples, pushSamples);
+        pushSamples = unpushedSamples = 0;
+    }
     private final EntityAllowance entityAllowance = new EntityAllowance();
 
     /**
@@ -984,6 +1012,18 @@ public final class MovementProcessor {
         return in;
     }
 
+    private int jumpCheatTick = Integer.MIN_VALUE;
+    private String jumpCheatType = "NoJumpDelay";
+
+    private String jumpCheat(String type) {
+        jumpCheatTick = p.clientTicks();
+        jumpCheatType = type;
+        return type;
+    }
+
+    /** A few ticks after a cheated jump the client is still off our path because of it (coming down, the next one). */
+    private boolean recentJumpCheat() { return p.clientTicks() - jumpCheatTick <= 3; }
+
     private String classify(PlayerBody predicted, TickData d, int mask) {
         if (!d.hasPos) return "NoMove";
         double dy = d.y - predicted.y;
@@ -992,9 +1032,16 @@ public final class MovementProcessor {
         if (p.compensated().uncertain().isEmpty() && p.recentlyKnockedBack() && dh + Math.abs(dy) > 0.01
                 && Math.hypot(d.x - lastX, d.z - lastZ) < Math.hypot(predicted.x - lastX, predicted.z - lastZ)) return "Velocity";
         if (dy > 0.0 && dy >= dh) {
+            // a jump's take-off (jump key held, a rise of about the jump velocity) the prediction could not make:
+            // in mid-air (AirJump) or on the ground before vanilla's 10-tick jump cooldown ran out (NoJumpDelay)
+            double rise = d.y - lastY;
+            // on the ground with the cooldown still running: any take-off (under a ceiling only ~0.2) is NoJumpDelay
+            if (kJump && body.onGround && body.noJumpDelay > 1) return jumpCheat("NoJumpDelay");
+            if (kJump && !body.onGround && rise > 0.3 && rise < 0.7) return jumpCheat("AirJump");
+            if (recentJumpCheat()) return jumpCheatType;
             return predicted.onGround || body.onGround ? "Step" : "Fly";
         }
-        if (dy < 0.0 && -dy >= dh) return "FastFall";
+        if (dy < 0.0 && -dy >= dh) return recentJumpCheat() ? jumpCheatType : "FastFall"; // the fall back from it
         double moved = Math.hypot(d.x - lastX, d.z - lastZ);
         double expected = Math.hypot(predicted.x - lastX, predicted.z - lastZ);
         if (moved > expected) return "Speed";

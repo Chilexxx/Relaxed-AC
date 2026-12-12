@@ -8,7 +8,8 @@ public enum Detector {
     AUTO_FISH("AutoFish"),
     BOT("Bot"),
     EDGE_JUMP("EdgeJump"),
-    FREECAM("Freecam");
+    FREECAM("Freecam"),
+    KILL_AURA("KillAura");
 
     public static final int COUNT = values().length;
     private static final Detector[] VALUES = values();

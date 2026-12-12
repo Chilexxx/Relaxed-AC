@@ -37,6 +37,8 @@ public final class PlayerCortex {
     private final BotAnalyzer bot;
     private final EdgeJumpAnalyzer edge;
     private final FreecamAnalyzer freecam;
+    private final AuraAnalyzer aura;
+    private int keys;
     private final Analyzer[] analyzers = new Analyzer[Detector.COUNT];
     private final double[] pCache = new double[Detector.COUNT];
     private final String[] detailCache = new String[Detector.COUNT];
@@ -57,7 +59,8 @@ public final class PlayerCortex {
         this.bot = new BotAnalyzer(this, rotation);
         this.edge = new EdgeJumpAnalyzer(this);
         this.freecam = new FreecamAnalyzer(this);
-        for (Analyzer a : List.of(xray, clicks, aim, fish, bot, edge, freecam)) analyzers[a.detector().ordinal()] = a;
+        this.aura = new AuraAnalyzer(this, rotation);
+        for (Analyzer a : List.of(xray, clicks, aim, fish, bot, edge, freecam, aura)) analyzers[a.detector().ordinal()] = a;
         Arrays.fill(pCache, 1.0);
         refreshAll();
     }
@@ -111,6 +114,9 @@ public final class PlayerCortex {
         if (!bedrock) {
             if (cfg.aimEnabled) aim.onTick(clientTick, flags, targetId, yawError, pitchError, hitboxRadius);
             if (cfg.botEnabled) bot.onTick(clientTick, flags, targetId >= 0);
+            if (cfg.killAuraEnabled) aura.onTick(clientTick, flags, keys);
+            if (cfg.edgeJumpEnabled) edge.onRotation(clientTick, (flags & (FORCED | VEHICLE)) != 0 ? Float.NaN : yaw,
+                    (flags & VEHICLE) != 0 ? -1 : rotation.offGridState(cfg));
         }
         if (++ticksSinceActivity >= 1200) {
             ticksSinceActivity = 0;
@@ -121,8 +127,9 @@ public final class PlayerCortex {
     /** An arm swing that is a click (not one of the repeated swings while digging a block). */
     public void onSwing(long clientTick) {
         CortexConfig cfg = engine.config();
-        if (!cfg.enabled || !cfg.autoClickerEnabled || bedrock) return;
-        clicks.onSwing(clientTick);
+        if (!cfg.enabled || bedrock) return;
+        if (cfg.killAuraEnabled) aura.onSwing(clientTick);
+        if (cfg.autoClickerEnabled) clicks.onSwing(clientTick);
     }
 
     /**
@@ -135,8 +142,20 @@ public final class PlayerCortex {
      */
     public void onAttack(long clientTick, int targetId, float yawError, float pitchError, double reach,
                          boolean hitboxHit) {
+        onAttack(clientTick, targetId, yawError, pitchError, reach, hitboxHit, 0);
+    }
+
+    /**
+     * An entity attack, with the attack cooldown of the held item.
+     *
+     * @param chargeTicks ticks after an attack or swing until the next attack is fully charged: the smallest gap g
+     *                    with {@code g + 0.5 >= 20 / attackSpeed} (vanilla fist 5, sword 12); 0 if unknown
+     */
+    public void onAttack(long clientTick, int targetId, float yawError, float pitchError, double reach,
+                         boolean hitboxHit, int chargeTicks) {
         CortexConfig cfg = engine.config();
         if (!cfg.enabled || bedrock) return;
+        if (cfg.killAuraEnabled) aura.onAttack(clientTick, targetId, chargeTicks);
         if (cfg.autoClickerEnabled) clicks.onAttack(clientTick);
         if (!cfg.aimEnabled) return;
         aim.onAttack(clientTick, targetId, yawError, pitchError, hitboxHit);
@@ -196,8 +215,12 @@ public final class PlayerCortex {
         if (botOn()) bot.onStanding(clientTick, standing, x, y, z, sneaking);
     }
 
-    /** Once per client tick: the movement keys held (any stable bit encoding of forward/back/left/right/jump/sneak/sprint). */
+    /**
+     * Once per client tick, before {@link #onRotation}: the movement keys held. Bits 1 forward, 2 back, 4 left,
+     * 8 right (the kill-aura move-fix test reads these four); higher bits (jump, sneak, sprint) in any stable encoding.
+     */
     public void onMovementInput(int keys) {
+        this.keys = keys;
         if (botOn()) bot.onInput(keys);
     }
 
@@ -368,7 +391,8 @@ public final class PlayerCortex {
             double v = profile.vl[d.ordinal()];
             if (v > 0) vls.put(d.vlKey(), v);
         }
-        double combatP = Math.min(1, 2 * Math.min(pCache[Detector.AUTO_CLICKER.ordinal()], pCache[Detector.AIM.ordinal()]));
+        double combatP = Math.min(1, 3 * Math.min(pCache[Detector.AUTO_CLICKER.ordinal()],
+                Math.min(pCache[Detector.AIM.ordinal()], pCache[Detector.KILL_AURA.ordinal()])));
         double combat = Math.max(CortexStats.evidence(combatP, 30), profile.externalCombatScore);
         return new NetProfile(suspicion(), vls, profile.xrayFisherSum, profile.xrayTrials, combat);
     }
@@ -409,7 +433,7 @@ public final class PlayerCortex {
     double[] features() {
         double[] x = new double[CortexModel.SIZE];
         x[0] = 1;
-        for (int i = 0; i < Detector.COUNT; i++) x[CortexModel.EV_OFFSET + i] = CortexStats.evidence(pCache[i], 12) / 6;
+        for (Detector d : Detector.values()) x[CortexModel.evIndex(d)] = CortexStats.evidence(pCache[d.ordinal()], 12) / 6;
         x[8] = clampOrZero(profile.featureMean("xray.rateZ") / 4, -1, 1);
         x[9] = profile.xrayTrials > 0 ? clampOrZero(profile.featureMean("xray.regularity"), 0, 1) : 0;
         x[10] = clampOrZero(profile.featureMean("xray.beeline"), -1, 1);

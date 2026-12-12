@@ -123,7 +123,9 @@ public final class WorldChecks {
     public boolean digging() { return digging; }
 
     /** Largest distance between our crosshair hit and the client's when both use the same eye, look and outline. */
-    private static final double POINT_EXACT = 1.0E-5;
+    // Real clicks (spawn eggs placed while walking, 2026-12-12) land up to 0.00025 blocks off our point even with
+    // the eye and the look known: a gap that size is no evidence. Kept well above it.
+    private static final double POINT_EXACT = 1.0E-3;
     /** The same when the eye is only known to the 0.0002 blocks a client does not report, or the outline may differ. */
     private static final double POINT_LOOSE = 1.0E-2;
     /** Feet height at the moment of the crosshair pick (start of the tick, or the teleport accepted in it). */
@@ -532,7 +534,13 @@ public final class WorldChecks {
         p.world().clientChangedAround(pos.getX(), pos.getY(), pos.getZ(), use.getSequence());
         p.world().clientChangedAround(placed.getX(), placed.getY(), placed.getZ(), use.getSequence());
         predictPlacement(use, pos, placed);
-        targets.add(new Target("place", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
+        // named for staff: an end crystal (auto crystal) or a block under the player's feet (scaffold)
+        String what = "place";
+        var mv = p.movement();
+        if (p.heldCertainly(i -> "minecraft:end_crystal".equals(i.id()))) what = "crystal";
+        else if (placed.getY() < mv.lastY - 0.5 && Math.abs(placed.getX() + 0.5 - mv.lastX) < 1.6
+                && Math.abs(placed.getZ() + 0.5 - mv.lastZ) < 1.6) what = "scaffold";
+        targets.add(new Target(what, pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
         p.cortex().onPlace(pos.getX(), pos.getY(), pos.getZ(), hit.getDirection().ordinal());
         return true;
     }
@@ -774,7 +782,8 @@ public final class WorldChecks {
             mismatch = String.format(Locale.ROOT, "clicked a point that is not where the crosshair meets the block (%.5f blocks off)", offPoint);
         }
         trace(tg, "mismatch: " + mismatch);
-        String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
+        String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.what.equals("crystal") ? "AutoCrystal"
+                : tg.what.equals("scaffold") ? "Scaffold" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
         // one unexplained click can still be the 0.0002 blocks of movement a client does not report: two in a row is not
         interact.buffered(1.0, p.strictMovement() ? 1.0 : 2.5, type, 1.0,
                 tg.what + " " + tg.x + "," + tg.y + "," + tg.z + ": " + mismatch);

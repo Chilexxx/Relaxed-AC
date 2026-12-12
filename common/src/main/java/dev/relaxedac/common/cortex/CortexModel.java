@@ -22,23 +22,36 @@ public final class CortexModel {
     public static final String[] FEATURES = {
             "bias",
             "ev.xray", "ev.autoclicker", "ev.aim", "ev.autofish", "ev.bot", "ev.edgejump", "ev.freecam",
-            "xray.rateZ", "xray.regularity", "xray.beeline", "bot.activity", "aim.constVel", "aim.hitboxMiss"};
+            "xray.rateZ", "xray.regularity", "xray.beeline", "bot.activity", "aim.constVel", "aim.hitboxMiss",
+            "ev.killaura"};
     public static final int SIZE = FEATURES.length;
-    /** Index of the first per-detector evidence feature; detector d is at EV_OFFSET + d.ordinal(). */
+    /** Index of the first per-detector evidence feature; detectors added later are appended (see {@link #evIndex}). */
     public static final int EV_OFFSET = 1;
+    /** Detectors with ordinal below this sit at EV_OFFSET + ordinal; later ones at the end (saved models stay valid). */
+    private static final int LEGACY_DETECTORS = 7;
+    private static final int LATE_EV_OFFSET = 14;
+
+    /** Feature index of the evidence of a detector. */
+    public static int evIndex(Detector d) {
+        int o = d.ordinal();
+        return o < LEGACY_DETECTORS ? EV_OFFSET + o : LATE_EV_OFFSET + o - LEGACY_DETECTORS;
+    }
 
     private static final double[] PRIOR = {
             -4.0,
             5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0,
-            0.6, -0.6, 0.6, 0.5, 0.4, 1.0};
+            0.6, -0.6, 0.6, 0.5, 0.4, 1.0,
+            5.0};
     private static final double[] MIN = {
             -8.0,
             2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5,
-            -1.0, -2.0, -1.0, -1.0, -1.0, -1.0};
+            -1.0, -2.0, -1.0, -1.0, -1.0, -1.0,
+            2.5};
     private static final double[] MAX = {
             -2.0,
             9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0,
-            2.0, 1.0, 2.0, 1.5, 1.5, 3.0};
+            2.0, 1.0, 2.0, 1.5, 1.5, 3.0,
+            9.0};
 
     private volatile double[] weights = PRIOR.clone();
     private volatile long updates;

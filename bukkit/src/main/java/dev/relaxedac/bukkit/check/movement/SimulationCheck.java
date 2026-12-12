@@ -40,6 +40,13 @@ public final class SimulationCheck extends Check {
         return false;
     }
 
+    /** Mobs certainly stood inside the player for {@code total} ticks and it was not pushed in {@code unpushed}. */
+    public void noPush(int unpushed, int total) {
+        // off until verified in game against a NoPush client (checks.simulation.nopush: true to try it)
+        if (!active() || allowed("NoPush") || !config().bool("nopush", false)) return;
+        flag("NoPush", 2.0, "not pushed by mobs standing inside the player in " + unpushed + " of " + total + " ticks");
+    }
+
     /** Plain-language explanation for staff. */
     static String describe(String type, double offset) {
         // a vanilla tick moves at most a few blocks (elytra + rockets ~3.5): anything far beyond is a
@@ -50,6 +57,8 @@ public final class SimulationCheck extends Check {
             case "Speed" -> "moved " + d + " blocks further than vanilla allows";
             case "Fly" -> "rose or hovered " + d + " blocks more than gravity allows";
             case "FastFall" -> "fell " + d + " blocks faster than vanilla";
+            case "AirJump" -> "jumped in mid-air (" + d + " blocks off; air jump or no jump delay)";
+            case "NoJumpDelay" -> "jumped again before vanilla's jump cooldown ended (" + d + " blocks off)";
             case "Step" -> "stepped " + d + " blocks higher than vanilla";
             case "NoSlow" -> "moved " + d + " blocks too fast while using an item";
             case "Velocity" -> "ignored knockback by " + d + " blocks";

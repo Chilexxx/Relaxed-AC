@@ -5,7 +5,7 @@ import dev.relaxedac.common.cortex.Finding;
 
 import java.util.Locale;
 
-/** Findings of the Cortex behavioural engine (x-ray, aim, autoclicker, auto-fish, bots, edge jump, freecam). */
+/** Findings of the Cortex behavioural engine (x-ray, aim, kill aura, autoclicker, auto-fish, bots, edge jump, freecam). */
 public final class CortexCheck extends Check {
     public CortexCheck(RacPlayer p) {
         super(p, "cortex", "behaviour");

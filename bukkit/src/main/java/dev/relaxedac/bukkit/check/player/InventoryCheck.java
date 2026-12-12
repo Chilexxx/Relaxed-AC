@@ -342,6 +342,9 @@ public final class InventoryCheck extends Check {
             }
             return;
         }
+        // a server-opened container (chest, furnace...) or sign editor: named so, not taken for the inventory
+        if (screen == Screen.CONTAINER) type = "Container" + type;
+        else if (screen == Screen.SIGN) type = "Sign" + type;
         violation(type, details);
     }
 

@@ -111,6 +111,16 @@ public final class EntityTracker {
             minZ = maxZ = z;
         }
 
+        /**
+         * Where the client certainly has this entity: the part its box covers at every position it may be at
+         * (null when it is riding, interpolating or could be anywhere wider than its own box).
+         */
+        public Box certainBox() {
+            if (riding != null) return null; // while it interpolates the client has it somewhere inside min..max
+            Box b = new Box(maxX + shape[0], maxY + shape[1], maxZ + shape[2], minX + shape[3], minY + shape[4], minZ + shape[5]);
+            return b.minX() < b.maxX() && b.minY() < b.maxY() && b.minZ() < b.maxZ() ? b : null;
+        }
+
         /** Union of every hitbox the client could be targeting. */
         public Box possibleBox() {
             if (riding == null) return ownBox();
@@ -384,6 +394,17 @@ public final class EntityTracker {
         for (Tracked t : entities.values()) {
             if (!t.living || t.id == selfId || t.id == selfVehicle || t.removedPending) continue;
             if (t.possibleBox().intersects(area)) n++;
+        }
+        return n;
+    }
+
+    /** How many living entities certainly overlap this area on the client (each one pushes the player). */
+    public int certainPushersIn(Box area, int selfId, int selfVehicle) {
+        int n = 0;
+        for (Tracked t : entities.values()) {
+            if (!t.living || t.id == selfId || t.id == selfVehicle || t.removedPending) continue;
+            Box c = t.certainBox();
+            if (c != null && c.intersects(area)) n++;
         }
         return n;
     }

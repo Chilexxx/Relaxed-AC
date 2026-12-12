@@ -126,6 +126,6 @@ checks:
   badattack:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   fastbreak:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   nuker:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
-  interact:     { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  interact:     { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   place:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
   cortex:       { enabled: true, alert-vl: 0, setback-vl: 1000, punish-vl: 0, decay-per-minute: 0.5, bedrock: full }

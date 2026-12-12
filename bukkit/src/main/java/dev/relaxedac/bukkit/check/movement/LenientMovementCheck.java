@@ -41,7 +41,6 @@ public final class LenientMovementCheck extends Check {
     private boolean gliding;
     private int glideEndTick = -1000;
     private int glideHover;
-    private int lastRiseTick = -1000;
 
     public LenientMovementCheck(RacPlayer p) {
         super(p, "envelope", "movement");
@@ -193,11 +192,15 @@ public final class LenientMovementCheck extends Check {
      * flagged, so rounding, Geyser's collision corrections and Bedrock's own small physics differences
      * never are. Vertically, no jump goes higher than the jump strength allows.
      */
+    private int lastSprintTick = -1000, lastUprightTick;
+
     private void bedrockModel(TickData t, double dx, double dy, double dz, double h, PlayerEnv env, boolean exemptMotion) {
         PlayerEnv maybe = player.compensated().maybeEnv(player.compensated().uncertain());
         boolean special = !plainAround(lastX, lastY, lastZ) || !plainAround(t.x, t.y, t.z);
         double half = 0.3 * env.scale;
         int now = player.clientTicks();
+        if (player.movement().sprinting || player.movement().kSprint) lastSprintTick = now;
+        if (!player.movement().kShift) lastUprightTick = now;
         // Entity#move resolves the fall before the steps sideways: a player who came down on the last bit of a block
         // (or walked off it) was on the ground for this tick although nothing is below where that move ended.
         boolean edge = prevKnown && prevDy <= 0;
@@ -225,7 +228,10 @@ public final class LenientMovementCheck extends Check {
             advantage = Math.max(0, advantage - 0.01);
             return;
         }
-        double speed = Math.max(env.speed(true), maybe != null ? maybe.speed(true) : 0);
+        // how fast these legs go: walking and crouching only count once they lasted a second, the server hears of them late
+        boolean sprints = now - lastSprintTick < 20, crouches = now - lastUprightTick >= 20;
+        double speed = Math.max(env.speed(sprints), maybe != null ? maybe.speed(sprints) : 0);
+        if (crouches) speed *= Math.min(1, Math.max(env.sneakingSpeed, maybe != null ? maybe.sneakingSpeed : 0));
         double fMax = 0.6, fMin = 0.6;
         double hw = 0.3 * env.scale;
         var table = player.plugin().blockTable();
@@ -256,9 +262,9 @@ public final class LenientMovementCheck extends Check {
         double accel = 0;
         if (groundPossible) {
             for (double f : new double[]{fMin, 0.6, fMax}) accel = Math.max(accel, speed * (f > 0.6 ? 0.21600002 / (f * f * f) : 1.0));
-            if (dy > 1.0E-3) accel += 0.2;
+            if (dy > 1.0E-3 && sprints) accel += 0.2;
         }
-        if (airPossible) accel = Math.max(accel, 0.026);
+        if (airPossible) accel = Math.max(accel, sprints ? 0.026 : 0.02);
         double bound = v * inertia + accel;
         double margin = config().num("bedrock-speed-margin", 1.02);
         double excess = h - (bound * margin + config().num("bedrock-speed-slack", 0.005));
@@ -266,13 +272,13 @@ public final class LenientMovementCheck extends Check {
         String tp = player.plugin().traceMovementPrefix;
         if (tp != null && (player.name.startsWith(tp) || player.name.startsWith("." + tp))) {
             player.plugin().getLogger().info(String.format(Locale.ROOT,
-                    "[trace-be] %s t=%d pos=(%.4f,%.4f,%.4f) d=(%.4f,%.4f,%.4f) h=%.4f v=%.4f in=%.3f g=%b a=%b bound=%.4f f=%.2f-%.2f spd=%.4f adv=%.3f",
-                    player.name, player.clientTicks(), t.x, t.y, t.z, dx, dy, dz, h, v, inertia, groundPossible, airPossible, bound, fMin, fMax, speed, advantage));
+                    "[trace-be] %s t=%d pos=(%.4f,%.4f,%.4f) d=(%.4f,%.4f,%.4f) h=%.4f v=%.4f in=%.3f g=%b a=%b bound=%.4f f=%.2f-%.2f spd=%.4f adv=%.3f%s%s",
+                    player.name, player.clientTicks(), t.x, t.y, t.z, dx, dy, dz, h, v, inertia, groundPossible, airPossible, bound, fMin, fMax, speed, advantage, sprints ? " sprint" : "", crouches ? " crouch" : ""));
         }
         if (excess > 0) {
             advantage += excess;
         } else {
-            advantage = Math.max(0, advantage - 0.005);
+            advantage = Math.max(0, advantage - (supported ? 0.005 : 0.001));
         }
         double limit = config().num("bedrock-speed-buffer", 0.3);
         if (advantage > limit && !allowed("Speed")) {
@@ -291,11 +297,15 @@ public final class LenientMovementCheck extends Check {
         int jb = Math.max(env.jumpBoost, maybe != null ? maybe.jumpBoost : -1);
         double jump = Math.max(env.jumpStrength, maybe != null ? maybe.jumpStrength : 0) + (jb >= 0 ? 0.1 * (jb + 1) : 0);
         double apex = jumpApex(jump) + config().num("bedrock-jump-slack", 0.1);
-        if (t.y - airStartY > apex && !allowed("Vertical")) {
-            // in the air for longer than the way up of a jump takes, or again right after being set back: that is flying
-            boolean flying = airTicks > 8 || player.clientTicks() - lastRiseTick < 100;
-            lastRiseTick = player.clientTicks();
-            flag(flying ? "Fly" : "HighJump", Math.min(5, (t.y - airStartY - apex) * 3 + 1), String.format(Locale.ROOT, "Bedrock: rose %.2f blocks above the ground it left (jump reaches %.2f)", t.y - airStartY, apex));
+        // one tick alone can be too much: nothing but a jump or a step up starts this fast
+        double start = Math.max(jump, 0.6) + config().num("bedrock-jump-slack", 0.1);
+        boolean shot = prevKnown && dy > start;
+        if ((t.y - airStartY > apex || shot) && !allowed("Vertical")) {
+            // gravity slows a jump down with every tick, however high it goes; flying does not slow down
+            boolean flying = dy >= prevDy - 0.02 && prevDy > 0.05 && !(shot && prevDy < start);
+            flag(flying ? "Fly" : "HighJump", Math.min(5, Math.max(0, t.y - airStartY - apex) * 3 + 1), shot
+                    ? String.format(Locale.ROOT, "Bedrock: went up %.2f blocks in one tick (a jump starts with %.2f)", dy, jump)
+                    : String.format(Locale.ROOT, "Bedrock: rose %.2f blocks above the ground it left (jump reaches %.2f)", t.y - airStartY, apex));
             airStartY = t.y; // one flag per climb
             if (config().bool("bedrock-setback", true)) setback();
         }

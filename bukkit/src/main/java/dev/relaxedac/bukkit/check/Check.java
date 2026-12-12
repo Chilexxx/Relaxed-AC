@@ -62,6 +62,7 @@ public abstract class Check {
             case "multiaura" -> java.util.List.of("Bedrock");
             case "nuker", "fastbreak" -> java.util.List.of("Bedrock");
             case "timer" -> java.util.List.of("Speed");
+            case "interact" -> java.util.List.of("Scaffold");
             case "badattack" -> java.util.List.of("Self", "Spectator", "State");
             default -> null;
         };

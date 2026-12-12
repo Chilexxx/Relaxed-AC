@@ -690,8 +690,37 @@ public final class WorldChecks {
         // a spear (attack range item) picks with the head yaw, which is the yaw of the tick before
         VanillaData.ItemInfo held = p.snapshot().slot(p.heldSlot());
         Vec3 headLook = (held.attackRange() != null || !p.snapshot().fresh()) && headYaw != yaw ? lookVector(headYaw, pitch) : null;
-        for (Target tg : targets) verify(tg, look, headLook, maxDist, blockRange);
+        for (Target tg : targets) {
+            if (p.bedrock()) bedrockAim(tg, look, pitch);
+            verify(tg, look, headLook, maxDist, blockRange);
+        }
     }
+
+    private final BedrockAim bedrockAim = new BedrockAim();
+
+    private void bedrockAim(Target tg, Vec3 look, float pitch) {
+        if (tg.location == null || tg.unstable && !tg.place || env().instabuild && !tg.place) return;
+        double off = offRay(tg.location, eyeX, eyeY, eyeZ);
+        if (!tg.place || tg.face == null || tg.face.getStepY() != 0) {
+            bedrockAim.click(off);
+            return;
+        }
+        double best = -1;
+        for (int i = 0; i < 125; i++) {
+            double x = tg.x + i % 5 / 4.0 - eyeX, y = tg.y + i / 5 % 5 / 4.0 - eyeY, z = tg.z + i / 25 / 4.0 - eyeZ;
+            best = Math.max(best, (x * look.x + y * look.y + z * look.z) / Math.max(1.0E-6, Math.sqrt(x * x + y * y + z * z)));
+        }
+        double flat = Math.max(1.0E-6, Math.hypot(look.x, look.z));
+        boolean ahead = (tg.face.getStepX() * look.x + tg.face.getStepZ() * look.z) / flat > 0.2 && pitch > 0;
+        boolean underFeet = Math.abs(tg.y + 1 - p.movement().lastY) < 1.3 && Math.abs(tg.x + 0.5 - eyeX) < 1 && Math.abs(tg.z + 0.5 - eyeZ) < 1;
+        double angle = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, best))));
+        if (bedrockAim.side(off, angle, ahead && underFeet, p.clientTicks())) {
+            interact.flag("Scaffold", 1.0, angle > 60 ? String.format(Locale.ROOT, "Bedrock: keeps placing blocks it does not look at (%.0f degrees away)", angle)
+                    : String.format(Locale.ROOT, "Bedrock: keeps placing blocks %.2f blocks beside the crosshair", off));
+        }
+    }
+
+    private PlayerEnv env() { return p.compensated().env(); }
 
     private void verify(Target tg, Vec3 look, Vec3 headLook, double maxDist, double blockRange) {
         double[] eyes = candidateEyes();
@@ -811,10 +840,12 @@ public final class WorldChecks {
         if (nearest > blockRange + 0.1) {
             String far = String.format(Locale.ROOT, "%s %d,%d,%d: %.2f blocks away (max %.2f)", tg.what, tg.x, tg.y, tg.z, nearest, blockRange);
             trace(tg, "mismatch: " + far);
+            if (p.bedrock()) return;
             interact.flag("Reach", 1.0, far);
             return;
         }
         trace(tg, "mismatch: " + mismatch);
+        if (p.bedrock()) return; // judged by bedrockAim
         String type = bestDist != Double.MAX_VALUE ? "Reach" : tg.what.equals("crystal") ? "AutoCrystal"
                 : tg.what.equals("scaffold") ? "Scaffold" : tg.place ? "Place" : tg.what.equals("pick") ? "Pick" : "Raycast";
         if ((type.equals("Place") || type.equals("Scaffold")) && keepsBuildingBlind(tg.x, tg.y, tg.z, type.equals("Scaffold"))) type = "AutoBuild";

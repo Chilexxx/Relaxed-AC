@@ -35,6 +35,7 @@ public final class CombatChecks {
     private boolean swung;
     /** Set during a tick when its attack packets must not reach the server. */
     public boolean cancelAttacks;
+    private int auraUntil;
     private long lastAttackMillis;
 
     public CombatChecks(RacPlayer p, CheckManager m) {
@@ -94,7 +95,13 @@ public final class CombatChecks {
         if (p.bedrock()) {
             // A Bedrock touch screen can tap two mobs within one tick; three is no hand.
             if (tick.attacked.size() >= (int) multiAura.config().num("bedrock-targets", 3)
-                    && multiAura.flag("Bedrock", 1.0, tick.attacked.size() + " different targets in one tick (Bedrock)")) return false;
+                    && multiAura.flag("Bedrock", 1.0, tick.attacked.size() + " different targets in one tick (Bedrock)")) {
+                auraUntil = p.clientTicks() + 40; // none of its hits count, nor those of the next two seconds
+            }
+            if (p.clientTicks() < auraUntil && !multiAura.allowed("Bedrock")) {
+                cancelAttacks = true; // the first ones of this tick as well
+                return false;
+            }
         } else if (tick.attacked.size() > 1 && p.tickEndMode()) {
             // (a client without tick ends can bundle several real ticks into one of ours: not judged per tick)
             multiAura.flag("Targets", 1.0, tick.attacked.size() + " different targets in one tick");
@@ -290,6 +297,8 @@ public final class CombatChecks {
                     p.name, what, e.type, id, closest, limit, window));
         }
         if (closest > limit && attack) {
+            // out of reach of every place the mob was in: that hit does not count, whatever is thought of the player
+            if (!reach.allowed("Bedrock")) cancelAttacks = true;
             if (reach.buffered(1.0, rc.num("bedrock-buffer", 2.0), "Bedrock", Math.min(5.0, (closest - limit) * 3 + 1),
                     String.format(Locale.ROOT, "Bedrock: %s %s at %.2f blocks (max %.2f)", what, e.type, closest, limit))) {
                 cancelAttacks = true;

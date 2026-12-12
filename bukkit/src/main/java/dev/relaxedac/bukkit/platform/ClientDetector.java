@@ -18,6 +18,8 @@ public final class ClientDetector {
     private Object geyserApi;
     private Method geyserIs;
     private Method geyserConnection, geyserInput;
+    /** Why the input device is not known, for the test trace. */
+    public String inputProblem;
     private Object viaApi;
     private Method viaVersion;
 
@@ -34,7 +36,10 @@ public final class ClientDetector {
             geyserIs = geyserApi.getClass().getMethod("isBedrockPlayer", UUID.class);
             geyserConnection = c.getMethod("connectionByUuid", UUID.class);
             geyserInput = Class.forName("org.geysermc.api.connection.Connection").getMethod("inputMode");
-        } catch (Throwable ignored) {
+        } catch (ClassNotFoundException none) {
+            // no Geyser on this server, or a version without it
+        } catch (Throwable ex) {
+            inputProblem = ex.toString();
         }
         try {
             if (Bukkit.getPluginManager().getPlugin("ViaVersion") != null) {
@@ -66,7 +71,8 @@ public final class ClientDetector {
             if (geyserInput == null) return null;
             Object connection = geyserConnection.invoke(geyserApi, id);
             return connection != null && geyserInput.invoke(connection) instanceof Enum<?> mode ? mode.name() : null;
-        } catch (Throwable ignored) {
+        } catch (Throwable ex) {
+            inputProblem = ex.toString();
             return null;
         }
     }

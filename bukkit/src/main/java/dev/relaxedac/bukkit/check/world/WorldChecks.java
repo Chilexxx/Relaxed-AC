@@ -954,8 +954,8 @@ public final class WorldChecks {
         if (p.bedrock()) {
             String input = p.plugin().clients().bedrockInput(p.uuid);
             bedrockAim.pointer = "KEYBOARD_MOUSE".equals(input) || "CONTROLLER".equals(input);
-            if (p.traced() && !java.util.Objects.equals(input, bedrockInput)) p.plugin().getLogger().info("[trace-input] " + p.name + " plays with " + input);
-            bedrockInput = input;
+            if (p.traced() && !String.valueOf(input).equals(bedrockInput)) p.plugin().getLogger().info("[trace-input] " + p.name + " plays with " + input + " " + p.plugin().clients().inputProblem);
+            if (p.traced()) bedrockInput = String.valueOf(input);
         }
         fastBreak.relax(0.2);
         nuker.relax(0.2);

@@ -104,3 +104,7 @@ Under active development and testing. Current state:
 - [x] Velocity network module, flag history database, history and settings GUIs
 - [x] Paper, Spigot and Folia load and run; legit bot suite (10 scenarios incl. Bedrock): no false flags
 - [ ] Validation with the real 26.2 client and real cheat clients (Meteor, Wurst)
+
+## License
+
+Free to use on your own servers; no re-uploading, selling or reusing the code without permission. See [LICENSE](LICENSE).

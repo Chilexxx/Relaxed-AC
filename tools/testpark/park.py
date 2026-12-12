@@ -37,7 +37,7 @@ def bridge(x): return [fill(x,Y,9,x+16,Y,54,'air'),fill(x,Y-12,8,x+16,Y-8,55,'gl
 lot('bridge',['Bridging','over a gap of 46','fall = water'],[h(i,'white_wool 64') for i in range(6)]+[h(8,'shears')],bridge)
 def arena(x): return []
 Z='{{NoAI:{},Silent:1b,PersistenceRequired:1b,Tags:["acmob"],equipment:{{head:{{id:"stone_button",count:1}}}}}}'
-lot('fight',['Fighting','hit zombies','normally'],[h(0,'iron_sword'),h(1,'iron_axe'),h(2,'bow'),h(3,'arrow 64'),h(4,'shield'),h(5,'mace'),h(6,'cooked_beef 32')],arena,[(['1 zombie','stands still'],'function ac:mob1'),(['5 zombies','that walk'],'function ac:mob5'),(['Remove','all zombies'],'kill @e[tag=acmob]')])
+lot('fight',['Fighting','hit zombies','normally'],[h(0,'iron_sword'),h(1,'iron_axe'),h(2,'bow'),h(3,'arrow 64'),h(4,'shield'),h(5,'mace'),h(6,'cooked_beef 32')],arena,[(['1 zombie','stands still'],'function ac:mob1'),(['5 zombies','that walk'],'function ac:mob5'),(['Remove','all zombies'],'function ac:nomobs')])
 MB=['stone','deepslate','dirt','sand','oak_log','coal_ore','iron_ore','obsidian','netherrack','oak_leaves']
 def mine(x): return [fill(x+1,Y+1,10+4*i,x+15,Y+3,11+4*i,b+('[persistent=true]' if 'leaves' in b else '')) for i,b in enumerate(MB)]
 lot('mine',['Mining','10 kinds of','blocks'],[h(0,'diamond_pickaxe'),h(1,'diamond_pickaxe[enchantments={efficiency:5}]'),h(2,'diamond_shovel'),h(3,'diamond_axe'),h(4,'iron_pickaxe'),h(5,'shears')],mine,[(['Fill again','all blocks back'],'function ac:mine_again'),(['Haste 2','for 60 s'],'effect give @s haste 60 1')])
@@ -75,10 +75,18 @@ for i,(key,text,*_) in enumerate(P):
 out('build/park',[sign(hx-4,Y+1,hz-5,0,['Survival'],'gamemode survival @s'),sign(hx-2,Y+1,hz-5,0,['Creative'],'gamemode creative @s'),sign(hx,Y+1,hz-5,0,['Anticheat','settings'],'rac settings'),sign(hx+2,Y+1,hz-5,0,['Flags','history'],'rac history'),sign(hx+4,Y+1,hz-5,0,['Day'],'time set noon')])
 out('park',['effect clear @s',f'tp @s {hx}.5 {Y+1} {hz}.5 0 0','title @s actionbar {"text":"Click a sign to go to a course","color":"aqua"}'])
 fx=X['fight']; out('mob1',[f'summon zombie {fx+8} {Y+1} 14 '+Z.format('1b')]); out('mob5',[f'summon zombie {fx+3+2*i} {Y+1} 24 '+Z.format('0b') for i in range(5)])
-out('mine_again',mine(X['mine'])); out('farm_again',[c for c in farm(X['farm']) if 'wheat' in c])
+out('nomobs',['kill @e[tag=acmob]','title @s actionbar {"text":"Zombies removed","color":"aqua"}']); out('mine_again',mine(X['mine'])); out('farm_again',[c for c in farm(X['farm']) if 'wheat' in c])
 rx=X['ride']; out('animals',['kill @e[tag=acride]',f'summon horse {rx+13} {Y+1} 10 {{Tame:1b,Tags:["acride"],equipment:{{saddle:{{id:"saddle",count:1}}}}}}',f'summon pig {rx+13} {Y+1} 14 {{Tags:["acride"],equipment:{{saddle:{{id:"saddle",count:1}}}}}}',f'summon camel {rx+13} {Y+1} 18 {{Tags:["acride"],equipment:{{saddle:{{id:"saddle",count:1}}}}}}'])
 ax=X['air']; out('high',[f'tp @s {ax+8}.5 {Y+61} 8.5 0 0']); mx=X['misc']; out('die',[f'spawnpoint @s {mx+8} {Y+1} 4','kill @s'])
 bx=X['hacker']; out('bot',[f'tp BedrockHack {bx+26} {Y+1} 24 0 0','gamemode survival BedrockHack','say bot off'])
 out('build/all',['function ac:build/park']+[f'function ac:build/{p[0]}' for p in P])
+# signs (and the blocks under them) come back within 2 s when somebody breaks them
+for ls in [l for n,l in list(fn.items()) if n.startswith('build/')]:
+    for l in ls:
+        if '_sign[' in l:
+            _,a,b,c,d=l.split(' ',4); out('signs',[f'execute if loaded {a} {b} {c} if block {a} {int(b)-1} {c} air run setblock {a} {int(b)-1} {c} smooth_stone',f'execute if loaded {a} {b} {c} unless block {a} {b} {c} {d.split("[")[0]} run {l}'])
+out('signs',['schedule function ac:signs 2s'])
+os.makedirs(R+'/data/minecraft/tags/function'); json.dump({"values":["ac:signs"]},open(R+'/data/minecraft/tags/function/load.json','w'))
+out('fight',['kill @e[tag=acmob]','function ac:mob1','function ac:mob5'])
 for n,ls in fn.items(): open(f'{F}/{n}.mcfunction','w',encoding='utf-8',newline='\n').write('\n'.join(ls)+'\n')
 print(x,' '.join(p[0] for p in P)); print('forceload add',3940,-16,x,80)

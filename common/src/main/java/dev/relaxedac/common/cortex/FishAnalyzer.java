@@ -10,12 +10,18 @@ package dev.relaxedac.common.cortex;
  *   <li>{@code fish.const} — per window of {@link CortexConfig#fishWindow} catches: robust SD of reaction
  *       &lt; {@link CortexConfig#fishConstSdMs} (human reaction SD is ~40-100 ms).</li>
  *   <li>{@code fish.recast} — per window: robust SD of reel→recast delay &lt; {@link CortexConfig#fishRecastSdMs}.</li>
+ *   <li>{@code fish.flatTurn} — per turn out of stillness while fishing (no rotation for
+ *       {@link CortexConfig#fishTurnStillTicks} ticks, then at least {@link CortexConfig#fishTurnMinDeg}° of yaw over
+ *       3+ ticks, then still again): the pitch ended exactly where it started, to the mouse step. The anti-AFK nudge
+ *       of auto-fish clients turns only sideways; its size and timing are random and it may wobble the pitch by a step
+ *       on the way, but it always comes back, while a hand that moves a mouse that far hardly ever ends level. Players who never turn are
+ *       never tested.</li>
  * </ul>
  * Rotation stillness while the bobber is out is reported as a supporting feature only (AFK fishing is not
  * automatically cheating).
  */
 final class FishAnalyzer extends Analyzer {
-    static final String FAST = "fish.fast", CONST = "fish.const", RECAST = "fish.recast";
+    static final String FAST = "fish.fast", CONST = "fish.const", RECAST = "fish.recast", TURN = "fish.flatTurn";
     private long biteNanos = -1, lastReelNanos = -1;
     boolean fishing;
     private double[] rtWin = new double[12], recastWin = new double[12];
@@ -24,6 +30,11 @@ final class FishAnalyzer extends Analyzer {
     private int rttCount, rttNext;
     private long fishingTicks, stillTicks;
     private String note = "";
+    /** The turn going on (0 moving ticks: none), and how long the view was still before it / has been since. */
+    private int turnMoving, stillBefore, stillNow;
+    private double turnYaw, turnPitch;
+    private int sinceReel = Integer.MAX_VALUE / 2;
+    private String turnNote = "";
 
     FishAnalyzer(PlayerCortex owner) {
         super(owner);
@@ -70,6 +81,7 @@ final class FishAnalyzer extends Analyzer {
     void onReel(long nanos, int rttMillis) {
         CortexConfig cfg = cfg();
         sizeWindows(cfg);
+        sinceReel = 0;
         fishing = false;
         lastReelNanos = nanos;
         if (rttMillis >= 0) {
@@ -100,11 +112,47 @@ final class FishAnalyzer extends Analyzer {
         owner.check(this);
     }
 
-    void onRotationTick(double magnitude) {
+    void onRotationTick(RotationTracker r) {
+        onTurnTick(r);
         if (!fishing) return;
         fishingTicks++;
-        if (magnitude == 0) stillTicks++;
+        if (r.magnitude() == 0) stillTicks++;
         if (fishingTicks >= 6000) flushStillness();
+    }
+
+    private void onTurnTick(RotationTracker r) {
+        if (sinceReel < Integer.MAX_VALUE / 2) sinceReel++;
+        CortexConfig cfg = cfg();
+        if (r.forced || !fishing && sinceReel > cfg.fishTurnAfterReelTicks) {
+            turnMoving = stillNow = 0;
+            return;
+        }
+        double dy = r.yawDelta(), dp = r.dPitch;
+        if (dy == 0 && dp == 0) {
+            stillNow++;
+            if (turnMoving > 0 && stillNow > cfg.fishTurnGapTicks) closeTurn(cfg);
+            return;
+        }
+        if (turnMoving == 0) {
+            stillBefore = stillNow;
+            turnYaw = turnPitch = 0;
+        }
+        stillNow = 0;
+        turnMoving++;
+        turnYaw += dy;
+        turnPitch += dp;
+    }
+
+    private void closeTurn(CortexConfig cfg) {
+        boolean counts = stillBefore >= cfg.fishTurnStillTicks && turnMoving >= 3 && Math.abs(turnYaw) >= cfg.fishTurnMinDeg;
+        if (counts) {
+            boolean level = Math.abs(turnPitch) < 0.005; // the finest usable mouse step is bigger
+            profile().bern(TURN).add(level);
+            turnNote = "last turn " + (turnYaw >= 0 ? "+" : "") + CortexStats.f2(turnYaw) + "° over " + turnMoving
+                    + " ticks" + (level ? ", ended perfectly level" : "");
+        }
+        turnMoving = 0;
+        if (counts) owner.check(this);
     }
 
     void flushStillness() {
@@ -119,11 +167,13 @@ final class FishAnalyzer extends Analyzer {
         int minWindows = Math.max(3, cfg.fishMinCatches / Math.max(1, cfg.fishWindow));
         SubTest cons = owner.bernTest(CONST, cfg.fishConstNullRate, minWindows, cfg.fishMinHits);
         SubTest recast = owner.bernTest(RECAST, cfg.fishRecastNullRate, minWindows, cfg.fishMinHits);
-        if (fast.trials() == 0 && recast.trials() == 0) return Evaluation.NONE;
-        double p = bonferroni(fast, cons, recast);
+        SubTest turn = owner.bernTest(TURN, cfg.fishTurnNullRate, cfg.fishTurnMinTrials, cfg.fishTurnMinHits);
+        if (fast.trials() == 0 && recast.trials() == 0 && turn.trials() == 0) return Evaluation.NONE;
+        double p = bonferroni(fast, cons, recast, turn);
         double still = profile().featureMean("fish.stillness");
-        String details = fast.describe() + "; " + cons.describe() + "; " + recast.describe()
+        String details = fast.describe() + "; " + cons.describe() + "; " + recast.describe() + "; " + turn.describe()
                 + (note.isEmpty() ? "" : "; " + note)
+                + (turnNote.isEmpty() ? "" : "; " + turnNote)
                 + (Double.isNaN(still) ? "" : "; still rotation while fishing " + pct(still));
         return new Evaluation(p, true, details);
     }

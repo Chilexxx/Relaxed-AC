@@ -158,8 +158,9 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 return plugin.history().history(uuid, d, null, 0, 15).thenAccept(rows -> {
                     s.sendMessage(P + "§f" + a[1] + " §7- last " + d + " days, newest first:");
                     for (var r : rows) {
-                        s.sendMessage(String.format(Locale.ROOT, "§8%s §7[%s] §f%s§7/%s §8x%d §7VL %.1f §8| §7%s §8| %s",
-                                TIME.format(Instant.ofEpochMilli(r.time())), r.server(), r.check(), r.type(), r.merged(), r.vl(),
+                        s.sendMessage(String.format(Locale.ROOT, "§8%s §7[%s] §f%s§7/%s §8x%d %s §8VL %.1f | §7%s §8| %s",
+                                TIME.format(Instant.ofEpochMilli(r.time())), r.server(), r.check(), r.type(), r.merged(),
+                                dev.relaxedac.common.style.Certainty.label(r.check(), r.type(), r.vl()), r.vl(),
                                 r.details(), r.client() == null || r.client().isEmpty() ? "" : "§3" + r.client()));
                     }
                 });

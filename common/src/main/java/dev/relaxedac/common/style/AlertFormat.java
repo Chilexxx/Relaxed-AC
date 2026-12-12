@@ -45,7 +45,7 @@ public final class AlertFormat {
 
     /**
      * Full alert line, e.g.
-     * {@code [RelaxedAC] survival ▸ Steve ✖ Fly (Prediction) x3 ▌▌▌▌▌ VL 12.5 │ offset=0.42 │ 45ms}
+     * {@code [RelaxedAC] survival ▸ Steve ✖ Fly (Prediction) x3 ▌▌▌▌▌ 97% CHEAT VL 12.5 │ offset=0.42 │ 45ms}
      */
     public static String alert(String server, String player, boolean bedrock, String check, String type, String category,
                                double vl, double maxVl, int count, String details, int ping, boolean punished) {
@@ -59,8 +59,9 @@ public final class AlertFormat {
         sb.append(categoryColor(category)).append(S).append("l").append(check);
         if (type != null && !type.isEmpty()) sb.append(S).append("r").append(S).append("7 (").append(type).append(')');
         if (count > 1) sb.append(' ').append(S).append("8x").append(S).append("f").append(count);
-        sb.append(' ').append(bar(vl, maxVl));
-        sb.append(' ').append(S).append("7VL ").append(S).append("f").append(String.format(Locale.ROOT, "%.1f", vl));
+        sb.append(' ').append(bar(Certainty.percent(check, type, vl), 100));
+        sb.append(' ').append(Certainty.label(check, type, vl));
+        sb.append(' ').append(S).append("8VL ").append(String.format(Locale.ROOT, "%.1f", vl));
         if (details != null && !details.isEmpty()) {
             sb.append(' ').append(S).append("8│ ").append(S).append("7").append(details);
         }

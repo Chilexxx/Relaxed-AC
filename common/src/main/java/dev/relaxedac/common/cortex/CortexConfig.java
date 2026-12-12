@@ -231,6 +231,18 @@ public final class CortexConfig implements Cloneable {
     public double fishMaxRecastMs = 5000;
     public int fishMinCatches = 30;
     public int fishMinHits = 6;
+    /** fish.flatTurn: the view must have been still for this many client ticks before the turn ... */
+    public int fishTurnStillTicks = 20;
+    /** ... which ends after more than this many still ticks ... */
+    public int fishTurnGapTicks = 3;
+    /** ... and turned at least this many degrees sideways. */
+    public double fishTurnMinDeg = 3.0;
+    /** Turns count while the hook is out and this many ticks after a reel. */
+    public int fishTurnAfterReelTicks = 100;
+    /** Generous: share of a human's sideways mouse moves that end at the exact pitch they started from. */
+    public double fishTurnNullRate = 0.12;
+    public int fishTurnMinTrials = 8;
+    public int fishTurnMinHits = 7;
 
     // ---------------------------------------------------------------- bot / auto-mine
     public double botCenterDeg = 0.5;

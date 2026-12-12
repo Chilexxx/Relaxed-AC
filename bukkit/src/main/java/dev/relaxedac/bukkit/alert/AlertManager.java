@@ -162,15 +162,14 @@ public final class AlertManager {
         if (f.bedrock()) sb.append(' ').append(S).append("2[BE]");
         sb.append(' ').append(S).append("8\u2716 ").append(AlertFormat.categoryColor(f.category())).append(shortLabel(f.check(), f.type()));
         if (count > 1) sb.append(' ').append(S).append("8x").append(count);
-        double max = f.maxVl() > 0 ? f.maxVl() : 20;
-        String vlColor = f.vl() >= max ? "c" : f.vl() >= max / 2 ? "6" : "e";
-        sb.append(' ').append(S).append("7VL ").append(S).append(vlColor).append(String.format(java.util.Locale.ROOT, "%.0f", f.vl()));
+        sb.append(' ').append(dev.relaxedac.common.style.Certainty.label(f.check(), f.type(), f.vl()));
         if (f.punish()) sb.append(' ').append(S).append("4").append(S).append("l\u26a0");
         StringBuilder hover = new StringBuilder();
         hover.append(S).append("f").append(f.name()).append(S).append("7 \u00b7 ").append(cap(f.check())).append(" (").append(f.type()).append(")");
         if (server != null && !server.isEmpty()) hover.append(S).append("8 on ").append(server);
         hover.append('\n');
         if (f.details() != null && !f.details().isEmpty()) hover.append(S).append("7").append(f.details()).append('\n');
+        hover.append(S).append("7Sure it is a cheat: ").append(dev.relaxedac.common.style.Certainty.label(f.check(), f.type(), f.vl())).append('\n');
         hover.append(S).append("7VL ").append(S).append("f").append(String.format(java.util.Locale.ROOT, "%.1f", f.vl()));
         hover.append(S).append("7  Ping ").append(AlertFormat.pingColor(f.ping())).append(f.ping()).append("ms\n");
         if (f.client() != null && !f.client().isEmpty()) hover.append(S).append("7Client: ").append(S).append("3").append(f.client()).append('\n');

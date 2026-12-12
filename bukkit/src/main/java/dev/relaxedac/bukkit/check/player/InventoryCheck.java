@@ -100,6 +100,17 @@ public final class InventoryCheck extends Check {
         signGrants = 0;
     }
 
+    /**
+     * A sign editor the client never answered (auto sign, no-sign-GUI): flagged once, then taken as closed. The
+     * client plainly has no editor open, and keeping ours open made every later step and click flag (and cancelled
+     * the clicks).
+     */
+    private boolean signSkipped() {
+        if (screen != Screen.SIGN) return false;
+        closeAll();
+        return true;
+    }
+
     private void closeAll() {
         if (screen == Screen.CONTAINER) knownContainers.remove(containerId);
         screen = Screen.NONE;
@@ -265,6 +276,7 @@ public final class InventoryCheck extends Check {
         boolean xcarry = screen == Screen.PLAYER_INVENTORY && hasCarriedItems() && !player.compensated().env().instabuild;
         if (allowed(xcarry ? "X-Carry" : "Action")) return true;
         violation(xcarry ? "X-Carry" : "Action", what + " with " + describe() + " open");
+        if (signSkipped()) return true;
         if (xcarry && !forceCloseRequested) {
             forceCloseRequested = true;
             player.forceCloseInventory(); // the server closes the inventory: crafting grid items go back
@@ -327,8 +339,15 @@ public final class InventoryCheck extends Check {
      */
     private void leftOpen(String type, String details) {
         if (screen == Screen.PLAYER_INVENTORY) {
-            boolean carry = hasCarriedItems() && !player.compensated().env().instabuild;
-            if (carry) {
+            boolean survival = !player.compensated().env().instabuild;
+            boolean grid = false;
+            for (int i = 1; i <= 4; i++) grid |= craftGrid[i];
+            // an item on the cursor exists only while the screen is open: that is walking with the inventory open,
+            // not X-Carry (which closes the screen on the client and keeps the crafting grid)
+            if (survival && cursor) {
+                type = "InvWalk";
+                details += " (holding an item on the cursor: inventory open)";
+            } else if (survival && grid) {
                 type = "X-Carry";
                 details += " (items kept in the crafting grid)";
             } else {
@@ -346,6 +365,7 @@ public final class InventoryCheck extends Check {
         if (screen == Screen.CONTAINER) type = "Container" + type;
         else if (screen == Screen.SIGN) type = "Sign" + type;
         violation(type, details);
+        signSkipped();
     }
 
     private void trace(String what) {

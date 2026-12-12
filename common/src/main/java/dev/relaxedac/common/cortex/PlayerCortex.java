@@ -110,7 +110,7 @@ public final class PlayerCortex {
         if (!cfg.enabled) return;
         boolean learnGrid = targetId < 0 && (flags & (DIGGING | VEHICLE)) == 0;
         rotation.update(clientTick, yaw, pitch, (flags & FORCED) != 0, learnGrid, cfg);
-        fish.onRotationTick(rotation.magnitude());
+        fish.onRotationTick(rotation);
         if (!bedrock) {
             if (cfg.aimEnabled) aim.onTick(clientTick, flags, targetId, yawError, pitchError, hitboxRadius);
             if (cfg.botEnabled) bot.onTick(clientTick, flags, targetId >= 0);

@@ -315,6 +315,17 @@ public final class CortexConfig implements Cloneable {
     public int botInputMinTrials = 10;
     public int botInputMinHits = 5;
     /**
+     * The same route again (farm macros): a stretch of key presses, as long as it takes to be no coincidence, that
+     * was pressed before in the same order and for the same time to a tick. How far a hand is off for a key held L
+     * ticks: {@code botRouteSpread} of L, at most {@code botRouteMaxSpreadTicks} (very good: 0.09 s after minutes).
+     */
+    public double botRouteSpread = 0.07;
+    public double botRouteMaxSpreadTicks = 1.8;
+    /** Surprise (natural log) a stretch needs before it is compared. */
+    public double botRouteSurprise = 14;
+    public double botRouteNullRate = 0.005;
+    public int botRouteMinHits = 4;
+    /**
      * Timed use of one block (lever / button scripts). Only pauses of at least {@code botUseMinGapTicks} count;
      * a hit is two pauses in a row that are equal within the tolerance. The expected rate is set for a person
      * who answers a regular signal on the server as fast as a person can (reaction times vary by 40 ms or more,

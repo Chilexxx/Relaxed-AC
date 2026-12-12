@@ -33,6 +33,14 @@ public final class BernoulliEvidence {
         return CortexStats.anytimeP(trials, hits, r0);
     }
 
+    /** What was added since {@code before} was copied. */
+    BernoulliEvidence since(BernoulliEvidence before) {
+        BernoulliEvidence b = new BernoulliEvidence();
+        b.trials = Math.max(0, trials - before.trials);
+        b.hits = Math.min(b.trials, Math.max(0, hits - before.hits));
+        return b;
+    }
+
     void reset() {
         trials = hits = 0;
     }

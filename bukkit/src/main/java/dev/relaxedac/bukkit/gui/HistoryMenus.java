@@ -129,12 +129,22 @@ public final class HistoryMenus {
                 lore.add("§7Sure: " + dev.relaxedac.common.style.Certainty.label(r.check(), r.type(), r.vl()));
                 lore.add("§7When: §f" + ago(r.time()) + " §8(" + TIME.format(Instant.ofEpochMilli(r.time())) + ")");
                 lore.add("§7Ping: §f" + r.ping() + "ms" + (r.server() == null || r.server().isEmpty() ? "" : " §7on §f" + r.server()));
+                boolean here = r.place().known() && (r.server() == null || r.server().equals(plugin.network().zoneName()));
+                if (r.place().known()) lore.add("§7Where: §f" + r.place().text() + " §8(" + r.place().world() + ")");
                 if (r.client() != null && !r.client().isEmpty() && !r.client().equals("unknown")) lore.add("§7Client: " + clientColor(r.client()) + r.client());
                 if (r.clientScore() > 0) lore.add("§7ClientGuard score: §f" + r.clientScore());
                 if (r.bedrock()) lore.add("§2Bedrock player");
+                if (here) {
+                    lore.add("");
+                    lore.add("§eClick to teleport there");
+                }
                 m.set(i, Menu.item(r.details() != null && r.details().startsWith("[calibrating]") ? Material.GRAY_DYE : icon(r.check()),
                         "§f" + (r.check().equalsIgnoreCase("cortex") ? r.type() : cap(r.check()) + " §7(" + r.type() + ")")
-                                + (r.merged() > 1 ? " §8x" + r.merged() : ""), lore));
+                                + (r.merged() > 1 ? " §8x" + r.merged() : ""), lore), e -> {
+                    if (!here) return;
+                    viewer.closeInventory();
+                    viewer.performCommand(r.place().command().substring(1));
+                });
             }
             if (rows.isEmpty()) m.set(22, Menu.item(Material.LIME_DYE, "§aNo flags in this period"));
             nav(m, viewer, page, rows.size() > PAGE, days, (d, pg) -> openTimeline(viewer, uuid, name, d, check, pg));

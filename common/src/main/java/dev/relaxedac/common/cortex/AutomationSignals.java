@@ -16,6 +16,9 @@ package dev.relaxedac.common.cortex;
  *   <li>{@link #SNAP} — the whole re-aim between two different targets happens in a single tick.</li>
  *   <li>{@link #ROT_REPEAT} — the rotation deltas repeat as an exact periodic sequence (macros, replays).</li>
  *   <li>{@link #INPUT_REPEAT} — the movement keys repeat with tick-identical hold times (farm macros).</li>
+ *   <li>{@link #ROUTE} — a long stretch of key presses comes back later with the same hold times: the same farm
+ *       walked twice in exactly the same way. A person walks the same rows too, but never releases every key on
+ *       the same tick.</li>
  *   <li>{@link #USE_TIMER} — the same block (a lever, a button) is used again and again with the same pause
  *       in between, to the tick: a timer. Pauses under 20 seconds are somebody clicking and never count, and
  *       neither does a press that repeats at the held-button rate. A person does not hit the same pause to
@@ -30,7 +33,7 @@ package dev.relaxedac.common.cortex;
  */
 final class AutomationSignals {
     static final String JITTER = "bot.yawJitter", AUTOWALK = "bot.autoWalk", LOCK = "bot.targetLock",
-            SNAP = "bot.snap", ROT_REPEAT = "bot.rotationRepeat", INPUT_REPEAT = "bot.inputRepeat",
+            SNAP = "bot.snap", ROT_REPEAT = "bot.rotationRepeat", INPUT_REPEAT = "bot.inputRepeat", ROUTE = "bot.sameRoute",
             COMBINED = "bot.combined", USE_TIMER = "bot.useTimer", USE_IDLE = "bot.useIdle";
 
     private static final int HISTORY = 64, REPEAT = 256, RUNS = 64;
@@ -56,6 +59,10 @@ final class AutomationSignals {
     private int rN;
     // ---- input repeat
     private final int[] runKeys = new int[RUNS], runLen = new int[RUNS];
+    private static final int ROUTE_RUNS = 2048;
+    private final int[] routeKeys = new int[ROUTE_RUNS], routeLen = new int[ROUTE_RUNS];
+    private int routeN, routeFrom, routeCur = -1, routeCurLen;
+    private double routeSurprise;
     private int runN, runsSinceCheck, curKeys = -1, curLen;
     // ---- epoch (combined)
     private int eTicks, eMoving, eYaw, ePitch, eDigs, eCentered, eSnapTrials, eSnapHits, eLockTrials, eLockHits;
@@ -231,11 +238,11 @@ final class AutomationSignals {
     /** Movement keys held this tick (bit set; any stable encoding). Returns true if a trial was added. */
     boolean onInput(int keys) {
         if (keys != 0) activity++;
+        boolean added = routeTick(keys & 31); // sprint and sneak toggles are partly the game's own doing
         if (keys == curKeys) {
             curLen++;
-            return false;
+            return added;
         }
-        boolean added = false;
         if (curKeys >= 0) {
             if (runN == RUNS) {
                 System.arraycopy(runKeys, 1, runKeys, 0, RUNS - 1);
@@ -254,6 +261,50 @@ final class AutomationSignals {
         curKeys = keys;
         curLen = 1;
         return added;
+    }
+
+    private boolean routeTick(int keys) {
+        if (keys == routeCur) {
+            routeCurLen++;
+            return false;
+        }
+        int held = routeCur, length = routeCurLen;
+        routeCur = keys;
+        routeCurLen = 1;
+        if (held < 0) return false;
+        CortexConfig cfg = cfg();
+        if (routeN == ROUTE_RUNS) { // forget the older half
+            int half = ROUTE_RUNS / 2;
+            System.arraycopy(routeKeys, half, routeKeys, 0, half);
+            System.arraycopy(routeLen, half, routeLen, 0, half);
+            routeN = half;
+            routeFrom = Math.max(0, routeFrom - half);
+        }
+        routeKeys[routeN] = held;
+        routeLen[routeN] = length;
+        routeN++;
+        // chance that a hand holds a key this long again within a tick: 3 ticks of a bell curve sqrt(2) times as wide
+        double spread = Math.min(cfg.botRouteMaxSpreadTicks, cfg.botRouteSpread * length);
+        double again = 3.0 / (Math.sqrt(2 * Math.PI) * Math.sqrt(2) * spread);
+        if (again < 1) routeSurprise -= Math.log(again);
+        if (routeSurprise < cfg.botRouteSurprise) return false;
+        // only a route that was walked before says anything: exactly as before, or about as before like a person
+        boolean exact = walkedBefore(routeFrom, routeN - routeFrom, true);
+        boolean sameRoute = exact || walkedBefore(routeFrom, routeN - routeFrom, false);
+        routeFrom = routeN;
+        routeSurprise = 0;
+        if (sameRoute) profile().bern(ROUTE).add(exact);
+        return sameRoute;
+    }
+
+    private boolean walkedBefore(int from, int n, boolean exact) {
+        for (int at = from - n; at >= 0; at--) {
+            int k = 0;
+            while (k < n && routeKeys[at + k] == routeKeys[from + k]
+                    && Math.abs(routeLen[at + k] - routeLen[from + k]) <= (exact ? 1 : 4 + routeLen[from + k] / 5)) k++;
+            if (k == n) return true;
+        }
+        return false;
     }
 
     /** The newest runs are four exact repetitions of a 2..12-run cycle that lasts long enough to be deliberate. */

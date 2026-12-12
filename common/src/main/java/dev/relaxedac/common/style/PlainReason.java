@@ -51,6 +51,7 @@ public final class PlainReason {
             case "AutoClicker" -> "Clicks like a machine, not like a hand";
             case "Aim" -> "The aim moves like a program, not like a mouse";
             case "AutoFish" -> "Fishes like a bot";
+            case "Macro" -> "Repeats the same moves with exactly the same timing (macro)";
             case "Bot" -> "Mines or walks like a bot";
             case "EdgeJump" -> "Jumps at the very edge every time, like a program";
             case "Freecam" -> "Clicks on things they cannot see (freecam or ESP)";

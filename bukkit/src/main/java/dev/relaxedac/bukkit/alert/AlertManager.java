@@ -35,7 +35,27 @@ public final class AlertManager {
 
     public record Flag(UUID uuid, String name, String check, String type, String category, double vl, double maxVl,
                        String details, int ping, boolean bedrock, String client, int clientScore, long time,
-                       boolean punish, RacConfig.CheckConfig config) {
+                       boolean punish, RacConfig.CheckConfig config, Place place) {
+    }
+
+    /** Where the player was when it flagged (world empty: unknown). */
+    public record Place(String world, double x, double y, double z) {
+        public static final Place NONE = new Place("", 0, 0, 0);
+
+        public boolean known() { return world != null && !world.isEmpty(); }
+
+        public String text() { return (int) Math.floor(x) + " " + (int) Math.floor(y) + " " + (int) Math.floor(z); }
+
+        /** The command that takes staff there. */
+        public String command() {
+            return String.format(java.util.Locale.ROOT, "/rac tp %.2f %.2f %.2f %s", x, y, z, world);
+        }
+    }
+
+    private static Place place(RacPlayer p) {
+        Player b = Bukkit.getPlayer(p.uuid);
+        var m = p.movement();
+        return b == null || !m.initialized ? Place.NONE : new Place(b.getWorld().getName(), m.lastX, m.lastY, m.lastZ);
     }
 
     private final RelaxedAC plugin;
@@ -105,14 +125,14 @@ public final class AlertManager {
         // Bedrock players are alerted on, never punished automatically: their input is translated by Geyser
         boolean punish = cfg.punishVl() > 0 && check.vl >= cfg.punishVl() && plugin.config().punishmentsEnabled && !p.bedrock();
         Flag f = new Flag(p.uuid, p.name, check.name, type, check.category, check.vl, cfg.punishVl(), details, p.ping(),
-                p.bedrock(), p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), punish, cfg);
+                p.bedrock(), p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), punish, cfg, place(p));
         worker.execute(() -> deliver(f));
     }
 
     /** Learning-mode heuristics: recorded, never shown to staff or punished. */
     public void silent(RacPlayer p, String check, String type, String details) {
         Flag f = new Flag(p.uuid, p.name, check, type, "behaviour", 0, 0, "[calibrating] " + details, p.ping(), p.bedrock(),
-                p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), false, null);
+                p.clientLabel, p.clientGuardScore, System.currentTimeMillis(), false, null, place(p));
         worker.execute(() -> {
             writeLog(f, "[RelaxedAC] " + plugin.config().serverName + " ▸ " + p.name + " ○ " + cap(check) + " (" + type + ") [calibrating, not alerted] │ " + details);
             plugin.history().record(f);
@@ -173,11 +193,12 @@ public final class AlertManager {
         hover.append(S).append("7Ping: ").append(AlertFormat.pingColor(f.ping())).append(f.ping()).append("ms\n");
         if (f.client() != null && !f.client().isEmpty()) hover.append(S).append("7Client: ").append(S).append("3").append(f.client()).append('\n');
         if (f.bedrock()) hover.append(S).append("2Bedrock player\n");
-        hover.append(S).append("eClick: /rac info ").append(f.name());
+        if (f.place().known()) hover.append(S).append("7Where: ").append(S).append("f").append(f.place().text()).append(S).append("8 (").append(f.place().world()).append(")\n");
+        hover.append(S).append("e").append(f.place().known() ? "Click to teleport there" : "Click: /rac info " + f.name());
         net.md_5.bungee.api.chat.BaseComponent[] parts = net.md_5.bungee.api.chat.TextComponent.fromLegacyText(sb.toString());
         net.md_5.bungee.api.chat.HoverEvent he = new net.md_5.bungee.api.chat.HoverEvent(net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT,
                 new net.md_5.bungee.api.chat.hover.content.Text(net.md_5.bungee.api.chat.TextComponent.fromLegacyText(hover.toString())));
-        net.md_5.bungee.api.chat.ClickEvent ce = new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, "/rac info " + f.name());
+        net.md_5.bungee.api.chat.ClickEvent ce = new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, f.place().known() ? f.place().command() : "/rac info " + f.name());
         for (net.md_5.bungee.api.chat.BaseComponent c : parts) {
             c.setHoverEvent(he);
             c.setClickEvent(ce);

@@ -144,6 +144,9 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             RacCommand rc = new RacCommand(this);
             cmd.setExecutor(rc);
             cmd.setTabCompleter(rc);
+            // players without any of these do not even see that the command exists
+            cmd.setPermission(RacCommand.permissions());
+            spellName();
         }
         // after every plugin is enabled: bind optional integrations
         scheduler.runGlobal(() -> {
@@ -587,5 +590,20 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         if (e.getState() != PlayerFishEvent.State.BITE) return;
         RacPlayer rp = players.get(e.getPlayer().getUniqueId());
         if (rp != null) rp.execute(() -> rp.cortex().onFishBite());
+    }
+
+    /** Bukkit writes the prefix of a plugin's commands in small letters (relaxedac:rac): use the real name. */
+    private void spellName() {
+        try {
+            var map = (org.bukkit.command.SimpleCommandMap) getServer().getClass().getMethod("getCommandMap").invoke(getServer());
+            @SuppressWarnings("unchecked")
+            var known = (java.util.Map<String, org.bukkit.command.Command>) map.getClass().getMethod("getKnownCommands").invoke(map);
+            for (String c : java.util.List.of("rac", "relaxedac")) {
+                org.bukkit.command.Command command = known.remove("relaxedac:" + c);
+                if (command != null) known.put("RelaxedAC:" + c, command);
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError notPossible) {
+            getLogger().fine("command prefix not renamed: " + notPossible);
+        }
     }
 }

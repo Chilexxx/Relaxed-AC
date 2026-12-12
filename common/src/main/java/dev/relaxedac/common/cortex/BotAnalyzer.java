@@ -165,6 +165,7 @@ final class BotAnalyzer extends Analyzer {
                 owner.bernTest(AutomationSignals.SNAP, cfg.botSnapNullRate, cfg.botSnapMinTrials, cfg.botSnapMinHits),
                 owner.bernTest(AutomationSignals.ROT_REPEAT, cfg.botRepeatNullRate, cfg.botRepeatMinWindows, cfg.botRepeatMinHits),
                 owner.bernTest(AutomationSignals.INPUT_REPEAT, cfg.botInputNullRate, cfg.botInputMinTrials, cfg.botInputMinHits),
+                owner.bernTest(AutomationSignals.ROUTE, cfg.botRouteNullRate, cfg.botRouteMinHits, cfg.botRouteMinHits),
                 owner.bernTest(AutomationSignals.COMBINED, cfg.botCombinedNullRate, cfg.botCombinedMinEpochs, cfg.botCombinedMinHits),
                 owner.bernTest(AutomationSignals.USE_TIMER, cfg.botUseTimerNullRate, cfg.botUseTimerMinHits, cfg.botUseTimerMinHits),
                 owner.bernTest(AutomationSignals.BRIDGE, cfg.botBridgeNullRate, cfg.botBridgeMinHits, cfg.botBridgeMinHits),
@@ -209,6 +210,7 @@ final class BotAnalyzer extends Analyzer {
             case AutomationSignals.JITTER, AutomationSignals.AUTOWALK -> "AutoWalk";
             case AutomationSignals.ROT_REPEAT -> "Repeated rotation";
             case AutomationSignals.INPUT_REPEAT -> "Repeated movement";
+            case AutomationSignals.ROUTE -> "Repeated route";
             case AutomationSignals.COMBINED -> "Combined";
             case AutomationSignals.USE_TIMER -> "Timed clicks";
             case AutomationSignals.BRIDGE, AutomationSignals.TOWER -> "Scaffold";

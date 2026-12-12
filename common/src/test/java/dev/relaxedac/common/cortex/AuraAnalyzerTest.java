@@ -333,4 +333,31 @@ class AuraAnalyzerTest {
         assertFalse(f.stream().anyMatch(x -> x.detector() == Detector.KILL_AURA));
         for (int seed = 1; seed <= 5; seed++) assertTrue(crystals(false, seed).drainFindings().isEmpty());
     }
+
+    private static void add(PlayerProfile p, int hits, int misses) {
+        for (int i = 0; i < hits; i++) p.bern("aura.moveFix").add(true);
+        for (int i = 0; i < misses; i++) p.bern("aura.moveFix").add(false);
+    }
+
+    /** Caught cheating an hour ago, plays by hand now: the next finding needs new evidence, not the old total. */
+    @Test
+    void oldEvidenceDoesNotFlagAgain() {
+        CortexEngine engine = new CortexEngine(new CortexConfig(), 1, () -> NOW);
+        PlayerProfile stored = new PlayerProfile(UUID.nameUUIDFromBytes("old".getBytes()));
+        add(stored, 40, 52);
+        PlayerCortex first = engine.newPlayer(stored);
+        first.check(first.aura);
+        assertTrue(flagged(first), "enough evidence for a first finding");
+
+        int i = Detector.KILL_AURA.ordinal();
+        stored.lastFlagMillis[i] = NOW - 3_600_000L;
+        stored.lastFlagP[i] = 1e-9;
+        PlayerCortex later = engine.newPlayer(stored);
+        add(later.profile(), 2, 0);
+        later.check(later.aura);
+        assertFalse(flagged(later), "two hits by hand");
+        add(later.profile(), 20, 5);
+        later.check(later.aura);
+        assertTrue(flagged(later), "cheating again");
+    }
 }

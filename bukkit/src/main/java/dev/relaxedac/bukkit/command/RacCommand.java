@@ -23,8 +23,15 @@ import java.util.Locale;
 public final class RacCommand implements TabExecutor, TabCompleter {
     private static final String P = "§8[§b§lRelaxed§3§lAC§8] §7";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
-    private static final List<String> SUBS = List.of("alerts", "info", "cortex", "history", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload");
+    private static final List<String> SUBS = List.of("alerts", "info", "cortex", "history", "tp", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload");
     private final RelaxedAC plugin;
+
+    /** Any one of these lets a player see the command. */
+    public static String permissions() {
+        StringBuilder b = new StringBuilder("relaxedac.admin");
+        for (String s : SUBS) b.append(";relaxedac.command.").append(s);
+        return b.toString();
+    }
 
     public RacCommand(RelaxedAC plugin) {
         this.plugin = plugin;
@@ -55,6 +62,10 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 if (rp == null) return true;
                 s.sendMessage(P + "§f" + rp.name + (rp.bedrock() ? " §2[Bedrock]" : "") + (rp.strictMovement() ? "" : " §e[lenient]")
                         + (rp.exempt() ? " §6[exempt]" : ""));
+                if (s instanceof Player) {
+                    info(s, rp);
+                    return true;
+                }
                 s.sendMessage("§7 Ping §f" + rp.ping() + "ms §7(jitter " + rp.latency().jitterMillis() + "ms, " + rp.latency().pending()
                         + " in flight) §7Client §f" + (rp.clientLabel.isEmpty() ? rp.brand : rp.clientLabel));
                 s.sendMessage("§7 Movement: §f" + rp.movement().describe());
@@ -74,10 +85,15 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 if (rp == null) return true;
                 // reads cached evaluations only, so it is safe from the command thread
                 PlayerCortex pc = rp.cortex().cortex();
+                if (pc != null && s instanceof Player) {
+                    cortex(s, rp, pc);
+                    return true;
+                }
                 String report = pc == null ? "Cortex is off for this player." : pc.report();
                 for (String line : report.split("\n")) s.sendMessage("§7" + line);
             }
             case "history" -> history(s, a);
+            case "tp" -> teleport(s, a);
             case "settings" -> {
                 if (s instanceof Player p) plugin.scheduler().runAtEntity(p, () -> plugin.settingsMenus().openMain(p));
                 else s.sendMessage(P + "Open this in game, or edit plugins/RelaxedAC/config.yml and /rac reload.");
@@ -124,6 +140,82 @@ public final class RacCommand implements TabExecutor, TabCompleter {
         RacPlayer rp = p == null ? null : plugin.player(p.getUniqueId());
         if (rp == null) s.sendMessage(P + "§c" + a[1] + " is not online.");
         return rp;
+    }
+
+    /** {@code /rac tp <x> <y> <z> <world>}: what a click on a flag runs. */
+    private void teleport(CommandSender s, String[] a) {
+        org.bukkit.World w = a.length < 5 ? null : Bukkit.getWorld(String.join(" ", java.util.Arrays.copyOfRange(a, 4, a.length)));
+        double x, y, z;
+        try {
+            x = Double.parseDouble(a[1]);
+            y = Double.parseDouble(a[2]);
+            z = Double.parseDouble(a[3]);
+        } catch (RuntimeException e) {
+            x = y = z = Double.NaN;
+        }
+        if (!(s instanceof Player p) || w == null || !(Math.abs(x) < 3.0E7 && Math.abs(y) < 1.0E5 && Math.abs(z) < 3.0E7)) {
+            s.sendMessage(P + "§cThat place is not on this server. Use: /rac tp <x> <y> <z> <world>");
+            return;
+        }
+        org.bukkit.Location to = new org.bukkit.Location(w, x, y, z, p.getLocation().getYaw(), p.getLocation().getPitch());
+        plugin.scheduler().runAtEntity(p, () -> p.teleport(to));
+    }
+
+    /** {@code /rac info} for staff: what matters, in words. The console gets the numbers as well. */
+    private void info(CommandSender s, RacPlayer rp) {
+        String client = rp.clientLabel.isEmpty() ? rp.brand : rp.clientLabel;
+        s.sendMessage("§7 Client: §f" + (client == null || client.isEmpty() ? "unknown" : client) + " §7· Ping: §f" + rp.ping() + "ms");
+        List<Check> flagged = new ArrayList<>();
+        for (Check c : rp.checks().all()) if (c.vl > 0.05) flagged.add(c);
+        flagged.sort((x, y) -> Double.compare(y.vl, x.vl));
+        if (flagged.isEmpty()) s.sendMessage("§7 Flags now: §anone");
+        else s.sendMessage("§7 Flags now:");
+        for (Check c : flagged) s.sendMessage("§7  - §f" + about(c.name) + " " + dev.relaxedac.common.style.Certainty.label(c.name, "", c.vl));
+        PlayerCortex pc = rp.cortex().cortex();
+        if (pc != null) {
+            double q = pc.suspicion();
+            s.sendMessage("§7 Plays like a program: " + (q >= 0.9 ? "§c" : q >= 0.5 ? "§6" : "§a") + Math.round(q * 100) + "% §8(/rac cortex " + rp.name + ")");
+        }
+        String allowed = rp.allowances().describe();
+        if (!allowed.equals("nothing")) s.sendMessage("§7 Allowed by permission: §f" + allowed);
+        if (!rp.strictMovement()) s.sendMessage("§7 Checked less strictly: this client plays through a translator");
+        s.sendMessage("§8 All flags: /rac history " + rp.name);
+    }
+
+    private static String about(String check) {
+        return switch (check) {
+            case "simulation", "envelope" -> "Moves in a way the game does not allow";
+            case "badpackets" -> "Sends things a normal game never sends";
+            case "groundspoof" -> "Lies about standing on the ground";
+            case "cortex" -> "Plays like a program";
+            case "interact", "place" -> "Uses or places blocks in an impossible way";
+            case "inventory" -> "Moves items in an impossible way";
+            default -> Character.toUpperCase(check.charAt(0)) + check.substring(1);
+        };
+    }
+
+    /** {@code /rac cortex} for staff: one line per kind of cheat. */
+    private static void cortex(CommandSender s, RacPlayer rp, PlayerCortex pc) {
+        s.sendMessage(P + "§f" + rp.name + " §7- does this player play like a program?");
+        for (var d : dev.relaxedac.common.cortex.Detector.values()) {
+            double p = pc.pValue(d);
+            String name = switch (d) {
+                case XRAY -> "X-ray";
+                case AUTO_CLICKER -> "Auto clicker";
+                case AIM -> "Aim";
+                case AUTO_FISH -> "Fishing bot";
+                case BOT -> "Bot or macro";
+                case EDGE_JUMP -> "Edge jumps";
+                case FREECAM -> "Freecam";
+                case KILL_AURA -> "Kill aura";
+                case CRYSTAL_AURA -> "Crystal aura";
+            };
+            String said = pc.explain(d).startsWith("no data") ? "§8nothing seen yet"
+                    : p <= 1.0E-6 ? "§c§lcheating §r§7- " + dev.relaxedac.common.style.PlainReason.of("cortex", d.type, "")
+                    : p <= 1.0E-3 ? "§6strange, not sure yet" : "§alooks normal";
+            s.sendMessage("§7 " + name + ": " + said);
+        }
+        s.sendMessage("§8 Counts everything this player ever did here, also on earlier days.");
     }
 
     private void history(CommandSender s, String[] a) {

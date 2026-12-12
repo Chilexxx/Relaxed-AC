@@ -512,4 +512,41 @@ class AutomationSignalsTest {
         for (int run = 0; run < 100; run++) tick = tower(p, tick + 200, 40, 10, i -> i % 2 == 0 ? 4 : 6, 2);
         assertFalse(flagged(p), p.explain(Detector.BOT));
     }
+
+    /** One lap of a farm: rows of different length with a step sideways; {@code off} is how far a key is held too long. */
+    private static void lap(PlayerCortex p, int rows, java.util.function.IntUnaryOperator off) {
+        for (int row = 0; row < rows; row++) {
+            int length = 60 + row * 37 % 80;
+            press(p, row % 2 == 0 ? 4 : 8, length, off);
+            press(p, 1, 5, off);
+        }
+        press(p, 2, 200, off);
+    }
+
+    private static void press(PlayerCortex p, int keys, int ticks, java.util.function.IntUnaryOperator off) {
+        int n = Math.max(1, ticks + off.applyAsInt(ticks));
+        for (int i = 0; i < n; i++) p.onMovementInput(keys);
+    }
+
+    @Test
+    void sameFarmTwiceIsFlagged() {
+        PlayerCortex p = player("farmTwice");
+        Random r = new Random(5);
+        lap(p, 90, t -> 0);
+        assertFalse(flagged(p), "one lap");
+        lap(p, 90, t -> r.nextInt(8) == 0 ? 1 : 0); // a late tick now and then
+        java.util.List<Finding> found = p.drainFindings();
+        assertTrue(found.stream().anyMatch(f -> f.type().equals("Macro")), "the same farm twice");
+    }
+
+    @Test
+    void handFarmingTheSameRowsIsNotFlagged() {
+        for (int seed = 0; seed < 60; seed++) {
+            Random r = new Random(seed);
+            PlayerCortex p = player("hand" + seed);
+            // a very steady hand: 0.1 s off at most of the time, however long the row
+            for (int lap = 0; lap < 25; lap++) lap(p, 40, t -> (int) Math.rint(r.nextGaussian() * Math.min(2.0, 0.08 * t)));
+            assertFalse(flagged(p), "seed " + seed);
+        }
+    }
 }

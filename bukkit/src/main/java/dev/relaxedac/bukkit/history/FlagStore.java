@@ -30,7 +30,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class FlagStore {
     public record Row(long time, String server, UUID uuid, String name, String check, String type, String category,
-                      double vl, int merged, String details, int ping, boolean bedrock, String client, int clientScore) {
+                      double vl, int merged, String details, int ping, boolean bedrock, String client, int clientScore,
+                      AlertManager.Place place) {
     }
 
     public record PlayerSummary(UUID uuid, String name, int flags, long lastTime, String lastServer, String topCheck,
@@ -142,11 +143,20 @@ public final class FlagStore {
         try (Statement s = c.createStatement()) {
             s.execute("CREATE TABLE IF NOT EXISTS rac_flags (id " + id + ", time BIGINT NOT NULL, server VARCHAR(48), uuid CHAR(36) NOT NULL,"
                     + " name VARCHAR(16), check_name VARCHAR(32), type VARCHAR(48), category VARCHAR(16), vl DOUBLE, merged INT,"
-                    + " details VARCHAR(512), ping INT, bedrock INT, client VARCHAR(160), client_score INT)");
+                    + " details VARCHAR(512), ping INT, bedrock INT, client VARCHAR(160), client_score INT,"
+                    + " world VARCHAR(64), x DOUBLE, y DOUBLE, z DOUBLE)");
             s.execute("CREATE TABLE IF NOT EXISTS rac_daily (day INT NOT NULL, uuid CHAR(36) NOT NULL, check_name VARCHAR(32) NOT NULL,"
                     + " name VARCHAR(16), flags INT, max_vl DOUBLE, last_time BIGINT, last_server VARCHAR(48), client VARCHAR(160),"
                     + " bedrock INT, PRIMARY KEY (day, uuid, check_name))");
             s.execute("CREATE TABLE IF NOT EXISTS rac_verdicts (time BIGINT, uuid CHAR(36), name VARCHAR(16), verdict VARCHAR(16), staff VARCHAR(32))");
+            // a database from before flags had a place
+            for (String column : new String[]{"world VARCHAR(64)", "x DOUBLE", "y DOUBLE", "z DOUBLE"}) {
+                try {
+                    s.execute("ALTER TABLE rac_flags ADD COLUMN " + column);
+                } catch (SQLException ignored) {
+                    // already there
+                }
+            }
             index(s, "rac_flags_uuid_time", "rac_flags", "uuid, time");
             index(s, "rac_flags_time", "rac_flags", "time");
             index(s, "rac_flags_name", "rac_flags", "name");
@@ -186,12 +196,12 @@ public final class FlagStore {
         String server = plugin.network().zoneName();
         for (AlertManager.Flag f : batch) {
             Row r = new Row(f.time(), server, f.uuid(), f.name(), f.check(), f.type(), f.category(), f.vl(), 1,
-                    trim(f.details(), 512), f.ping(), f.bedrock(), trim(f.client(), 160), f.clientScore());
+                    trim(f.details(), 512), f.ping(), f.bedrock(), trim(f.client(), 160), f.clientScore(), f.place());
             if (pending != null && pending.uuid().equals(r.uuid()) && pending.check().equals(r.check())
                     && pending.type().equals(r.type()) && r.time() - pending.time() < 3000) {
                 pending = new Row(pending.time(), pending.server(), pending.uuid(), pending.name(), pending.check(), pending.type(),
                         pending.category(), Math.max(pending.vl(), r.vl()), pending.merged() + 1, r.details(), r.ping(),
-                        r.bedrock(), r.client(), r.clientScore());
+                        r.bedrock(), r.client(), r.clientScore(), r.place());
             } else {
                 if (pending != null) rows.add(pending);
                 pending = r;
@@ -221,7 +231,7 @@ public final class FlagStore {
         Connection c = writeConn;
         c.setAutoCommit(false);
         try (PreparedStatement ins = c.prepareStatement("INSERT INTO rac_flags (time, server, uuid, name, check_name, type, category, vl,"
-                + " merged, details, ping, bedrock, client, client_score) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                + " merged, details, ping, bedrock, client, client_score, world, x, y, z) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
              PreparedStatement day = c.prepareStatement(mysql
                      ? "INSERT INTO rac_daily (day, uuid, check_name, name, flags, max_vl, last_time, last_server, client, bedrock)"
                      + " VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE flags = flags + VALUES(flags),"
@@ -246,6 +256,10 @@ public final class FlagStore {
                 ins.setInt(12, r.bedrock() ? 1 : 0);
                 ins.setString(13, r.client());
                 ins.setInt(14, r.clientScore());
+                ins.setString(15, trim(r.place().world(), 64));
+                ins.setDouble(16, r.place().x());
+                ins.setDouble(17, r.place().y());
+                ins.setDouble(18, r.place().z());
                 ins.addBatch();
                 day.setInt(1, (int) (r.time() / 86_400_000L));
                 day.setString(2, r.uuid().toString());
@@ -386,7 +400,7 @@ public final class FlagStore {
         long since = System.currentTimeMillis() - days * 86_400_000L;
         return query(c -> {
             List<Row> out = new ArrayList<>();
-            String sql = "SELECT time, server, name, check_name, type, category, vl, merged, details, ping, bedrock, client, client_score"
+            String sql = "SELECT time, server, name, check_name, type, category, vl, merged, details, ping, bedrock, client, client_score, world, x, y, z"
                     + " FROM rac_flags WHERE uuid = ? AND time >= ?" + (check == null ? "" : " AND check_name = ?")
                     + " ORDER BY time DESC LIMIT ? OFFSET ?";
             try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -400,7 +414,8 @@ public final class FlagStore {
                     while (rs.next()) {
                         out.add(new Row(rs.getLong(1), rs.getString(2), uuid, rs.getString(3), rs.getString(4), rs.getString(5),
                                 rs.getString(6), rs.getDouble(7), rs.getInt(8), rs.getString(9), rs.getInt(10), rs.getInt(11) != 0,
-                                rs.getString(12), rs.getInt(13)));
+                                rs.getString(12), rs.getInt(13),
+                                new AlertManager.Place(rs.getString(14), rs.getDouble(15), rs.getDouble(16), rs.getDouble(17))));
                     }
                 }
             }

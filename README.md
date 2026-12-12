@@ -54,8 +54,8 @@ For a faster build without the tests, run `./gradlew build -x test`. The tests (
 | Command | What it does |
 |---|---|
 | `/rac alerts` | Toggle flag alerts for yourself |
-| `/rac info <player>` | Ping, client, prediction state, VLs, Cortex suspicion |
-| `/rac cortex <player>` | Every Cortex detector with its p-value and the evidence behind it |
+| `/rac info <player>` | Client, ping, what the player flags for and how sure it is (the console also gets the technical numbers) |
+| `/rac cortex <player>` | Per kind of cheat: looks normal, strange, or cheating (the console gets the p-values and evidence) |
 | `/rac history` | GUI: everyone who flagged in the last 1/3/7/30 days → per-check overview → timeline of every flag (zone, VL, details, ping, and the client they used at that moment) |
 | `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console) |
 | `/rac settings` | GUI: turn checks on/off, choose alert/setback/punish thresholds, Bedrock policy, heuristic sensitivity, presets. Applied live, saved to config.yml |

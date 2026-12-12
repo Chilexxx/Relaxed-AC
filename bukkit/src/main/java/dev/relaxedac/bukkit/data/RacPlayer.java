@@ -294,11 +294,11 @@ public final class RacPlayer {
 
     /**
      * A tick with a new position from a client that has not said it finished loading. A vanilla client never sends
-     * one (only the answer to a teleport); one that does so for half a second is in the world and is judged like any
+     * one (only the answer to a teleport); one that does so three times is in the world and is judged like any
      * other. Some cheat clients leave the packet out after a respawn, which would switch every movement check off.
      */
     void movedWhileLoading() {
-        if (!clientLoaded && strictMovement() && ++movesUnloaded >= 10) clientLoaded = true;
+        if (!clientLoaded && strictMovement() && ++movesUnloaded >= 3) clientLoaded = true;
     }
 
     public int vehicleId() { return vehicleId; }
@@ -313,6 +313,17 @@ public final class RacPlayer {
     public boolean vehicleConfirmedAbsent() { return vehicleId < 0 && vehicleSettled(); }
     public boolean dead() { return dead; }
     public boolean sleeping() { return sleeping; }
+
+    /** The bed the server put the player in, until it says the player is up again. */
+    private volatile net.minecraft.core.BlockPos bedSent;
+
+    /** The client moved its player onto that bed (LivingEntity.setPosToBed): it is asleep from this tick on. */
+    void lieDown(double x, double y, double z) {
+        net.minecraft.core.BlockPos bed = bedSent;
+        if (sleeping || bed == null) return;
+        if (Math.abs(x - bed.getX() - 0.5) < 1.0E-3 && Math.abs(z - bed.getZ() - 0.5) < 1.0E-3
+                && y > bed.getY() + 0.5 && y < bed.getY() + 0.7) sleeping = true;
+    }
     public int clientTicks() { return clientTicks; }
     public int entityId() { return entityId; }
     public int heldSlot() { return heldSlot; }
@@ -1943,6 +1954,14 @@ public final class RacPlayer {
                 });
             } else if (v.id() == VanillaData.POSE_ID && v.value() instanceof net.minecraft.world.entity.Pose pose) {
                 boolean sleep = pose == net.minecraft.world.entity.Pose.SLEEPING;
+                if (sleep) {
+                    // the client lies down as soon as it reads this, which may be a tick before its answer
+                    for (SynchedEntityData.DataValue<?> o : values) {
+                        if (o.value() instanceof java.util.Optional<?> at && at.orElse(null) instanceof net.minecraft.core.BlockPos bed) bedSent = bed;
+                    }
+                } else {
+                    bedSent = null;
+                }
                 latency.onAnswer(post(ctx), () -> sleeping = sleep);
                 // the server's pose overrides the client's until its next updatePlayerPose (end of tick)
                 dev.relaxedac.bukkit.engine.player.Pose mapped = dev.relaxedac.bukkit.engine.player.Pose.fromVanilla(pose.name());
@@ -2046,7 +2065,10 @@ public final class RacPlayer {
             effectExpiry.clear();
             compensated.clear();
             movement.initialized = false;
-            movement.graceTicks = 40;
+            // After a death the client starts from rest at the position we are about to send: hardly anything to
+            // learn. Two seconds of leniency there was a free flight after every death.
+            boolean died = dead;
+            movement.graceTicks = died ? 3 : 40;
             clientLoaded = false;
             movesUnloaded = 0;
             loadDeadline = System.nanoTime() + 5_000_000_000L;
@@ -2062,7 +2084,7 @@ public final class RacPlayer {
             movement.endKnown();
             movement.unpinUse();
             checks.badPackets.onNewPlayer();
-            settledAfter = System.nanoTime() + 3_000_000_000L;
+            settledAfter = System.nanoTime() + (died ? 250_000_000L : 3_000_000_000L);
             checks.inventory.reset();
             checks.timer.reset();
             PlayerEnv e = compensated.env();

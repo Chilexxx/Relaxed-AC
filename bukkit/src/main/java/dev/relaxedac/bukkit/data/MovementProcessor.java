@@ -379,6 +379,7 @@ public final class MovementProcessor {
             return out;
         }
 
+        if (d.hasPos) p.lieDown(d.x, d.y, d.z);
         boolean skip = !initialized || !p.clientLoaded() || p.vehicleId() >= 0 || !p.vehicleSettled() || p.dead() || p.sleeping()
                 || p.compensated().env().spectator || p.exempt() || !p.predicts();
         if (skip) {

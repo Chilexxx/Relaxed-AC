@@ -37,7 +37,7 @@ public final class PlayerCortex {
     private final BotAnalyzer bot;
     private final EdgeJumpAnalyzer edge;
     private final FreecamAnalyzer freecam;
-    private final AuraAnalyzer aura, crystal;
+    final AuraAnalyzer aura, crystal;
     private int keys;
     private final Analyzer[] analyzers = new Analyzer[Detector.COUNT];
     private final double[] pCache = new double[Detector.COUNT];
@@ -49,6 +49,7 @@ public final class PlayerCortex {
     PlayerCortex(CortexEngine engine, PlayerProfile profile) {
         this.engine = engine;
         this.profile = profile;
+        this.joinedWith = counters();
         if (profile.createdMillis == 0) profile.createdMillis = engine.wallMillis();
         CortexConfig cfg = engine.config();
         this.rotation = new RotationTracker(cfg.aimGridSamples);
@@ -489,6 +490,8 @@ public final class PlayerCortex {
     Analyzer.SubTest bernTest(String key, double prior, long minTrials, long minHits, int minPlayers) {
         CortexConfig cfg = engine.config();
         BernoulliEvidence b = profile.bernoulli(key);
+        BernoulliEvidence old = b == null || freshSince == null ? null : freshSince.get(key);
+        if (old != null) b = b.since(old);
         double r0 = engine.baselines().adaptiveNullRate(key, prior, minPlayers, cfg.populationSdMult);
         if (b == null) return new Analyzer.SubTest(key, 1, 0, 0, r0);
         return new Analyzer.SubTest(key, b.p(r0, minTrials, minHits), b.hits(), b.trials(), r0);
@@ -518,6 +521,18 @@ public final class PlayerCortex {
         for (Analyzer a : analyzers) refresh(a);
     }
 
+    /** Counters at the last finding of each detector, and at the start of this session. */
+    private final Map<Detector, Map<String, BernoulliEvidence>> spent = new java.util.EnumMap<>(Detector.class);
+    private final Map<String, BernoulliEvidence> joinedWith;
+    /** While set, {@link #bernTest} only counts what came after these counters. */
+    private Map<String, BernoulliEvidence> freshSince;
+
+    private Map<String, BernoulliEvidence> counters() {
+        Map<String, BernoulliEvidence> m = new java.util.HashMap<>();
+        profile.bernoulli.forEach((k, v) -> m.put(k, v.copy()));
+        return m;
+    }
+
     /** Re-evaluates a detector and emits a finding if every gate passes. */
     void check(Analyzer a) {
         Analyzer.Evaluation ev = a.evaluate();
@@ -533,14 +548,26 @@ public final class PlayerCortex {
         if (profile.lastFlagMillis[i] > 0) {
             if (now - profile.lastFlagMillis[i] < cfg.findingCooldownMillis) return;
             if (ev.p() > profile.lastFlagP[i] * cfg.reflagFactor) return;
+            // Evidence is kept for good, so after one finding any normal hit could set off the next one. What
+            // happened since the last finding (or since joining) has to be enough by itself.
+            freshSince = spent.computeIfAbsent(d, k -> joinedWith);
+            double fresh;
+            try {
+                fresh = a.evaluate().p();
+            } finally {
+                freshSince = null;
+            }
+            if (!(fresh <= cfg.flagP(d))) return;
         }
+        spent.put(d, counters());
         double vl = cfg.vl(d) * confidence;
         profile.vl[i] += vl;
         profile.lastFlagMillis[i] = now;
         profile.lastFlagP[i] = ev.p();
         profile.updatedMillis = now;
         String details = "p=" + CortexStats.fmtP(ev.p()) + " conf=" + CortexStats.f2(confidence) + " | " + ev.details();
-        findings.add(new Finding("Cortex", d.type, "cortex", d, confidence, vl, ev.p(), details, now));
+        String type = d == Detector.BOT && ev.details().startsWith("Repeated") ? "Macro" : d.type;
+        findings.add(new Finding("Cortex", type, "cortex", d, confidence, vl, ev.p(), details, now));
     }
 
     /** Per-player long-run hit rates feed the population null-rate adaptation (only raises null rates). */

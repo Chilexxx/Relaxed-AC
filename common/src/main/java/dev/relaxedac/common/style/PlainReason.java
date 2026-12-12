@@ -75,6 +75,7 @@ public final class PlainReason {
             case "Input", "DoubleInput" -> "The keys pressed do not match the movement";
             case "DoubleMove" -> "Moved twice in one moment";
             case "Abilities", "DoubleAbilities", "Fly" -> "Tried to fly without permission";
+            case "AutoJump" -> "Jumps without pressing the jump key (auto jump)";
             case "BookBot" -> "Filled a book like a spam bot";
             case "Using" -> "Attacked while eating or blocking";
             case "SilentSwitch", "Slot" -> "Switched items in a way the game does not allow";

@@ -454,7 +454,8 @@ public final class BadPacketsCheck extends Check {
         if (!judged()) return;
         buffer += 1;
         if (buffer > 3) {
-            flag(actual.contains(" sprint") && !reported.contains(" sprint") ? "AntiHunger" : "Input", 0.5, "reported " + reported + " but moved like " + actual);
+            flag(actual.contains(" sprint") && !reported.contains(" sprint") ? "AntiHunger"
+                    : actual.contains(" jump") && !reported.contains(" jump") ? "AutoJump" : "Input", 0.5, "reported " + reported + " but moved like " + actual);
             buffer = 2;
         }
     }

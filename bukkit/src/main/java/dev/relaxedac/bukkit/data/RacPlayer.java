@@ -121,6 +121,8 @@ public final class RacPlayer {
     private volatile boolean exempt;
     private int lastKnockbackTick = -1000;
     private int clientTicks;
+    /** Bedrock: blocks placed a moment ago, which the client already stands on. */
+    public final RecentPlaces recentPlaces = new RecentPlaces();
     private int heldSlot;
     private final IntArrayList fireworks = new IntArrayList();
     private int fireworkRemovalsPending;

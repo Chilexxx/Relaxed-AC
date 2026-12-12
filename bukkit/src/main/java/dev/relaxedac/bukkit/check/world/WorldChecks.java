@@ -515,6 +515,10 @@ public final class WorldChecks {
         BlockHitResult hit = use.getHitResult();
         BlockPos pos = hit.getBlockPos();
         p.checks().badPackets.sequence(use.getSequence(), "USE_ITEM_ON");
+        if (p.bedrock()) {
+            BlockPos next = pos.relative(hit.getDirection());
+            p.recentPlaces.note(next.getX(), next.getY(), next.getZ(), p.clientTicks());
+        }
         p.cortex().onUseClick();
         if (use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND) useOnThisTick++;
         if (fastUse()) return cancelPlace(use);

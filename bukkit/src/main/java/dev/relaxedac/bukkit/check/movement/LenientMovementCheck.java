@@ -160,7 +160,8 @@ public final class LenientMovementCheck extends Check {
     private void bedrockModel(TickData t, double dx, double dy, double dz, double h, PlayerEnv env, boolean exemptMotion) {
         PlayerEnv maybe = player.compensated().maybeEnv(player.compensated().uncertain());
         boolean special = !plainAround(lastX, lastY, lastZ) || !plainAround(t.x, t.y, t.z);
-        boolean supported = !nothingBelowAt(lastX, lastY, lastZ);
+        boolean supported = !nothingBelowAt(lastX, lastY, lastZ)
+                || player.recentPlaces.standsOn(lastX, lastY, lastZ, 0.3 * env.scale, player.clientTicks());
         if (exemptMotion || special || env.slowFalling && dy > 0 || env.levitation >= 0 || player.movement().body.fallFlying
                 || pushedByEntities(t) || bedrockSkip > 0) {
             if (bedrockSkip > 0) bedrockSkip--;
@@ -233,6 +234,11 @@ public final class LenientMovementCheck extends Check {
         }
         // jump height: from the last block stood on, no higher than this jump strength reaches
         if (supported && dy <= 0.0001) airStartY = t.y;
+        else if (supported && (prevDy <= 0.0001 || prevSupported || prevDy2 <= 0.0001)) {
+            // It stood on something here and jumps on at once: landed a moment ago (bridging upwards, stairs) or
+            // stepped up. Still rising from a jump is no landing: a tower cheat does not get a new start.
+            airStartY = lastY;
+        }
         if (Double.isNaN(airStartY)) airStartY = supported ? t.y : lastY;
         int jb = Math.max(env.jumpBoost, maybe != null ? maybe.jumpBoost : -1);
         double jump = Math.max(env.jumpStrength, maybe != null ? maybe.jumpStrength : 0) + (jb >= 0 ? 0.1 * (jb + 1) : 0);
@@ -330,6 +336,7 @@ public final class LenientMovementCheck extends Check {
     private boolean nothingBelowIsUncertain(TickData t) {
         if (player.world().hasPending()) return true;
         double hw = 0.3 * player.compensated().env().scale;
+        if (player.bedrock() && player.recentPlaces.under(t.x, t.y, t.z, hw, player.clientTicks())) return true;
         var area = new dev.relaxedac.bukkit.engine.math.Box(t.x - hw - 1, t.y - 2, t.z - hw - 1, t.x + hw + 1, t.y + 1, t.z + hw + 1);
         for (var e : player.entities().all()) if (e.collidable && e.possibleBox().intersects(area)) return true;
         return nearClimbableOrFluidAt(t.x, t.y, t.z);

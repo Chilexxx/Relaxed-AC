@@ -278,14 +278,15 @@ public final class SettingsMenus {
         option(m, 32, punish >= 75, "After very many times", new String[]{"About 100 clear cases in a short time."},
                 () -> change(p, c, check, "punish-vl", 100, "punished after very many times"));
 
-        String bedrock = cfg().getString(path + "bedrock", "off");
-        m.set(37, Menu.item(Material.BEDROCK, "§bBedrock players (phone, console)", "§7Their game works differently,", "§7so exact rules do not always fit."));
-        option(m, 39, bedrock.equalsIgnoreCase("off"), "Do not check", new String[]{"Bedrock players are left alone."},
-                () -> change(p, c, check, "bedrock", "off", "Bedrock players are not checked"));
-        option(m, 40, bedrock.equalsIgnoreCase("lenient"), "Check with care", new String[]{"Only what is wrong in every game."},
-                () -> change(p, c, check, "bedrock", "lenient", "Bedrock players are checked with care"));
-        option(m, 41, bedrock.equalsIgnoreCase("full"), "Check like Java", new String[]{"§cCan flag Bedrock players by mistake."},
-                () -> change(p, c, check, "bedrock", "full", "Bedrock players are checked like Java players"));
+        // only what has rules for Bedrock players can be switched for them
+        if (RacConfig.forBedrock(check.key()) && RacConfig.bedrockCoveredBy(check.key()) == null) {
+            boolean off = cfg().getString(path + "bedrock", "off").equalsIgnoreCase("off");
+            m.set(37, Menu.item(Material.BEDROCK, "§bBedrock players (phone, console)", "§7Their game works differently,", "§7so they have their own rules."));
+            option(m, 39, off, "Do not check", new String[]{"Bedrock players are left alone."},
+                    () -> change(p, c, check, "bedrock", "off", "Bedrock players are not checked"));
+            option(m, 40, !off, "Check", new String[]{"With the rules made for Bedrock."},
+                    () -> change(p, c, check, "bedrock", "lenient", "Bedrock players are checked"));
+        }
 
         back(m, 45, () -> openCategory(p, c));
         m.set(53, Menu.item(Material.BARRIER, "§cReset this page", "§7Back to the recommended settings."), e -> {
@@ -397,18 +398,12 @@ public final class SettingsMenus {
             for (Entry check : c.checks()) {
                 String path = "checks." + check.key() + ".bedrock";
                 String policy = cfg().getString(path, "off").toLowerCase(java.util.Locale.ROOT);
-                boolean full = policy.equals("full"), care = policy.equals("lenient");
-                String other = switch (check.key()) { // found for Bedrock players by the rules of another check
-                    case "simulation", "groundspoof" -> "Far too fast";
-                    case "hitbox" -> "Several targets at once";
-                    case "place" -> "Uses blocks without looking";
-                    default -> null;
-                };
-                m.set(slot++, text(full ? Material.ORANGE_DYE : care ? Material.LIME_DYE : Material.GRAY_DYE, "§f" + check.name(), check.what(), "",
-                        full ? "§6Checked like a Java player §7(can be wrong)" : care ? other != null ? "§aCovered by: " + other : "§aChecked with care" : "§7Not checked", "", "§eClick to change"), e -> {
-                    String next = full ? "off" : care ? "full" : "lenient";
-                    cfg().set(path, next);
-                    apply(p, "Bedrock, " + check.name() + ": §f" + (next.equals("off") ? "not checked" : next.equals("full") ? "like a Java player" : "with care"));
+                if (!RacConfig.forBedrock(check.key()) || RacConfig.bedrockCoveredBy(check.key()) != null) continue;
+                boolean on = !policy.equals("off");
+                m.set(slot++, text(on ? Material.LIME_DYE : Material.GRAY_DYE, "§f" + check.name(), check.what(), "",
+                        on ? "§aChecked" : "§7Not checked", "", "§eClick to change"), e -> {
+                    cfg().set(path, on ? "off" : "lenient");
+                    apply(p, "Bedrock, " + check.name() + ": §f" + (on ? "not checked" : "checked"));
                     openBedrock(p);
                 });
             }

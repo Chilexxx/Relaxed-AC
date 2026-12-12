@@ -65,7 +65,6 @@ public abstract class Check {
             case "interact" -> java.util.List.of("Scaffold");
             // what these look for is found by the Bedrock rules of envelope, multiaura and interact; their own need exact data
             case "simulation", "groundspoof", "hitbox", "place" -> java.util.List.of();
-            case "wallhit", "noswing" -> java.util.List.of("Bedrock");
             case "inventory" -> java.util.List.of("Move");
             case "badattack" -> java.util.List.of("Self", "Spectator", "State");
             default -> null;

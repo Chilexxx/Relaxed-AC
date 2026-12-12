@@ -12,6 +12,21 @@ import java.util.Map;
 public final class RacConfig {
     public enum BedrockPolicy { OFF, LENIENT, FULL }
 
+    /** Whether there are rules for Bedrock players in this check at all. */
+    public static boolean forBedrock(String check) {
+        return !check.equals("vehicle") && !check.equals("wallhit") && !check.equals("noswing");
+    }
+
+    /** The check whose Bedrock rules find what this one finds for Java players; null: it has its own. */
+    public static String bedrockCoveredBy(String check) {
+        return switch (check) {
+            case "simulation", "groundspoof" -> "envelope";
+            case "hitbox" -> "multiaura";
+            case "place" -> "interact";
+            default -> null;
+        };
+    }
+
     public record CheckConfig(boolean enabled, double setbackVl, double punishVl, List<String> punishCommands,
                               double decayPerMinute, double alertVl, BedrockPolicy bedrock, double threshold,
                               Map<String, Object> extra) {
@@ -122,7 +137,9 @@ public final class RacConfig {
                 } catch (IllegalArgumentException e) {
                     bp = BedrockPolicy.OFF;
                 }
-                if (bedrockStrictness == BedrockStrictness.OFF) bp = BedrockPolicy.OFF;
+                if (bedrockStrictness == BedrockStrictness.OFF || !forBedrock(name)) bp = BedrockPolicy.OFF;
+                // the exact Java rules are wrong about Bedrock players; Cortex has rules of its own for both
+                else if (bp == BedrockPolicy.FULL && !name.equals("cortex")) bp = BedrockPolicy.LENIENT;
                 if (bedrockStrictness == BedrockStrictness.CAREFUL) CAREFUL.getOrDefault(name.toLowerCase(Locale.ROOT), Map.of()).forEach(extra::putIfAbsent);
                 if (!bedrockStop) extra.put("bedrock-setback", false);
                 checks.put(name.toLowerCase(Locale.ROOT), new CheckConfig(

@@ -153,19 +153,12 @@ public final class CombatChecks {
 
     public void onSwing() {
         swung = true;
-        lastSwing = p.clientTicks();
-        silentHits = 0;
         p.cortex().onSwing();
     }
 
     public void afterTick(TickData t) {
         if (!t.attacked.isEmpty() && !swung && p.tickEndMode() && p.strictMovement()) {
             noSwing.flag("Attack", 1.0, "attacked without swinging");
-        }
-        // the swing may come a little before or after the hit: only many hits without any are none
-        if (p.bedrock() && !t.attacked.isEmpty() && p.clientTicks() - lastSwing > 20 && ++silentHits >= 10) {
-            silentHits = 5;
-            noSwing.flag("Bedrock", 1.0, "Bedrock: keeps hitting without moving the arm");
         }
         if (!eyeKnown) return;
         for (int i = 0; i < t.attacked.size(); i++) verify(t.attacked.getInt(i), "attack", true);
@@ -333,13 +326,6 @@ public final class CombatChecks {
             p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-hit] %s bedrock %s %s#%d closest=%.4f limit=%.2f window=%dms",
                     p.name, what, e.type, id, closest, limit, window));
         }
-        if (attack && !riding && wallHit.active() && closest > 0.5) {
-            // no line from any eye height to any part of the mob, wherever it was in that time
-            if (p.world().hasPending() || anyVisible(pb, eyes)) wallHit.relax(0.25);
-            else if (wallHit.buffered(1.0, 3.0, "Bedrock", 1.0, String.format(Locale.ROOT, "Bedrock: hit %s through blocks, %.1f blocks away", e.type, closest))) {
-                if (wallHit.stopsBedrock("Bedrock")) cancelAttacks = true;
-            }
-        }
         if (attack && !riding && closest > 0.8) { // the look of a passenger turns with the vehicle
             float yaw = p.movement().yaw, pitch = p.movement().pitch;
             // the look of this tick and of the one before: a quick turn of the head is no aura
@@ -376,24 +362,6 @@ public final class CombatChecks {
         }
         return true;
     }
-
-    /** Whether some part of the box can be seen from one of the eye heights. */
-    private boolean anyVisible(Box b, double[] eyes) {
-        for (int view = 0; view < 2; view++) {
-            VanillaData.Ray g = new VanillaData.Ray(view == 0 ? p.world() : p.world().optimisticView(), false);
-            for (double ey : eyes) {
-                for (int i = 0; i < 27; i++) {
-                    double x = b.minX() + (b.maxX() - b.minX()) * (i % 3) / 2, y = b.minY() + (b.maxY() - b.minY()) * (i / 3 % 3) / 2,
-                            z = b.minZ() + (b.maxZ() - b.minZ()) * (i / 9) / 2;
-                    BlockHitResult hit = VanillaData.clip(g, eyeX, ey, eyeZ, x, y, z);
-                    if (hit == null || g.touchedUnloaded) return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private int lastSwing, silentHits;
 
     private double minEyeDistanceSqr(Box b, double[] eyes) {
         double best = Double.MAX_VALUE;

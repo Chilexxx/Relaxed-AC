@@ -117,7 +117,7 @@ checks:
   envelope:     { enabled: true, alert-vl: 1, setback-vl: 3, punish-vl: 0, decay-per-minute: 6, bedrock: lenient }
   vehicle:      { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 6, bedrock: off }
   badpackets:   { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 3, bedrock: lenient }
-  inventory:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }
+  inventory:    { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   reach:        { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   hitbox:       { enabled: true, alert-vl: 0, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: lenient }
   wallhit:      { enabled: true, alert-vl: 1, setback-vl: 0, punish-vl: 0, decay-per-minute: 4, bedrock: off }

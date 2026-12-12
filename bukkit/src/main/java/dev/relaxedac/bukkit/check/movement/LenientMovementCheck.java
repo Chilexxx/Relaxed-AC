@@ -34,6 +34,9 @@ public final class LenientMovementCheck extends Check {
     private boolean prevKnown, prevSupported;
     /** The last tick began just above the ground and moved like one in the air: it keeps the drag of the air. */
     private boolean prevAirborne;
+    /** Bedrock: how much the player was lifted in the air, by nothing. */
+    private double lift;
+    private int lastSlowFall = -1000;
     private final EvenBursts bursts = new EvenBursts();
     private double advantage;
     private int safeTick, lastSpeedTick = -1000;
@@ -304,6 +307,23 @@ public final class LenientMovementCheck extends Check {
             if (config().bool("bedrock-setback", true)) setback();
         }
         // jump height: from the last block stood on, no higher than this jump strength reaches
+        // gravity: with nothing below at the start and the end of a tick, a fall only gets faster, by a fixed amount
+        if (env.slowFalling || maybe != null && maybe.slowFalling) lastSlowFall = now;
+        if (!prevKnown || now - lastSlowFall < 40) {
+            lift = 0;
+        } else if (supported || !nothingBelow(t) || player.recentPlaces.standsOn(t.x, t.y, t.z, half, now) || entityBelow(t) || fluidBelow(t)) {
+            lift = Math.max(0, lift - 0.02);
+        } else {
+            double more = dy - (prevDy - 0.08) * 0.98;
+            if (more <= 0.03) lift = Math.max(0, lift - 0.01);
+            else if ((lift += more) > config().num("bedrock-lift-buffer", 0.35) && !allowed("AirJump")) {
+                flag(dy > 0.3 ? "AirJump" : dy > 0.03 && atWall(t) ? "Spider" : dy > -0.03 ? "Fly" : "Glide", Math.min(3, more * 3 + 1), String.format(Locale.ROOT,
+                        "Bedrock: moved %.2f blocks %s in the air, gravity allows %.2f", Math.abs(dy), dy > 0 ? "up" : "down", (prevDy - 0.08) * 0.98));
+                lift = 0.2;
+                airStartY = t.y;
+                if (config().bool("bedrock-setback", true)) setback();
+            }
+        }
         if (supported && dy <= 0.0001) airStartY = t.y;
         else if (supported && (prevDy <= 0.0001 || prevSupported || prevDy2 <= 0.0001)) {
             // It stood on something here and jumps on at once: landed a moment ago (bridging upwards, stairs) or
@@ -320,7 +340,7 @@ public final class LenientMovementCheck extends Check {
         if ((t.y - airStartY > apex || shot) && !allowed("Vertical")) {
             // gravity slows a jump down with every tick, however high it goes; flying does not slow down
             boolean flying = dy >= prevDy - 0.02 && prevDy > 0.05 && !(shot && prevDy < start);
-            flag(flying ? "Fly" : "HighJump", Math.min(5, Math.max(0, t.y - airStartY - apex) * 3 + 1), shot
+            flag(!flying ? "HighJump" : atWall(t) ? "Spider" : "Fly", Math.min(5, Math.max(0, t.y - airStartY - apex) * 3 + 1), shot
                     ? String.format(Locale.ROOT, "Bedrock: went up %.2f blocks in one tick (a jump starts with %.2f)", dy, jump)
                     : String.format(Locale.ROOT, "Bedrock: rose %.2f blocks above the ground it left (jump reaches %.2f)", t.y - airStartY, apex));
             airStartY = t.y; // one flag per climb
@@ -405,6 +425,13 @@ public final class LenientMovementCheck extends Check {
         var area = new dev.relaxedac.bukkit.engine.math.Box(t.x - 1.5, t.y - 2, t.z - 1.5, t.x + 1.5, t.y + 1, t.z + 1.5);
         for (var e : player.entities().all()) if (e.possibleBox().intersects(area)) return true;
         return false;
+    }
+
+    /** Pressed against the side of something, above the feet. */
+    private boolean atWall(TickData t) {
+        double hw = 0.3 * player.compensated().env().scale + 0.05;
+        var w = player.collisionWorld().context(t.y, false, player.compensated().env().leatherBoots, 0);
+        return !w.noCollision(new dev.relaxedac.bukkit.engine.math.Box(t.x - hw, t.y - 0.5, t.z - hw, t.x + hw, t.y + 1.7, t.z + hw));
     }
 
     private boolean nothingBelow(TickData t) {

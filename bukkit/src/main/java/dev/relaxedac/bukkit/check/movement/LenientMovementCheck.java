@@ -236,7 +236,8 @@ public final class LenientMovementCheck extends Check {
                     player.name, now, t.y, t.y - lastY, above, supported, nothingBelow(t), entityBelow(t), hoverTicks));
         }
         // in the water one sinks, bobs or swims the way one looks: walking on at exactly one height is none of these
-        if (at >= 0 && table.has(at, water) && !supported && Math.abs(t.y - lastY) < 5.0E-4 && Math.hypot(t.x - lastX, t.z - lastZ) > 0.1
+        // (a swimmer at the surface is held at one height by the game itself: only with water above as well)
+        if (at >= 0 && table.has(at, water) && over >= 0 && table.has(over, water) && !supported && Math.abs(t.y - lastY) < 5.0E-4 && Math.hypot(t.x - lastX, t.z - lastZ) > 0.1
                 && Math.abs(player.movement().pitch) > 2 && env.levitation < 0 && !gliding && nothingBelow(t) && !entityBelow(t) && !ceiling(t, env)) {
             if (++levelTicks >= 15 && !allowed("Jesus")) {
                 levelTicks = 8;

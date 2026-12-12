@@ -1071,9 +1071,17 @@ public final class RacPlayer {
                 }
             }
             if (info.id().equals("minecraft:fishing_rod")) {
-                if (fishing) cortex.onFishReel();
+                // Whether the hook is out decides it, not a toggle: a hook the server removed (it broke, the line
+                // got too long, the rod changed hands) left the toggle wrong and every later catch was missed.
+                boolean hookOut;
+                try {
+                    hookOut = dev.relaxedac.bukkit.nms.Nms.handle(bukkit).fishing != null;
+                } catch (Throwable t) {
+                    hookOut = fishing;
+                }
+                if (hookOut) cortex.onFishReel();
                 else cortex.onFishCast();
-                fishing = !fishing;
+                fishing = !hookOut;
             }
             return checks.world.onUseItem(use, tick) ? pk : null;
         }

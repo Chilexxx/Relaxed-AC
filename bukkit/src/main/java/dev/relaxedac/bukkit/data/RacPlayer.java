@@ -1092,6 +1092,7 @@ public final class RacPlayer {
                     movement.useOffhand = use.getHand() == InteractionHand.OFF_HAND;
                     movement.useSpeed = info.useSpeed();
                     movement.useUncertainTicks = Math.max(movement.useUncertainTicks, 3 + (int) (latency.rttMillis() / 50));
+                    movement.useAsked();
                 }
             }
             if (info.id().equals("minecraft:fishing_rod")) {

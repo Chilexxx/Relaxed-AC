@@ -64,6 +64,26 @@ public final class MovementProcessor {
     // item use
     public boolean usingItem;
     public int useUncertainTicks;
+    /** Server tick count when the last use was asked for (-1: answered), and the client tick of that moment. */
+    private long useAskedAt = -1;
+    private int useAskedTick;
+
+    /** The client asked to use an item: until the server had ticks to answer, only the movement can tell. */
+    public void useAsked() {
+        useAskedAt = p.plugin().serverTicks();
+        useAskedTick = p.clientTicks();
+    }
+
+    /** A slow server answers later than any fixed number of client ticks (at most two seconds are waited for). */
+    private boolean useAnswerOpen() {
+        if (useAskedAt < 0) return false;
+        int waited = p.clientTicks() - useAskedTick;
+        if (p.plugin().serverTicks() - useAskedAt < 2 && waited < 40) return true;
+        useAskedAt = -1;
+        // the answer is on its way: a round trip more
+        if (waited > 3) useUncertainTicks = Math.max(useUncertainTicks, 3 + (int) (p.latency().rttMillis() / 50));
+        return false;
+    }
     public float useSpeed = 0.2F;
     /** Client tick of the last use-item packet: the earliest the use the server confirms next can have started. */
     public int useStartTick = Integer.MIN_VALUE / 2;
@@ -459,7 +479,7 @@ public final class MovementProcessor {
         boolean serverUncertain = envMaybe != null || bodyMaybe;
 
         TickInput base = baseInput(d);
-        boolean useUncertain = useUncertainTicks > 0 || useEndPending > 0;
+        boolean useUncertain = useAnswerOpen() | useUncertainTicks > 0 | useEndPending > 0;
         boolean attackUncertain = d.attacks > 0;
         boolean worldUncertain = p.world().hasPending();
         boolean riptideUncertain = d.riptideRelease;
@@ -475,11 +495,11 @@ public final class MovementProcessor {
             Candidate startBest = null;
             for (int mask : masksByPopularity(dims)) {
                 Candidate c = evaluate(start, d, base, mask, env, envMaybe, uncertain);
-                if (startBest == null || c.offset < startBest.offset) startBest = c;
-                if (startBest.offset < EXACT) break;
+                if (startBest == null || fitsBetter(c, startBest, d)) startBest = c;
+                if (startBest.offset < EXACT && groundFits(startBest, d)) break;
             }
             if (perStart != null) perStart.add(startBest);
-            if (best == null || startBest.offset < best.offset) best = startBest;
+            if (best == null || fitsBetter(startBest, best, d)) best = startBest;
         }
 
         // An entity overlapped us at the end of the last tick: LivingEntity.pushEntities (after travel) added
@@ -612,8 +632,8 @@ public final class MovementProcessor {
         double offset = best.offset;
         if (tracing) {
             p.plugin().getLogger().info(String.format(Locale.ROOT,
-                    "[trace] %s t=%d off=%.6f in=%s cand=%s start=%s alts=%d->%d unc=%s dims=%d d=(%.5f,%.5f,%.5f) v=(%.5f,%.5f,%.5f) pend=[%s]",
-                    p.name, p.clientTicks(), best.offset, best.input.describe() + (best.input.attackSlowdown ? " atk" : "") + (best.body.onGround ? " g" : ""), best.label, best.start == body ? "main" : "alt", altsBefore, alternates.size(),
+                    "[trace] %s t=%d off=%.6f use=%b/%b/%d/%d in=%s cand=%s start=%s alts=%d->%d unc=%s dims=%d d=(%.5f,%.5f,%.5f) v=(%.5f,%.5f,%.5f) pend=[%s]",
+                    p.name, p.clientTicks(), best.offset, usingItem, serverUsing, useUncertainTicks, useEndPending, best.input.describe() + (best.input.attackSlowdown ? " atk" : "") + (best.body.onGround ? " g" : ""), best.label, best.start == body ? "main" : "alt", altsBefore, alternates.size(),
                     uncertainTick ? "true:" + (best.hard ? "h" : "") + (graceTicks > 0 ? "g" : "") + (p.effectExpiring() ? "e" : "")
                             + (p.fireworkUncertain() ? "f" : "") + (best.uncertain ? "c" : "") + (blockerUncertain ? "b" : "")
                             + (pushersLastTick > 0 ? "p" + pushersLastTick : "") : "false", dims, d.x - lastX, d.y - lastY, d.z - lastZ, best.body.delta.x(), best.body.delta.y(),
@@ -743,16 +763,28 @@ public final class MovementProcessor {
         }
     }
 
+    /**
+     * Two explanations can move the player the same way and still end differently: in a berry bush or a cobweb the
+     * velocity is gone after every tick, so a hit's knockback that has or has not arrived only shows in whether the
+     * player came down on the ground. What the client says about that decides between explanations that both fit.
+     */
+    private static boolean fitsBetter(Candidate c, Candidate than, TickData d) {
+        if (c.offset < EXACT && than.offset < EXACT) return groundFits(c, d) && !groundFits(than, d);
+        return c.offset < than.offset;
+    }
+
+    private static boolean groundFits(Candidate c, TickData d) { return !d.hasMove || c.body.onGround == d.onGround; }
+
     private void addAlternate(Candidate best, Candidate c) {
         if (alternates.size() >= MAX_ALTERNATES) return;
         boolean tie = best.offset < EXACT ? c.offset < EXACT : c.offset - best.offset < 1.0E-7;
         if (!tie) return;
         Vec3d a = best.body.delta, b = c.body.delta;
         if (Math.abs(a.x() - b.x()) + Math.abs(a.y() - b.y()) + Math.abs(a.z() - b.z()) < 1.0E-9
-                && best.body.fallFlying == c.body.fallFlying && best.body.flying == c.body.flying) return;
+                && best.body.onGround == c.body.onGround && best.body.fallFlying == c.body.fallFlying && best.body.flying == c.body.flying) return;
         for (PlayerBody k : alternates) {
             Vec3d e = k.delta;
-            if (Math.abs(e.x() - b.x()) + Math.abs(e.y() - b.y()) + Math.abs(e.z() - b.z()) < 1.0E-9) return;
+            if (Math.abs(e.x() - b.x()) + Math.abs(e.y() - b.y()) + Math.abs(e.z() - b.z()) < 1.0E-9 && k.onGround == c.body.onGround) return;
         }
         alternates.add(c.body);
     }

@@ -73,6 +73,8 @@ for i,(key,text,*_) in enumerate(P):
     if i>=7: out('build/park',[f'setblock {a} {Y+1} {z} polished_andesite'])
     out('build/park',[sign(a,y,z,8,text,f'function ac:{key}','cherry' if key=='hacker' else 'oak')])
 out('build/park',[sign(hx-4,Y+1,hz-5,0,['Survival'],'gamemode survival @s'),sign(hx-2,Y+1,hz-5,0,['Creative'],'gamemode creative @s'),sign(hx,Y+1,hz-5,0,['Anticheat','settings'],'rac settings'),sign(hx+2,Y+1,hz-5,0,['Flags','history'],'rac history'),sign(hx+4,Y+1,hz-5,0,['Day'],'time set noon')])
+for i,(t,c) in enumerate([(['Lag','15 TPS'],'15'),(['Lag','10 TPS'],'10'),(['Lag','5 TPS'],'5'),(['Lag','freezes of','1.5 seconds'],'freeze'),(['Lag','random','hiccups'],'random'),(['Lag OFF'],'off')]):
+    a=hx-5+2*i; out('build/park',[f'setblock {a} {Y+1} {hz-8} polished_andesite',sign(a,Y+2,hz-8,0,t,'lag '+c,'cherry')])
 out('park',['effect clear @s',f'tp @s {hx}.5 {Y+1} {hz}.5 0 0','title @s actionbar {"text":"Click a sign to go to a course","color":"aqua"}'])
 fx=X['fight']; out('mob1',[f'summon zombie {fx+8} {Y+1} 14 '+Z.format('1b')]); out('mob5',[f'summon zombie {fx+3+2*i} {Y+1} 24 '+Z.format('0b') for i in range(5)])
 out('nomobs',['kill @e[tag=acmob]','title @s actionbar {"text":"Zombies removed","color":"aqua"}']); out('mine_again',mine(X['mine'])); out('farm_again',[c for c in farm(X['farm']) if 'wheat' in c])

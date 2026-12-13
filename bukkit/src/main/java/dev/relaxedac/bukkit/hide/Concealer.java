@@ -70,6 +70,11 @@ public final class Concealer implements Listener {
     private static final int GROUND_RANK = 8;
     private static volatile boolean[] solid;
     private volatile int belowGround = 8, nearChunks = 2;
+    private volatile boolean esp = true, health = true;
+    private final EspCuller culler;
+    /** Entity ids of the players online (health is spoofed for players only). */
+    private final Set<Integer> playerIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static int healthId = -1, absorptionId = -1;
 
     private final RelaxedAC plugin;
     private final long seedSalt = new SecureRandom().nextLong();
@@ -114,6 +119,8 @@ public final class Concealer implements Listener {
 
     public Concealer(RelaxedAC plugin) {
         this.plugin = plugin;
+        this.culler = new EspCuller(plugin);
+        for (Player pl : Bukkit.getOnlinePlayers()) playerIds.add(pl.getEntityId());
     }
 
     public void load(FileConfiguration c) {
@@ -123,6 +130,8 @@ public final class Concealer implements Listener {
         revealWithin = Math.max(8, c.getInt("hiding.underground.reveal-within", 16));
         belowGround = Math.max(0, c.getInt("hiding.underground.below-ground", 8)); // 0: off
         nearChunks = Math.max(1, c.getInt("hiding.underground.near-chunks", 2));
+        esp = c.getBoolean("hiding.players.behind-walls", true);
+        health = c.getBoolean("hiding.players.health", true);
         worlds = new HashSet<>(c.getStringList("hiding.underground.worlds"));
     }
 
@@ -196,6 +205,13 @@ public final class Concealer implements Listener {
     /** Every other tick: players who went down (or came back up) get their chunks sent again. */
     public void tick() {
         clock++;
+        if (!plugin.scheduler().isFolia()) {
+            try {
+                culler.tick(esp);
+            } catch (Throwable t) {
+                plugin.debugError("esp", t);
+            }
+        }
         for (RacPlayer rp : plugin.players()) {
             Player b = rp.bukkit;
             if (!b.isOnline()) continue;
@@ -260,7 +276,13 @@ public final class Concealer implements Listener {
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
+    public void onQuit(org.bukkit.event.player.PlayerQuitEvent e) {
+        playerIds.remove(e.getPlayer().getEntityId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent e) {
+        playerIds.add(e.getPlayer().getEntityId());
         RacPlayer rp = plugin.player(e.getPlayer().getUniqueId());
         if (rp == null) return;
         // the chunks around the player are sent in the ticks after this
@@ -336,12 +358,17 @@ public final class Concealer implements Listener {
         if (pk instanceof ClientboundRespawnPacket || pk instanceof ClientboundLoginPacket) {
             rp.chunkGround.clear(); // another level: none of its chunks are the client's yet
             rp.sentLimit.clear();
+            rp.culled.clear();
         } else if (pk instanceof net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket f) {
             long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(f.pos().x(), f.pos().z());
             rp.chunkGround.remove(key);
             rp.sentLimit.remove(key);
             return pk;
         }
+        // anti-ESP: a player this one cannot see is not spawned for it (EspCuller sends it once it can)
+        if (pk instanceof ClientboundAddEntityPacket ae && !rp.culled.isEmpty() && rp.culled.contains(ae.getId())) return null;
+        if (health && pk instanceof net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket d && d.id() != rp.entityId()
+                && playerIds.contains(d.id())) return spoofHealth(d);
         if (fakeSeed) {
             if (pk instanceof ClientboundLoginPacket l) {
                 return new ClientboundLoginPacket(l.playerId(), l.hardcore(), l.levels(), l.maxPlayers(), l.chunkRadius(),
@@ -378,6 +405,41 @@ public final class Concealer implements Listener {
         }
         if (pk instanceof ClientboundRemoveEntitiesPacket re && !rp.hiddenEntities.isEmpty()) re.getEntityIds().forEach(rp.hiddenEntities::remove);
         return pk;
+    }
+
+    /**
+     * Other players' health and absorption as the client gets them: always full (20, no absorption) while alive.
+     * Health bars, health tags and "low player" finders read these; the client itself only needs to know dead
+     * or alive (0 is sent as it is, for the death animation).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Packet<?> spoofHealth(net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket d) {
+        if (healthId < 0) {
+            try {
+                Field h = net.minecraft.world.entity.LivingEntity.class.getDeclaredField("DATA_HEALTH_ID");
+                h.setAccessible(true);
+                Field a = net.minecraft.world.entity.player.Player.class.getDeclaredField("DATA_PLAYER_ABSORPTION_ID");
+                a.setAccessible(true);
+                absorptionId = ((net.minecraft.network.syncher.EntityDataAccessor<?>) a.get(null)).id();
+                healthId = ((net.minecraft.network.syncher.EntityDataAccessor<?>) h.get(null)).id();
+            } catch (ReflectiveOperationException e) {
+                healthId = Integer.MAX_VALUE; // not found: nothing to spoof
+            }
+        }
+        boolean changed = false;
+        List<net.minecraft.network.syncher.SynchedEntityData.DataValue<?>> out = new ArrayList<>(d.packedItems().size());
+        for (net.minecraft.network.syncher.SynchedEntityData.DataValue<?> v : d.packedItems()) {
+            if (v.id() == healthId && v.value() instanceof Float f && f > 0 && f != 20.0F) {
+                out.add(new net.minecraft.network.syncher.SynchedEntityData.DataValue(v.id(), v.serializer(), 20.0F));
+                changed = true;
+            } else if (v.id() == absorptionId && v.value() instanceof Float f && f != 0.0F) {
+                out.add(new net.minecraft.network.syncher.SynchedEntityData.DataValue(v.id(), v.serializer(), 0.0F));
+                changed = true;
+            } else {
+                out.add(v);
+            }
+        }
+        return changed ? new net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket(d.id(), out) : d;
     }
 
     private CommonPlayerSpawnInfo fake(CommonPlayerSpawnInfo i) {

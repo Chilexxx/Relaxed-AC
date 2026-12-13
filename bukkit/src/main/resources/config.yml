@@ -113,6 +113,11 @@ hiding:
                            # everything under each chunk's ground stays hidden, also for players underground
     worlds: []             # empty: every overworld-type world
                            # permission relaxedac.see-underground: never hidden for that player
+  players:
+    behind-walls: true     # a player that cannot be seen (solid blocks in the way) is not sent: ESP, tracers
+                           # and nametags through walls show nobody. Never within 4 blocks, nor glowing ones
+    health: true           # other players' health is always sent as full and absorption as 0 (health tags)
+                           # armour durability and stack counts: Paper's item obfuscation (paper-global.yml)
 
 bedrock:
   strictness: normal       # off = never checked, careful = wider limits and later alerts, normal, strict = alerts at once

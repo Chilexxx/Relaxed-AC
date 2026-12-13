@@ -346,6 +346,8 @@ public final class RacPlayer {
     public volatile boolean concealActive;
     /** The chunk the hiding was last worked out around. */
     public volatile int concealCx, concealCz;
+    /** Other players not sent to this one: it cannot see them (anti-ESP). */
+    public final java.util.Set<Integer> culled = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Per chunk sent to this player: its ground height (from the real blocks) and the hiding line it got. */
     public final java.util.Map<Long, Integer> chunkGround = new java.util.concurrent.ConcurrentHashMap<>();
     public final java.util.Map<Long, Integer> sentLimit = new java.util.concurrent.ConcurrentHashMap<>();

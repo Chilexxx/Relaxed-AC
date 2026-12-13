@@ -23,6 +23,12 @@ public final class ServerAdvice {
                 plugin.getLogger().warning("Paper's anti-xray is off: ores can be seen through walls with x-ray. Turn it on in "
                         + "config/paper-world-defaults.yml (anticheat.anti-xray.enabled: true, engine-mode: 2) and restart.");
             }
+            YamlConfiguration global = YamlConfiguration.loadConfiguration(new File(root, "config/paper-global.yml"));
+            if (global.contains("anticheat.obfuscation.items") && !global.getBoolean("anticheat.obfuscation.items.enable-item-obfuscation", false)) {
+                plugin.getLogger().warning("Paper's item obfuscation is off: health-tag and armour mods read the durability, enchantments "
+                        + "and stack counts of other players' gear. Turn it on in config/paper-global.yml "
+                        + "(anticheat.obfuscation.items.enable-item-obfuscation: true) and restart.");
+            }
             boolean randomFeatures = paper.getBoolean("feature-seeds.generate-random-seeds-for-all", false);
             boolean defaultSalts = spigot.getInt("world-settings.default.seed-village", 10387312) == 10387312;
             if (!randomFeatures && defaultSalts) {

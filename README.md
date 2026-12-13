@@ -7,7 +7,7 @@ A prediction-based anticheat for **Minecraft 26.x** with an adaptive pattern eng
 | Paper / Spigot / Purpur / Folia (26.x) | `RelaxedAC-Bukkit-<version>.jar` |
 | Velocity 3.4+/4.x proxy | `RelaxedAC-Velocity-<version>.jar` |
 
-> **Beta.** RelaxedAC works and can be downloaded, but it has been tested on a small test server, not yet on a busy one. See [Status](#status).
+> **Work in progress.** RelaxedAC can be downloaded and works, but it is still being built and tested: it has only run on a small test server so far, and the newest parts are still being tested in game. See [Status](#status).
 
 ## Install
 
@@ -105,11 +105,16 @@ shows what a player is currently allowed.
 
 ## Status
 
-**Beta.** Developed and tested on Minecraft 26.2.
+**Work in progress.** Developed and tested on Minecraft 26.2. New parts are still being added and tested, so settings and alerts can still change.
 
 Tested:
 - Normal play and common cheats (such as scaffold, kill aura, reach, spider and fly), in game with real Java and Bedrock clients and with test bots
 - Loading and running on Paper, Spigot and Folia
+
+Still being tested:
+- The newest checks: AutoTotem, AutoArmor, chest stealer, Surround, BedAura/AnchorAura, autoclicker, Triggerbot and BowAimbot
+- The anticheat's own ore and gear hiding (without Paper's anti-xray), and Cortex's x-ray alerts that name what was x-rayed for
+- The on/off switches for every part of a check in `/rac settings`
 
 Not tested yet:
 - A busy server with many real players

@@ -305,15 +305,30 @@ public final class BadPacketsCheck extends Check {
      * on its own; lag holds everything. Returns true if it was judged (and flagged) as that.
      */
     public boolean heldUse(float useYaw, float usePitch) {
+        // silent aim: the camera stays put while the sent look turns, so use after use carries the very same old look
+        boolean sameAsLastUse = staleUses > 0 && useYaw == staleUseYaw && usePitch == staleUsePitch;
         for (int back = 3; back <= Math.min(looks, LOOKS); back++) {
             int i = Math.floorMod(looks - back, LOOKS);
             if (lookYaw[i] != useYaw || lookPitch[i] != usePitch) continue;
-            violation("DelayPackets", String.format(Locale.ROOT, "item use held back for %.1f s while movement kept coming"
-                    + " (lag delays both)", (back - 1) / 20.0));
+            if (sameAsLastUse) {
+                staleUses++;
+                violation("SilentAim", String.format(Locale.ROOT, "item used %d times with the same look from %.1f s ago while"
+                        + " the look it sent kept turning: it aims without moving the camera", staleUses, (back - 1) / 20.0));
+            } else {
+                staleUses = 1;
+                staleUseYaw = useYaw;
+                staleUsePitch = usePitch;
+                violation("DelayPackets", String.format(Locale.ROOT, "item use carried the look from %.1f s ago while newer looks"
+                        + " came through (a held-back use, or aim that does not move the camera)", (back - 1) / 20.0));
+            }
             return true;
         }
         return false;
     }
+
+    // the look of the last item use that carried an old look (see heldUse)
+    private float staleUseYaw, staleUsePitch;
+    private int staleUses;
 
     /** End of every client tick, after {@link #heldUse}. */
     public void look(float yaw, float pitch) {

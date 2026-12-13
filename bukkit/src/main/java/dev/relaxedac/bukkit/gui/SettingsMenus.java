@@ -328,6 +328,8 @@ public final class SettingsMenus {
                     new String[]{"Triggerbot", "Hitting the instant the crosshair reaches a player, again and again."},
                     new String[]{"Targets", "Hitting several players at the same moment."}),
             "hitbox", List.<String[]>of(new String[]{"BowAimbot", "The bow follows a moving player perfectly while drawing (bow aimbot)."}),
+            "badpackets", List.<String[]>of(new String[]{"SilentAim", "Item uses that keep the same old look while the look sent turns (aim that never moves the camera)."},
+                    new String[]{"DelayPackets", "A click or item use sent late, on its own, while movement kept coming."}),
             "groundspoof", List.<String[]>of(new String[]{"NoFall", "No fall damage."}, new String[]{"Criticals", "Fake critical hits."},
                     new String[]{"AntiHunger", "Lying about the ground to save hunger."}));
 

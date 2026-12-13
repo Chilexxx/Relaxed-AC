@@ -98,6 +98,17 @@ cortex:
   # tuning:                # advanced Cortex knobs, see CORTEX.md (flagP, minConfidence, ...)
 
 # Bedrock players (phone, tablet, console; through Geyser). In game: /rac settings > Bedrock players.
+# What cheats can read out of the packets the server sends.
+hiding:
+  fake-seed: true          # the hashed seed in the join packet is a fake one (seed crackers start from it)
+  underground:
+    enabled: true          # players on the surface get everything under below-y as solid deepslate:
+                           # freecam, x-ray and ESP show no caves, ores, bases, chests or mobs down there
+    below-y: 0             # rounded down to a multiple of 16
+    reveal-within: 16      # the real blocks are sent once the player is this close above below-y
+    worlds: []             # empty: every overworld-type world
+                           # permission relaxedac.see-underground: never hidden for that player
+
 bedrock:
   strictness: normal       # off = never checked, careful = wider limits and later alerts, normal, strict = alerts at once
   stop-cheats: true        # false: staff are told, nothing a Bedrock player does is undone

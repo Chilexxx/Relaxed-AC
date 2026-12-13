@@ -51,6 +51,48 @@ public final class ChunkParser {
         return out;
     }
 
+    /**
+     * The section buffer with its lowest {@code hidden} sections replaced by solid sections of {@code stateId}
+     * (their biomes kept), or null when the buffer does not have the expected layout.
+     */
+    public static byte[] fillLowest(byte[] buffer, int offset, int end, int sectionCount, int hidden, int stateId) {
+        hidden = Math.min(hidden, sectionCount);
+        ChunkParser p = new ChunkParser(buffer, offset);
+        int[] biomeStart = new int[hidden], sectionEnd = new int[hidden];
+        for (int i = 0; i < hidden; i++) {
+            if (p.pos + 3 > end) return null;
+            p.readShort();
+            p.readShort();
+            if ((buffer[p.pos] & 0xFF) == 0) {
+                p.pos++;
+                p.readVarInt();
+            } else {
+                p.pos = p.blockContainerEnd();
+            }
+            biomeStart[i] = p.pos;
+            p.skipBiomeContainer();
+            sectionEnd[i] = p.pos;
+            if (p.pos > end) return null;
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(end - offset + 16);
+        for (int i = 0; i < hidden; i++) {
+            out.write(0x10); // 4096 blocks, none of them air
+            out.write(0x00);
+            out.write(0x00); // no fluid
+            out.write(0x00);
+            out.write(0x00); // single value
+            int v = stateId;
+            while ((v & ~0x7F) != 0) {
+                out.write((v & 0x7F) | 0x80);
+                v >>>= 7;
+            }
+            out.write(v);
+            out.write(buffer, biomeStart[i], sectionEnd[i] - biomeStart[i]);
+        }
+        out.write(buffer, p.pos, end - p.pos);
+        return out.toByteArray();
+    }
+
     /** End offset of the block container starting at {@code pos}, without decoding it. */
     private int blockContainerEnd() {
         int save = pos;

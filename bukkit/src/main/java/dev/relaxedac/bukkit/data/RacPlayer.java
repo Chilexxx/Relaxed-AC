@@ -328,6 +328,16 @@ public final class RacPlayer {
     }
     public int clientTicks() { return clientTicks; }
     public int entityId() { return entityId; }
+
+    /** Everything under this height is hidden from the player ({@link dev.relaxedac.bukkit.hide.Concealer#OFF}: nothing). */
+    public volatile int hideBelow = dev.relaxedac.bukkit.hide.Concealer.OFF;
+    /** Entities whose spawn was held back because they were in the hidden part. */
+    public final java.util.Set<Integer> hiddenEntities = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** The world as this client has it. */
+    public ReplicaWorld replica() { return world; }
+    /** Chunks sent with their underground hidden (trace only). */
+    public int hiddenChunks;
     public int heldSlot() { return heldSlot; }
     public int ping() { return (int) latency.rttMillis(); }
     public boolean tickEndMode() { return tickEndMode; }
@@ -1259,6 +1269,12 @@ public final class RacPlayer {
 
     public void outbound(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
         long perfStart = System.nanoTime();
+        // first, so the replica holds exactly what the client gets
+        msg = plugin.concealer().filter(this, msg);
+        if (msg == null) {
+            promise.trySuccess();
+            return;
+        }
         if (msg instanceof ClientboundBundlePacket bundle) {
             for (Packet<?> sub : bundle.subPackets()) track(ctx, sub);
         } else if (msg instanceof Packet<?> p) {

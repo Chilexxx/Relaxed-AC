@@ -77,7 +77,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     private ExecutorService io;
     private dev.relaxedac.bukkit.perm.PermissionService permissions;
     private final Map<UUID, RacPlayer> players = new ConcurrentHashMap<>();
-    private TaskScheduler.Cancellable ticker;
+    private TaskScheduler.Cancellable ticker, concealTicker;
+    private dev.relaxedac.bukkit.hide.Concealer concealer;
     private volatile long tickCounter;
 
     /** Server ticks since the plugin started (any thread). */
@@ -124,6 +125,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         clients = new ClientDetector();
         clientGuard = new ClientGuardBridge();
         xray = new XrayService(this);
+        concealer = new dev.relaxedac.bukkit.hide.Concealer(this);
+        concealer.load(getConfig());
         cortexEngine = new CortexEngine(cortexConfig());
         Path state = getDataFolder().toPath().resolve("cortex").resolve("engine.bin");
         io.execute(() -> {
@@ -140,6 +143,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         historyMenus = new dev.relaxedac.bukkit.gui.HistoryMenus(this);
         settingsMenus = new dev.relaxedac.bukkit.gui.SettingsMenus(this);
         getServer().getPluginManager().registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(concealer, this);
         getServer().getPluginManager().registerEvents(new dev.relaxedac.bukkit.gui.Menu.Listen(), this);
         PluginCommand cmd = getCommand("relaxedac");
         if (cmd != null) {
@@ -157,6 +161,8 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         });
         for (Player p : Bukkit.getOnlinePlayers()) scheduler.runAtEntity(p, () -> inject(p, true));
         ticker = scheduler.repeatGlobal(this::tick, 1, 1);
+        concealTicker = scheduler.repeatGlobal(concealer::tick, 2, 2);
+        dev.relaxedac.bukkit.hide.ServerAdvice.log(this);
 
         getLogger().info(String.format("%s %s enabled on %s (%s) in %d ms: %d block states, %s scheduler",
                 RelaxedInfo.NAME, RelaxedInfo.VERSION, Bukkit.getName(), Bukkit.getBukkitVersion(), (System.nanoTime() - t0) / 1_000_000,
@@ -170,6 +176,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         if (ticker != null) ticker.cancel();
+        if (concealTicker != null) concealTicker.cancel();
         // Profiles are not sent from here: Bukkit refuses plugin messages from a disabled plugin. The proxy keeps
         // the last periodic update (at most a minute old).
         closeMenus();
@@ -260,6 +267,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         String trace = getConfig().getString("testing.trace-movement", "");
         traceMovementPrefix = trace == null || trace.isEmpty() ? null : trace;
         cortexEngine.reload(cortexConfig());
+        concealer.load(getConfig());
         permissions.load(getConfig());
         permissions.hookLuckPerms();
         permissions.refreshAll();
@@ -299,6 +307,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     public ClientGuardBridge clientGuard() { return clientGuard; }
     public CortexEngine cortexEngine() { return cortexEngine; }
     public XrayService xray() { return xray; }
+    public dev.relaxedac.bukkit.hide.Concealer concealer() { return concealer; }
     public dev.relaxedac.bukkit.gui.HistoryMenus historyMenus() { return historyMenus; }
     public dev.relaxedac.bukkit.gui.SettingsMenus settingsMenus() { return settingsMenus; }
     public dev.relaxedac.bukkit.perm.PermissionService permissions() { return permissions; }

@@ -143,7 +143,9 @@ public final class Concealer implements Listener {
 
     /** {@code ahead}: how far down the player will be soon (falling), so the real chunks are there in time. */
     private int decide(RacPlayer rp, Location at, double ahead) {
-        boolean active = hidesIn(at.getWorld()) && !rp.bukkit.hasPermission("relaxedac.see-underground");
+        // spectators see everything: they fly through the ground anyway
+        boolean active = hidesIn(at.getWorld()) && rp.bukkit.getGameMode() != org.bukkit.GameMode.SPECTATOR
+                && !rp.bukkit.hasPermission("relaxedac.see-underground");
         rp.concealActive = active;
         if (!active) return OFF;
         double y = at.getY(), yf = y + ahead;
@@ -349,6 +351,8 @@ public final class Concealer implements Listener {
             if (pk instanceof ClientboundRespawnPacket r) return new ClientboundRespawnPacket(fake(r.commonPlayerSpawnInfo()), r.dataToKeep());
         }
         if (!underground || !rp.concealActive) {
+            if (pk instanceof ClientboundLevelChunkWithLightPacket c) // the client has the real chunk now
+                rp.sentLimit.put(dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(c.getX(), c.getZ()), OFF);
             if (pk instanceof ClientboundRemoveEntitiesPacket re && !rp.hiddenEntities.isEmpty()) re.getEntityIds().forEach(rp.hiddenEntities::remove);
             return pk;
         }

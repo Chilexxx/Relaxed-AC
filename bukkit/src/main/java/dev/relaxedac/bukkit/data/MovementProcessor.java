@@ -833,6 +833,12 @@ public final class MovementProcessor {
         if (bodyMaybe ? (best.mask & 1) == 0 && Compensated.repeatable(uncertain) : envMaybe != null) {
             addAlternate(best, evaluate(best.start, d, base, best.mask ^ 1, env, envMaybe, uncertain));
         }
+        // the other side of block changes still on their way to the client: water poured around a player who was
+        // just teleported in does not move them on the first tick either way, only the velocity carried on differs
+        // (sinking at 0.005, not falling at 0.08). Both are kept until the next tick shows which one it was.
+        if (best.offset < EXACT && p.world().hasPending()) {
+            addAlternate(best, evaluate(best.start, d, base, best.mask ^ 8, env, envMaybe, uncertain));
+        }
     }
 
     /**

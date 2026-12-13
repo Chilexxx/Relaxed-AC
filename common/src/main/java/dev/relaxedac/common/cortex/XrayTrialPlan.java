@@ -27,6 +27,11 @@ public final class XrayTrialPlan {
     final MiningSession.Summary summary;
     final byte[] codes;
     final boolean[] rejected;
+    /** Path blocks per alternative that may be something other than natural stone/ore (counted as open). */
+    int pathSlack;
+    private final int[] badPath;
+    private final int[] rejectDy;
+    private int biomeRejects, unknownRejects;
     private final int footprint;
     private int cursor;
     private int anchorBiome = Integer.MIN_VALUE, endBiome = Integer.MIN_VALUE;
@@ -51,6 +56,9 @@ public final class XrayTrialPlan {
         this.footprint = fx.length;
         this.codes = new byte[footprint * cdx.length];
         this.rejected = new boolean[cdx.length];
+        this.badPath = new int[cdx.length];
+        this.rejectDy = new int[cdx.length];
+        java.util.Arrays.fill(rejectDy, Integer.MIN_VALUE);
     }
 
     public UUID player() {
@@ -130,20 +138,40 @@ public final class XrayTrialPlan {
             }
             if (j == 0 && !sameBiome(probe, c)) {
                 rejected[c] = true;
+                biomeRejects++;
                 cursor = (c + 1) * footprint;
                 continue;
             }
             int x = ax + fx[j] + cdx[c], y = ay + fy[j], z = az + fz[j] + cdz[c];
             int code = BlockClass.classifyWithExposure(probe, x, y, z);
             codes[cursor] = (byte) code;
-            int base = code & BlockClass.CLASS_MASK;
-            if (j < pathCount ? base != BlockClass.STONE && !BlockClass.isOre(base) : base == BlockClass.UNKNOWN) {
-                rejected[c] = true;
-            }
+            if (badPosition(c, j, code)) rejected[c] = true;
             cursor++;
             if ((++ops & 31) == 0 && System.nanoTime() >= deadline) break;
         }
         return cursor >= codes.length;
+    }
+
+    /** Unknown anywhere rejects; on the path, more than {@link #pathSlack} non-stone blocks reject. */
+    private boolean badPosition(int c, int j, int code) {
+        int base = code & BlockClass.CLASS_MASK;
+        if (base == BlockClass.UNKNOWN) {
+            unknownRejects++;
+            return true;
+        }
+        if (j >= pathCount || base == BlockClass.STONE || BlockClass.isOre(base)) return false;
+        if (++badPath[c] <= pathSlack) return false;
+        rejectDy[c] = fy[j];
+        return true;
+    }
+
+    /** Where alternatives were dropped: layers relative to the first tested block, and how many. */
+    String rejectReport() {
+        java.util.TreeMap<Integer, Integer> bands = new java.util.TreeMap<>();
+        for (int c = 0; c < rejected.length; c++) {
+            if (rejected[c] && rejectDy[c] != Integer.MIN_VALUE) bands.merge(Math.floorDiv(rejectDy[c], 4) * 4, 1, Integer::sum);
+        }
+        return biomeRejects + " of them for another biome, " + unknownRejects + " for unloaded chunks; path rejections by layer " + bands;
     }
 
     /** Whether a candidate lies in the same biome as the real dig at its start and at its path end. */
@@ -174,10 +202,7 @@ public final class XrayTrialPlan {
         codes[i] = (byte) code;
         int c = i / footprint;
         int j = i - c * footprint;
-        int base = code & BlockClass.CLASS_MASK;
-        if (j < pathCount ? base != BlockClass.STONE && !BlockClass.isOre(base) : base == BlockClass.UNKNOWN) {
-            rejected[c] = true;
-        }
+        if (badPosition(c, j, code)) rejected[c] = true;
         cursor = rejected[c] ? (c + 1) * footprint : i + 1;
     }
 
@@ -215,13 +240,13 @@ public final class XrayTrialPlan {
     /** Fraction of shell positions that are open (air/fluid) for a candidate, or -1 if any is unknown. */
     double openFraction(int c) {
         int base = c * footprint;
-        int open = 0;
+        int open = badPath[c];
         for (int j = pathCount; j < footprint; j++) {
             int b = codes[base + j] & BlockClass.CLASS_MASK;
             if (b == BlockClass.UNKNOWN) return -1;
             if (BlockClass.isOpen(b)) open++;
         }
         int shell = footprint - pathCount;
-        return shell == 0 ? 0 : (double) open / shell;
+        return shell == 0 ? 0 : (double) open / (shell + badPath[c]);
     }
 }

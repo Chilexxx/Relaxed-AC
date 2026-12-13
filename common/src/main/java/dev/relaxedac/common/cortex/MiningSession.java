@@ -52,7 +52,8 @@ final class MiningSession {
     record Summary(int index, Dimension dimension, int y, double actualScore, int valuableVeins, String classes,
                    int pathBlocks, int shellBlocks, double openFraction, int breaks, int oreBreaks,
                    int maskedBreaks, int visibleValuableBlocks, double durationSeconds,
-                   double timeToFirstValuable, double beeline, int beelineEvents, double regularity) {
+                   double timeToFirstValuable, double beeline, int beelineEvents, double regularity,
+                   double valueVeins, Map<String, Integer> veins, int upDigs, int turnTo) {
     }
 
     MiningSession(int index, String world, Dimension dimension, long startNanos) {
@@ -134,9 +135,41 @@ final class MiningSession {
         return false;
     }
 
+    /** Why the last {@link #buildPlan} returned no plan. */
+    String skipReason;
+
+    private XrayTrialPlan skip(String why) {
+        skipReason = why;
+        return null;
+    }
+
     /** Builds the probe plan for this session, or null if the session is not eligible for testing. */
     XrayTrialPlan buildPlan(PlayerCortex owner, CortexConfig cfg, long seed) {
-        if (pathLen < cfg.xrayMinPathBlocks || dimension == Dimension.END) return null;
+        if (dimension == Dimension.END) return skip("the End is not tested");
+        if (this.pathLen < cfg.xrayMinPathBlocks) {
+            return skip("dig too short: " + this.pathLen + " blind blocks, needs " + cfg.xrayMinPathBlocks);
+        }
+        // Only the deepest layers of the dig are tested: the way down from the surface says nothing about
+        // x-ray, and moved sideways it lands in hills, valleys, lakes and caves, which voids nearly every
+        // alternative. The layers are chosen by height alone, never by where ores were found.
+        int lowest = Integer.MAX_VALUE;
+        for (int i = 0; i < this.pathLen; i++) lowest = Math.min(lowest, LongHashSet.unpackY(this.path[i]));
+        int cut = cfg.xrayPathBand > 0 ? lowest + cfg.xrayPathBand - 1 : Integer.MAX_VALUE;
+        int[] remap = new int[this.pathLen];
+        long[] path = new long[this.pathLen];
+        int pathLen = 0;
+        for (int i = 0; i < this.pathLen; i++) {
+            if (LongHashSet.unpackY(this.path[i]) <= cut) {
+                remap[i] = pathLen;
+                path[pathLen++] = this.path[i];
+            } else {
+                remap[i] = -1;
+            }
+        }
+        if (pathLen < cfg.xrayMinPathBlocks) {
+            return skip("dig too short in its lowest " + cfg.xrayPathBand + " layers: " + pathLen + " of "
+                    + this.pathLen + " blind blocks, needs " + cfg.xrayMinPathBlocks);
+        }
         LongHashSet pathSet = new LongHashSet(pathLen);
         for (int i = 0; i < pathLen; i++) pathSet.add(path[i]);
         LongHashSet shellSet = new LongHashSet(pathLen * 4);
@@ -159,7 +192,10 @@ final class MiningSession {
 
         // ---- real score: distinct veins among blind exposures
         List<OreObs> blind = new ArrayList<>();
-        for (OreObs o : ores) if (o.blind() && cfg.weight(o.cls()) > 0) blind.add(o);
+        for (OreObs o : ores) {
+            if (o.blind() && cfg.weight(o.cls()) > 0 && o.pathIndex() >= 0 && o.pathIndex() < remap.length
+                    && remap[o.pathIndex()] >= 0) blind.add(o);
+        }
         int[] xs = new int[blind.size()], ys = new int[blind.size()], zs = new int[blind.size()], cs = new int[blind.size()];
         for (int i = 0; i < blind.size(); i++) {
             OreObs o = blind.get(i);
@@ -170,6 +206,7 @@ final class MiningSession {
         }
         int[] comp = components(blind.size(), xs, ys, zs, cs);
         double score = 0;
+        double valueVeins = 0;
         int valuable = 0;
         Map<String, Integer> classes = new TreeMap<>();
         double firstValuable = Double.NaN;
@@ -182,6 +219,9 @@ final class MiningSession {
             OreObs o = blind.get(i); // first observation of this vein (ores are in time order)
             double w = cfg.weight(o.cls());
             score += w;
+            // cheaper ores count toward the "valuable veins" minimum by their worth: an iron-only x-rayer
+            // needs 20 iron veins where a diamond x-rayer needs 4 diamond veins
+            if (cfg.xrayValuableWeight > 0) valueVeins += Math.min(1, w / cfg.xrayValuableWeight);
             classes.merge(BlockClass.name(o.cls()), 1, Integer::sum);
             if (w >= cfg.xrayValuableWeight) {
                 valuable++;
@@ -193,9 +233,9 @@ final class MiningSession {
 
         // ---- beeline: did the dig direction turn toward hidden valuable veins before they were visible?
         double beeSum = 0;
-        int beeN = 0;
+        int beeN = 0, turnTo = 0;
         for (OreObs o : veinFirst) {
-            int j = o.pathIndex();
+            int j = remap[o.pathIndex()];
             if (j < 12) continue;
             long s = path[j - 12], m = path[j - 6], e = path[j];
             double[] h1 = dir(s, m), h2 = dir(m, e);
@@ -203,14 +243,30 @@ final class MiningSession {
             if (dot(h1, h2) > Math.cos(Math.toRadians(25))) continue; // no turn
             double[] v = norm(o.x() - LongHashSet.unpackX(m), o.y() - LongHashSet.unpackY(m), o.z() - LongHashSet.unpackZ(m));
             if (v == null) continue;
-            beeSum += dot(h2, v) - dot(h1, v);
+            double gain = dot(h2, v) - dot(h1, v);
+            beeSum += gain;
             beeN++;
+            if (gain > 0.5 && dot(h2, v) > 0.8) turnTo++; // turned and now heads straight at it
         }
         double beeline = beeN == 0 ? Double.NaN : beeSum / beeN;
 
+        // ---- dug straight up to a hidden vein: the last path blocks before it climb, the ore is above them
+        int upDigs = 0;
+        for (OreObs o : veinFirst) {
+            int j = remap[o.pathIndex()];
+            int rise = 0;
+            for (int i = j; i > 0 && i > j - 8; i--) {
+                int y1 = LongHashSet.unpackY(path[i]), y0 = LongHashSet.unpackY(path[i - 1]);
+                if (y1 > y0) rise++;
+                else if (y1 < y0) break;
+            }
+            if (rise >= 3 && o.y() > LongHashSet.unpackY(path[j])) upDigs++;
+        }
+
         Summary summary = new Summary(index, dimension, LongHashSet.unpackY(path[0]), score, valuable,
                 classes.toString(), pathLen, shellLen, openFraction, breaks, oreBreaks, maskedBreaks,
-                visibleValuableBlocks, (lastNanos - startNanos) / 1e9, firstValuable, beeline, beeN, regularity());
+                visibleValuableBlocks, (lastNanos - startNanos) / 1e9, firstValuable, beeline, beeN, regularity(),
+                valueVeins, classes, upDigs, turnTo);
 
         // ---- footprint relative to the anchor (first blind path block)
         int ax = LongHashSet.unpackX(path[0]), ay = LongHashSet.unpackY(path[0]), az = LongHashSet.unpackZ(path[0]);
@@ -242,7 +298,7 @@ final class MiningSession {
         int maxR = Math.max(cfg.xrayMaxRadius, extent + minR);
         int target = (int) Math.ceil(cfg.xrayAlternatives * cfg.xrayOversample);
         target = Math.min(target, cfg.xrayMaxPlanPositions / Math.max(1, footprint));
-        if (target < cfg.xrayMinAlternatives) return null;
+        if (target < cfg.xrayMinAlternatives) return skip("dig too large to compare (" + footprint + " blocks)");
 
         SplittableRandom rng = new SplittableRandom(seed);
         int[] cdx = new int[target], cdz = new int[target];
@@ -259,9 +315,11 @@ final class MiningSession {
             cdz[cands] = dz;
             cands++;
         }
-        if (cands < cfg.xrayMinAlternatives) return null;
-        return new XrayTrialPlan(owner, index, world, dimension, ax, ay, az, fx, fy, fz, pathLen,
+        if (cands < cfg.xrayMinAlternatives) return skip("only " + cands + " places to compare with");
+        XrayTrialPlan plan = new XrayTrialPlan(owner, index, world, dimension, ax, ay, az, fx, fy, fz, pathLen,
                 Arrays.copyOf(cdx, cands), Arrays.copyOf(cdz, cands), summary);
+        plan.pathSlack = (int) Math.floor(pathLen * Math.max(0, cfg.xrayPathTolerance));
+        return plan;
     }
 
     private static boolean overlaps(int dx, int dz, int[] fx, int[] fy, int[] fz, int ax, int ay, int az,

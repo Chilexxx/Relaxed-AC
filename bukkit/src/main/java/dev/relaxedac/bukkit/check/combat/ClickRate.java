@@ -11,6 +11,9 @@ public final class ClickRate {
 
     private double last = Double.NEGATIVE_INFINITY, time;
     private int hits, steady;
+    /** Average gap of the last block of forty hits (for traces), set when a block is complete. */
+    public double lastPace = -1;
+    public boolean blockDone;
 
     /** A hit that arrived now. True when the pace has been a program's for long enough. */
     public boolean hitAt(double ms) {
@@ -24,6 +27,8 @@ public final class ClickRate {
         time += gap;
         if (++hits < BLOCK) return false;
         double pace = time / BLOCK;
+        lastPace = pace;
+        blockDone = true;
         time = hits = 0;
         steady = pace >= 48.7 && pace <= 52.0 ? steady + 1 : 0;
         if (steady < BLOCKS) return false;

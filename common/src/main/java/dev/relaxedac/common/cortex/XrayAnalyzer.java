@@ -48,7 +48,13 @@ final class XrayAnalyzer extends Analyzer {
         long seed = owner.engine().seed() ^ owner.id().getMostSignificantBits() * 31
                 ^ owner.id().getLeastSignificantBits() ^ ((long) s.index << 32);
         XrayTrialPlan plan = s.buildPlan(owner, cfg, seed);
-        if (plan == null) return;
+        if (plan == null) {
+            if (s.skipReason != null) {
+                note = "session " + s.index + " not tested: " + s.skipReason;
+                last = new XrayResult(s.index, false, 1, 0, Double.NaN, 0, 0, note);
+            }
+            return;
+        }
         while (pending.size() >= Math.max(1, cfg.xrayMaxPendingPlans)) pending.pollFirst();
         pending.addLast(plan);
     }
@@ -56,6 +62,15 @@ final class XrayAnalyzer extends Analyzer {
     void closeIfStale(long nanoNow) {
         if (current != null && nanoNow - current.lastNanos > cfg().xraySessionGapMillis * 1_000_000L) closeSession();
     }
+
+    /** Why the last closed session was not tested, once (then null). */
+    String drainNote() {
+        String n = note;
+        note = null;
+        return n;
+    }
+
+    private String note;
 
     XrayTrialPlan poll() {
         return pending.pollFirst();
@@ -94,7 +109,8 @@ final class XrayAnalyzer extends Analyzer {
         String rejections = "rejected: " + rejPath + " path, " + rejOpen + " open, " + rejUnknown + " unknown";
         if (valid < cfg.xrayMinAlternatives) {
             last = new XrayResult(s.index(), false, 1, s.actualScore(), Double.NaN, valid, s.valuableVeins(),
-                    "session " + s.index() + " inconclusive: only " + valid + " valid alternatives (" + rejections + ")");
+                    "session " + s.index() + " inconclusive: only " + valid + " valid alternatives (" + rejections + "; "
+                            + plan.rejectReport() + ", " + s.pathBlocks() + " path blocks)");
             return last;
         }
         int ge = 0;
@@ -112,6 +128,10 @@ final class XrayAnalyzer extends Analyzer {
         double kappa = 1 / Math.log(valid + 1.0);
         prof.xrayWealth = Math.max(0, prof.xrayWealth + CortexStats.logCalibratedE(p, kappa));
         prof.xrayValuableVeins += s.valuableVeins();
+        prof.xrayValueVeins += s.valueVeins();
+        s.veins().forEach((k, v) -> targets.merge(k, v, Integer::sum));
+        upDigs += s.upDigs();
+        turnTo += s.turnTo();
         prof.xrayVisibleValuable += s.visibleValuableBlocks();
         prof.xrayBlindBlocks += s.pathBlocks();
         if (p <= 0.01) prof.xraySignificantSessions++;
@@ -144,6 +164,8 @@ final class XrayAnalyzer extends Analyzer {
                 + "; valuable ore first seen exposed (caves) " + s.visibleValuableBlocks()
                 + "; strip regularity " + CortexStats.f2(s.regularity())
                 + (Double.isNaN(s.beeline()) ? "" : "; beeline " + CortexStats.f2(s.beeline()) + " (" + s.beelineEvents() + " turns)")
+                + (s.turnTo() + s.upDigs() > 0 ? "; turned and dug straight to " + (s.turnTo() + s.upDigs())
+                        + " hidden vein(s)" + (s.upDigs() > 0 ? " (" + s.upDigs() + " up)" : "") : "")
                 + (Double.isNaN(s.timeToFirstValuable()) ? "" : "; first valuable after " + CortexStats.f1(s.timeToFirstValuable()) + "s")
                 + "; " + rejections;
         last = new XrayResult(s.index(), true, p, s.actualScore(), mean, valid, s.valuableVeins(), details);
@@ -154,7 +176,7 @@ final class XrayAnalyzer extends Analyzer {
     @Override
     Evaluation evaluate() {
         PlayerProfile prof = profile();
-        if (prof.xrayTrials == 0) return Evaluation.NONE;
+        if (prof.xrayTrials == 0) return last == null ? Evaluation.NONE : new Evaluation(1, false, last.details());
         CortexConfig cfg = cfg();
         double fisherP = CortexStats.fisherP(prof.xrayFisherSum, prof.xrayTrials);
         double ln10 = Math.log(10);
@@ -162,16 +184,42 @@ final class XrayAnalyzer extends Analyzer {
         double eP = strength > 0 ? Math.pow(10, -strength) : 1;
         double p = Math.min(fisherP, eP);
         boolean eligible = prof.xrayTrials >= cfg.xrayMinSessions
-                && prof.xrayValuableVeins >= cfg.xrayMinValuableVeins
+                && prof.xrayValueVeins >= cfg.xrayMinValuableVeins
                 && prof.xraySignificantSessions >= cfg.xrayMinSignificantSessions;
-        String details = "Fisher χ²=" + CortexStats.f1(prof.xrayFisherSum) + " over " + prof.xrayTrials
+        String details = targetText() + "Fisher χ²=" + CortexStats.f1(prof.xrayFisherSum) + " over " + prof.xrayTrials
                 + " sessions → p=" + CortexStats.fmtP(fisherP)
                 + "; e-CUSUM ln W=" + CortexStats.f2(prof.xrayWealth) + "/" + CortexStats.f1(Math.log(cfg.xrayEThreshold))
                 + "; significant sessions " + prof.xraySignificantSessions
-                + "; blind valuable veins " + prof.xrayValuableVeins + " in " + prof.xrayBlindBlocks + " blind blocks"
+                + "; blind valuable veins " + prof.xrayValuableVeins + " (all ores by worth "
+                + CortexStats.f1(prof.xrayValueVeins) + ") in " + prof.xrayBlindBlocks + " blind blocks"
                 + "; valuable ore first seen exposed " + prof.xrayVisibleValuable
                 + (last != null ? " | last " + last.details() : "");
         return new Evaluation(p, eligible, details);
+    }
+
+    /** Hidden veins dug to in tested sessions this login, by ore, worth first. */
+    private final java.util.Map<String, Integer> targets = new java.util.TreeMap<>();
+    private int upDigs, turnTo;
+
+    private double worth(String ore) {
+        for (int c = BlockClass.COAL; c <= BlockClass.NETHER_QUARTZ; c++) {
+            if (BlockClass.name(c).equals(ore)) return cfg().weight(c);
+        }
+        return 0;
+    }
+
+    private String targetText() {
+        if (targets.isEmpty()) return "";
+        StringBuilder b = new StringBuilder("x-raying for: ");
+        targets.entrySet().stream()
+                .sorted((a, c) -> Double.compare(worth(c.getKey()), worth(a.getKey())))
+                .forEach(e -> b.append(b.length() > 14 ? ", " : "").append(e.getKey()).append(" (")
+                        .append(e.getValue()).append(e.getValue() == 1 ? " hidden vein)" : " hidden veins)"));
+        if (turnTo > 0 || upDigs > 0) {
+            b.append("; turned and dug straight to ").append(turnTo + upDigs).append(" ore(s) it could not see");
+            if (upDigs > 0) b.append(" (").append(upDigs).append(" straight up)");
+        }
+        return b.append(" | ").toString();
     }
 
     XrayResult lastResult() {

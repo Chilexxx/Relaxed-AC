@@ -287,6 +287,11 @@ public final class PlayerCortex {
         return xray.poll();
     }
 
+    /** Why the last closed mining session was not tested, once; null if it was or nothing closed. */
+    public String drainXrayNote() {
+        return xray.drainNote();
+    }
+
     public int pendingXrayPlans() {
         return xray.pendingCount();
     }

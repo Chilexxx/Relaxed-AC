@@ -93,6 +93,74 @@ public final class ChunkParser {
         return out.toByteArray();
     }
 
+    /**
+     * Where each section of a chunk buffer lies: {@code head[i]} its first byte (block count), {@code blocks[i]} its
+     * block container, {@code biomes[i]} its biome container, {@code end[i]} the byte after it. Null on a bad layout.
+     */
+    public record Layout(Section[] sections, int[] head, int[] blocks, int[] biomes, int[] end, int tail) {
+    }
+
+    public static Layout layout(byte[] buffer, int offset, int end, int sectionCount) {
+        ChunkParser p = new ChunkParser(buffer, offset);
+        Section[] secs = new Section[sectionCount];
+        int[] head = new int[sectionCount], blocks = new int[sectionCount], biomes = new int[sectionCount], ends = new int[sectionCount];
+        for (int i = 0; i < sectionCount; i++) {
+            if (p.pos + 3 > end) return null;
+            head[i] = p.pos;
+            p.readShort();
+            p.readShort();
+            blocks[i] = p.pos;
+            secs[i] = p.readBlockContainer();
+            biomes[i] = p.pos;
+            p.skipBiomeContainer();
+            ends[i] = p.pos;
+            if (p.pos > end) return null;
+        }
+        return new Layout(secs, head, blocks, biomes, ends, p.pos);
+    }
+
+    /** A block container for 4096 state ids (index y << 8 | z << 4 | x), as the game writes it. */
+    public static void writeBlocks(java.io.ByteArrayOutputStream out, int[] states, int globalBits) {
+        it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap index = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+        it.unimi.dsi.fastutil.ints.IntArrayList palette = new it.unimi.dsi.fastutil.ints.IntArrayList();
+        for (int s : states) if (!index.containsKey(s)) {
+            index.put(s, palette.size());
+            palette.add(s);
+        }
+        if (palette.size() == 1) {
+            out.write(0);
+            writeVarInt(out, palette.getInt(0));
+            return;
+        }
+        int bits = Math.max(4, 32 - Integer.numberOfLeadingZeros(palette.size() - 1));
+        boolean direct = bits > 8;
+        if (direct) bits = globalBits;
+        out.write(bits);
+        if (!direct) {
+            writeVarInt(out, palette.size());
+            for (int i = 0; i < palette.size(); i++) writeVarInt(out, palette.getInt(i));
+        }
+        int perLong = 64 / bits, longs = (4096 + perLong - 1) / perLong;
+        for (int l = 0; l < longs; l++) {
+            long v = 0;
+            for (int k = 0; k < perLong; k++) {
+                int i = l * perLong + k;
+                if (i >= 4096) break;
+                long e = direct ? states[i] : index.get(states[i]);
+                v |= e << (k * bits);
+            }
+            for (int b = 7; b >= 0; b--) out.write((int) (v >>> (b * 8)) & 0xFF);
+        }
+    }
+
+    private static void writeVarInt(java.io.ByteArrayOutputStream out, int v) {
+        while ((v & ~0x7F) != 0) {
+            out.write((v & 0x7F) | 0x80);
+            v >>>= 7;
+        }
+        out.write(v);
+    }
+
     /** End offset of the block container starting at {@code pos}, without decoding it. */
     private int blockContainerEnd() {
         int save = pos;

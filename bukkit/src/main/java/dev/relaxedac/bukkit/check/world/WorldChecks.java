@@ -525,6 +525,8 @@ public final class WorldChecks {
             return cancelPlace(use);
         }
         p.cortex().onUseClick();
+        // timed on every attempt, also the ones refused below: what the client tried is what gives an aura away
+        if (!p.bedrock()) combatPlace(pos, pos.relative(hit.getDirection()));
         if (use.getHand() == net.minecraft.world.InteractionHand.MAIN_HAND) useOnThisTick++;
         if (fastUse()) return cancelPlace(use);
         if (!p.checks().inventory.action("placing/using a block")) return cancelPlace(use);
@@ -571,6 +573,79 @@ public final class WorldChecks {
         targets.add(new Target(what, pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
         p.cortex().onPlace(pos.getX(), pos.getY(), pos.getZ(), hit.getDirection().ordinal());
         return true;
+    }
+
+    // ---- anchor / bed / surround timing ----------------------------------------------------------------------
+    private long anchorAt = Long.MIN_VALUE, bedAt = Long.MIN_VALUE;
+    private int anchorPlacedTick, anchorCharged = -1, anchorHits, bedHits;
+    private long anchorKey = Long.MIN_VALUE, bedKey = Long.MIN_VALUE, anchorHitNanos = Long.MIN_VALUE;
+    private int bedTick, bedHitsSince;
+    private long bedFirstNanos = Long.MIN_VALUE;
+    private final long[] ringKeys = new long[8];
+    private final int[] ringTicks = new int[8];
+    private int ringN;
+
+    /**
+     * What auras do that hands cannot:
+     * <ul>
+     * <li>AnchorAura: a respawn anchor placed, charged with glowstone and set off within 2 ticks. That is three
+     * clicks and two hotbar changes in 100 ms. Twice within 5 minutes.</li>
+     * <li>BedAura: a bed placed and set off (Nether, End) in the very same tick, three times within 2 minutes. A
+     * double click is that fast once in a while, not again and again.</li>
+     * <li>Surround: four blocks put around the player's own feet within 3 ticks: four aimed clicks at four
+     * different faces in 150 ms.</li>
+     * </ul>
+     */
+    private void combatPlace(BlockPos clicked, BlockPos placed) {
+        int t = p.clientTicks();
+        long now = System.nanoTime();
+        if (p.heldCertainly(i -> "minecraft:respawn_anchor".equals(i.id()))) {
+            anchorKey = placed.asLong();
+            anchorPlacedTick = t;
+            anchorCharged = -1;
+        } else if (clicked.asLong() == anchorKey) {
+            if (p.heldCertainly(i -> "minecraft:glowstone".equals(i.id()))) anchorCharged = t;
+            else if (anchorCharged >= 0) {
+                int span = t - anchorPlacedTick;
+                anchorKey = Long.MIN_VALUE;
+                if (span <= 2) {
+                    boolean again = anchorHitNanos != Long.MIN_VALUE && now - anchorHitNanos < 300_000_000_000L;
+                    anchorHitNanos = now;
+                    if (again) place.flag("AnchorAura", 1.0, "respawn anchor placed, charged and set off within " + span + " tick(s)");
+                }
+            }
+        }
+        if (p.heldCertainly(i -> i.id().endsWith("_bed"))) {
+            bedKey = placed.asLong();
+            bedTick = t;
+        } else if (bedKey != Long.MIN_VALUE && t == bedTick && clicked.distManhattan(BlockPos.of(bedKey)) <= 1
+                && p.bukkit.getWorld().getEnvironment() != org.bukkit.World.Environment.NORMAL) {
+            bedKey = Long.MIN_VALUE;
+            if (bedFirstNanos == Long.MIN_VALUE || now - bedFirstNanos > 120_000_000_000L) {
+                bedFirstNanos = now;
+                bedHitsSince = 0;
+            }
+            if (++bedHitsSince == 3) place.flag("BedAura", 1.0, "bed placed and set off in the same tick 3 times within 2 minutes");
+        }
+        // around the feet: horizontally next to the block the player stands in, at foot height or just below
+        var mv = p.movement();
+        int fx = (int) Math.floor(mv.lastX), fy = (int) Math.floor(mv.lastY + 1.0E-3), fz = (int) Math.floor(mv.lastZ);
+        int dx = placed.getX() - fx, dz = placed.getZ() - fz, dy = placed.getY() - fy;
+        if (Math.abs(dx) + Math.abs(dz) == 1 && (dy == 0 || dy == -1)) {
+            long key = placed.asLong();
+            java.util.Set<Long> spots = new java.util.HashSet<>();
+            spots.add(key);
+            for (int i = 0; i < ringN; i++) if (t - ringTicks[i] <= 3) spots.add(ringKeys[i]);
+            int distinct = spots.size();
+            if (ringN == ringKeys.length) {
+                System.arraycopy(ringKeys, 1, ringKeys, 0, ringN - 1);
+                System.arraycopy(ringTicks, 1, ringTicks, 0, ringN - 1);
+                ringN--;
+            }
+            ringKeys[ringN] = key;
+            ringTicks[ringN++] = t;
+            if (distinct == 4) place.flag("Surround", 1.0, "4 blocks put around the own feet within 3 ticks");
+        }
     }
 
     /**

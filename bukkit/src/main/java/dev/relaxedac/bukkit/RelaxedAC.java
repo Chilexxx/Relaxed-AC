@@ -308,6 +308,47 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     public CortexEngine cortexEngine() { return cortexEngine; }
     public XrayService xray() { return xray; }
     public dev.relaxedac.bukkit.hide.Concealer concealer() { return concealer; }
+
+    /** Kinds of flags each check has raised on this server (types.yml): listed in the settings menu to switch off. */
+    private final java.util.Map<String, java.util.Set<String>> seenTypes = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile boolean typesLoaded;
+
+    public java.util.Set<String> seenTypes(String check) {
+        loadTypes();
+        return seenTypes.getOrDefault(check, java.util.Set.of());
+    }
+
+    public void seenType(String check, String type) {
+        loadTypes();
+        if (seenTypes.computeIfAbsent(check, k -> java.util.concurrent.ConcurrentHashMap.newKeySet()).add(type)) {
+            java.util.concurrent.CompletableFuture.runAsync(this::saveTypes);
+        }
+    }
+
+    private void loadTypes() {
+        if (typesLoaded) return;
+        synchronized (seenTypes) {
+            if (typesLoaded) return;
+            java.io.File f = new java.io.File(getDataFolder(), "types.yml");
+            org.bukkit.configuration.file.YamlConfiguration y = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(f);
+            for (String check : y.getKeys(false)) {
+                seenTypes.computeIfAbsent(check, k -> java.util.concurrent.ConcurrentHashMap.newKeySet()).addAll(y.getStringList(check));
+            }
+            typesLoaded = true;
+        }
+    }
+
+    private void saveTypes() {
+        synchronized (seenTypes) {
+            org.bukkit.configuration.file.YamlConfiguration y = new org.bukkit.configuration.file.YamlConfiguration();
+            seenTypes.forEach((check, types) -> y.set(check, new java.util.ArrayList<>(new java.util.TreeSet<>(types))));
+            try {
+                y.save(new java.io.File(getDataFolder(), "types.yml"));
+            } catch (java.io.IOException ignored) {
+                // only the menu's list; it is rebuilt as flags come in
+            }
+        }
+    }
     public dev.relaxedac.bukkit.gui.HistoryMenus historyMenus() { return historyMenus; }
     public dev.relaxedac.bukkit.gui.SettingsMenus settingsMenus() { return settingsMenus; }
     public dev.relaxedac.bukkit.perm.PermissionService permissions() { return permissions; }

@@ -164,6 +164,8 @@ public final class SettingsMenus {
                 "§7Now: §f" + BEDROCK_NAMES[bedrock.ordinal()], "§eClick to open"), e -> openBedrock(p));
         m.set(33, text(Material.ENDER_EYE, "§fCortex", "X-ray, auto clickers, aim help, kill aura, farm bots and macros", "",
                 onOff(on, PROGRAMS.size()), "§eClick to open"), e -> openPrograms(p));
+        m.set(40, text(Material.SPYGLASS, "§fHidden from cheats", "Seed, underground, ores, players behind walls, health and gear of others", "", "§eClick to open"),
+                e -> openHidden(p));
         m.set(34, text(Material.BELL, "§fAlerts and punishments", "Who sees flags, where they are saved, automatic punishments", "", "§eClick to open"),
                 e -> openGeneral(p));
         m.set(49, Menu.item(Material.PLAYER_HEAD, "§fFlagged players", "§7See who was flagged, and where.", "", "§eClick to open"),
@@ -288,12 +290,94 @@ public final class SettingsMenus {
                     () -> change(p, c, check, "bedrock", "lenient", "Bedrock players are checked"));
         }
 
+        java.util.List<String> offTypes = cfg().getStringList(path + "off-types");
+        m.set(49, Menu.item(Material.COMPARATOR, "§fParts of this check", "§7Switch single cheats this check finds",
+                "§7on or off, for example only " + (types(check.key()).isEmpty() ? "one kind." : "\"" + types(check.key()).get(0)[0] + "\"."),
+                offTypes.isEmpty() ? "§aAll parts are on" : "§e" + offTypes.size() + " switched off", "", "§eClick to open"), e -> openParts(p, c, check, 0));
         back(m, 45, () -> openCategory(p, c));
         m.set(53, Menu.item(Material.BARRIER, "§cReset this page", "§7Back to the recommended settings."), e -> {
             reset(check.key());
             apply(p, check.name() + ": back to normal");
             openCheck(p, c, check);
         });
+        m.open(p);
+    }
+
+    /** Kinds of flags per check that are worth a word of explanation; whatever else a check raises is listed too. */
+    private static final java.util.Map<String, List<String[]>> KNOWN_TYPES = java.util.Map.of(
+            "inventory", List.<String[]>of(new String[]{"AutoTotem", "A totem put back in the offhand faster than a hand can, right after one was used."},
+                    new String[]{"AutoArmor", "Armour put on faster than a hand can, right after a piece broke."},
+                    new String[]{"Steal", "Taking a chest empty faster or more evenly than clicking can (chest stealer)."},
+                    new String[]{"Move", "Moving items while walking (inventory move)."},
+                    new String[]{"Sprint", "Moving items while sprinting."},
+                    new String[]{"Action", "Fighting, building or using things with the inventory open."},
+                    new String[]{"ClickSpeed", "Far too many inventory clicks at once."}),
+            "place", List.<String[]>of(new String[]{"AnchorAura", "Respawn anchors placed, charged and set off faster than a hand can."},
+                    new String[]{"BedAura", "Beds placed and set off in the same instant, again and again."},
+                    new String[]{"Surround", "Blocks put on all sides of the own feet at once (surround)."},
+                    new String[]{"Air", "Placing against air."},
+                    new String[]{"Multi", "Two placements in one instant."},
+                    new String[]{"FastUse", "Placing faster than a held button repeats."},
+                    new String[]{"WhileBreaking", "Placing while breaking a block."}),
+            "interact", List.<String[]>of(new String[]{"Freecam", "Using a block far away while the body looks somewhere else (freecam)."},
+                    new String[]{"Reach", "Using a block that is too far away."},
+                    new String[]{"Raycast", "Using a block the crosshair is not on."},
+                    new String[]{"Scaffold", "Placing under the own feet without looking there."},
+                    new String[]{"AutoCrystal", "Placing crystals without looking."}),
+            "multiaura", List.<String[]>of(new String[]{"AutoClicker", "Clicking faster than a hand can, for a long time."},
+                    new String[]{"Triggerbot", "Hitting the instant the crosshair reaches a player, again and again."},
+                    new String[]{"Targets", "Hitting several players at the same moment."}),
+            "hitbox", List.<String[]>of(new String[]{"BowAimbot", "The bow follows a moving player perfectly while drawing (bow aimbot)."}),
+            "groundspoof", List.<String[]>of(new String[]{"NoFall", "No fall damage."}, new String[]{"Criticals", "Fake critical hits."},
+                    new String[]{"AntiHunger", "Lying about the ground to save hunger."}));
+
+    /** Every kind of flag of a check: the explained ones first, then the others it has raised on this server. */
+    private List<String[]> types(String check) {
+        List<String[]> out = new ArrayList<>(KNOWN_TYPES.getOrDefault(check, List.of()));
+        java.util.Set<String> listed = new java.util.HashSet<>();
+        for (String[] t : out) listed.add(t[0]);
+        java.util.Set<String> seen = new java.util.TreeSet<>(plugin.seenTypes(check));
+        seen.addAll(cfg().getStringList("checks." + check + ".off-types"));
+        for (String t : seen) if (listed.add(t)) out.add(new String[]{t, "Raised by this check on this server."});
+        return out;
+    }
+
+    private void openParts(Player p, Category c, Entry check, int page) {
+        String path = "checks." + check.key() + ".off-types";
+        List<String[]> all = types(check.key());
+        Menu m = new Menu(6, "§8" + check.name() + ": parts");
+        int from = page * 18;
+        for (int i = 0; i < 18 && from + i < all.size(); i++) {
+            String[] t = all.get(from + i);
+            int slot = (i / 9) * 18 + i % 9;
+            m.set(slot, text(Material.PAPER, "§f" + t[0], t[1]));
+            boolean on = !cfg().getStringList(path).contains(t[0]);
+            power(m, slot + 9, t[0], on, value -> {
+                java.util.List<String> off = new ArrayList<>(cfg().getStringList(path));
+                off.remove(t[0]);
+                if (!value) off.add(t[0]);
+                cfg().set(path, off.isEmpty() ? null : off);
+                apply(p, check.name() + " / " + t[0] + (value ? ": §aon" : ": §coff"));
+                openParts(p, c, check, page);
+            });
+        }
+        if (all.isEmpty()) m.set(13, Menu.item(Material.BARRIER, "§7Nothing to switch yet", "§7The kinds of flags show up here", "§7once this check has raised them."));
+        back(m, 45, () -> openCheck(p, c, check));
+        if (page > 0) m.set(48, Menu.item(Material.ARROW, "§fPrevious page"), e -> openParts(p, c, check, page - 1));
+        if (from + 18 < all.size()) m.set(50, Menu.item(Material.ARROW, "§fNext page"), e -> openParts(p, c, check, page + 1));
+        m.open(p);
+    }
+
+    private void openHidden(Player p) {
+        Menu m = new Menu(4, "§8Hidden from cheats");
+        Runnable again = () -> openHidden(p);
+        toggle(m, 10, p, "hiding.fake-seed", true, Material.WHEAT_SEEDS, "Fake seed", "The client gets a fake world seed: seed crackers start from nothing.", again);
+        toggle(m, 11, p, "hiding.underground.enabled", true, Material.DEEPSLATE, "Underground", "Caves, bases and ores far under a player are sent as solid stone: freecam and x-ray show nothing.", again);
+        toggle(m, 12, p, "hiding.ores.enabled", true, Material.DIAMOND_ORE, "Hidden ores", "Ores that touch no air are sent as stone (anti x-ray). Off by itself when Paper's anti-xray is on.", again);
+        toggle(m, 14, p, "hiding.players.behind-walls", true, Material.SPYGLASS, "Players behind walls", "Players nobody could see are not sent: ESP, tracers and nametags through walls show nobody.", again);
+        toggle(m, 15, p, "hiding.players.health", true, Material.GOLDEN_APPLE, "Health of others", "Other players always look full on health: health tags read nothing.", again);
+        toggle(m, 16, p, "hiding.players.gear", true, Material.DIAMOND_CHESTPLATE, "Gear of others", "No durability, enchantment names or stack counts of other players' items.", again);
+        back(m, 27, () -> openMain(p));
         m.open(p);
     }
 
@@ -447,11 +531,15 @@ public final class SettingsMenus {
     }
 
     private void toggle(Menu m, int slot, Player p, String key, boolean def, Material icon, String name, String what) {
+        toggle(m, slot, p, key, def, icon, name, what, () -> openGeneral(p));
+    }
+
+    private void toggle(Menu m, int slot, Player p, String key, boolean def, Material icon, String name, String what, Runnable reopen) {
         m.set(slot, text(icon, "§f" + name, what));
         power(m, slot + 9, name, cfg().getBoolean(key, def), value -> {
             cfg().set(key, value);
             apply(p, name + (value ? ": §aon" : ": §coff"));
-            openGeneral(p);
+            reopen.run();
         });
     }
 

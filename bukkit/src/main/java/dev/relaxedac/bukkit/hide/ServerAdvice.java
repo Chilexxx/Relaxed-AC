@@ -19,15 +19,15 @@ public final class ServerAdvice {
             File root = Bukkit.getWorldContainer();
             YamlConfiguration paper = YamlConfiguration.loadConfiguration(new File(root, "config/paper-world-defaults.yml"));
             YamlConfiguration spigot = YamlConfiguration.loadConfiguration(new File(root, "spigot.yml"));
-            if (paper.contains("anticheat") && !paper.getBoolean("anticheat.anti-xray.enabled", false)) {
-                plugin.getLogger().warning("Paper's anti-xray is off: ores can be seen through walls with x-ray. Turn it on in "
-                        + "config/paper-world-defaults.yml (anticheat.anti-xray.enabled: true, engine-mode: 2) and restart.");
+            boolean ownOres = plugin.getConfig().getBoolean("hiding.ores.enabled", true);
+            if (!ownOres && paper.contains("anticheat") && !paper.getBoolean("anticheat.anti-xray.enabled", false)) {
+                plugin.getLogger().warning("Anti x-ray is off: ores can be seen through walls with x-ray. Turn on hiding.ores in "
+                        + "config.yml, or Paper's own in config/paper-world-defaults.yml (anticheat.anti-xray.enabled: true).");
             }
             YamlConfiguration global = YamlConfiguration.loadConfiguration(new File(root, "config/paper-global.yml"));
-            if (global.contains("anticheat.obfuscation.items") && !global.getBoolean("anticheat.obfuscation.items.enable-item-obfuscation", false)) {
-                plugin.getLogger().warning("Paper's item obfuscation is off: health-tag and armour mods read the durability, enchantments "
-                        + "and stack counts of other players' gear. Turn it on in config/paper-global.yml "
-                        + "(anticheat.obfuscation.items.enable-item-obfuscation: true) and restart.");
+            if (!plugin.getConfig().getBoolean("hiding.players.gear", true)) {
+                plugin.getLogger().warning("hiding.players.gear is off: health-tag and armour mods read the durability, enchantments "
+                        + "and stack counts of other players' gear.");
             }
             boolean randomFeatures = paper.getBoolean("feature-seeds.generate-random-seeds-for-all", false);
             boolean defaultSalts = spigot.getInt("world-settings.default.seed-village", 10387312) == 10387312;

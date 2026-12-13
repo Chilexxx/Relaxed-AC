@@ -70,7 +70,10 @@ public final class Concealer implements Listener {
     private static final int GROUND_RANK = 8;
     private static volatile boolean[] solid;
     private volatile int belowGround = 8, nearChunks = 2;
-    private volatile boolean esp = true, health = true;
+    private volatile boolean esp = true, health = true, gear = true, ores = true;
+    /** Worlds where Paper's own anti-xray is on: ours stays out of its way there. */
+    private final java.util.Map<String, Boolean> paperXray = new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile boolean[] open;
     private final EspCuller culler;
     /** Entity ids of the players online (health is spoofed for players only). */
     private final Set<Integer> playerIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -132,6 +135,9 @@ public final class Concealer implements Listener {
         nearChunks = Math.max(1, c.getInt("hiding.underground.near-chunks", 2));
         esp = c.getBoolean("hiding.players.behind-walls", true);
         health = c.getBoolean("hiding.players.health", true);
+        gear = c.getBoolean("hiding.players.gear", true);
+        ores = c.getBoolean("hiding.ores.enabled", true) && HEIGHTMAPS != null;
+        paperXray.clear();
         worlds = new HashSet<>(c.getStringList("hiding.underground.worlds"));
     }
 
@@ -153,8 +159,9 @@ public final class Concealer implements Listener {
     /** {@code ahead}: how far down the player will be soon (falling), so the real chunks are there in time. */
     private int decide(RacPlayer rp, Location at, double ahead) {
         // spectators see everything: they fly through the ground anyway
-        boolean active = hidesIn(at.getWorld()) && rp.bukkit.getGameMode() != org.bukkit.GameMode.SPECTATOR
-                && !rp.bukkit.hasPermission("relaxedac.see-underground");
+        boolean sees = rp.bukkit.getGameMode() == org.bukkit.GameMode.SPECTATOR || rp.bukkit.hasPermission("relaxedac.see-underground");
+        rp.oresActive = ores && !sees && at.getWorld() != null && !paperXray(at.getWorld());
+        boolean active = hidesIn(at.getWorld()) && !sees;
         rp.concealActive = active;
         if (!active) return OFF;
         double y = at.getY(), yf = y + ahead;
@@ -167,6 +174,25 @@ public final class Concealer implements Listener {
         else if (line(y - 8) > now && clock - rp.concealShownAt >= 30) next = line(y - 8);
         else next = now;
         return next <= at.getWorld().getMinHeight() ? OFF : next;
+    }
+
+    /** Whether Paper's anti-xray is switched on for this world (paper-world-defaults.yml or the world's own file). */
+    private boolean paperXray(World w) {
+        return paperXray.computeIfAbsent(w.getName(), n -> {
+            try {
+                java.io.File defaults = new java.io.File(Bukkit.getWorldContainer(), "config/paper-world-defaults.yml");
+                if (!defaults.isFile()) return false;
+                boolean on = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(defaults).getBoolean("anticheat.anti-xray.enabled", false);
+                java.io.File own = new java.io.File(w.getWorldFolder(), "paper-world.yml");
+                if (own.isFile()) {
+                    org.bukkit.configuration.file.YamlConfiguration y = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(own);
+                    if (y.contains("anticheat.anti-xray.enabled")) on = y.getBoolean("anticheat.anti-xray.enabled");
+                }
+                return on;
+            } catch (Throwable t) {
+                return false;
+            }
+        });
     }
 
     /** The line for a player at {@code y}: the section border at least 12 blocks under the feet. */
@@ -358,17 +384,21 @@ public final class Concealer implements Listener {
         if (pk instanceof ClientboundRespawnPacket || pk instanceof ClientboundLoginPacket) {
             rp.chunkGround.clear(); // another level: none of its chunks are the client's yet
             rp.sentLimit.clear();
+            rp.oreChunks.clear();
             rp.culled.clear();
         } else if (pk instanceof net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket f) {
             long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(f.pos().x(), f.pos().z());
             rp.chunkGround.remove(key);
             rp.sentLimit.remove(key);
+            rp.oreChunks.remove(key);
             return pk;
         }
         // anti-ESP: a player this one cannot see is not spawned for it (EspCuller sends it once it can)
         if (pk instanceof ClientboundAddEntityPacket ae && !rp.culled.isEmpty() && rp.culled.contains(ae.getId())) return null;
         if (health && pk instanceof net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket d && d.id() != rp.entityId()
                 && playerIds.contains(d.id())) return spoofHealth(d);
+        if (gear && pk instanceof net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket eq && eq.getEntity() != rp.entityId()
+                && playerIds.contains(eq.getEntity())) return spoofGear(eq);
         if (fakeSeed) {
             if (pk instanceof ClientboundLoginPacket l) {
                 return new ClientboundLoginPacket(l.playerId(), l.hardcore(), l.levels(), l.maxPlayers(), l.chunkRadius(),
@@ -377,14 +407,28 @@ public final class Concealer implements Listener {
             }
             if (pk instanceof ClientboundRespawnPacket r) return new ClientboundRespawnPacket(fake(r.commonPlayerSpawnInfo()), r.dataToKeep());
         }
+        // own anti x-ray: an ore next to a block that opens up is sent as it is
+        if (rp.oresActive && !rp.oreChunks.isEmpty()) {
+            List<Packet<?>> reveal = null;
+            if (pk instanceof ClientboundBlockUpdatePacket bu) {
+                reveal = new ArrayList<>(0);
+                OreHider.changed(rp, bu.getPos().getX(), bu.getPos().getY(), bu.getPos().getZ(), bu.getBlockState(), reveal);
+            } else if (pk instanceof ClientboundSectionBlocksUpdatePacket s) {
+                List<Packet<?>> r = reveal = new ArrayList<>(0);
+                s.runUpdates((pos, state) -> OreHider.changed(rp, pos.getX(), pos.getY(), pos.getZ(), state, r));
+            }
+            if (reveal != null && !reveal.isEmpty()) rp.sendAfter(reveal);
+        }
         if (!underground || !rp.concealActive) {
-            if (pk instanceof ClientboundLevelChunkWithLightPacket c) // the client has the real chunk now
+            if (pk instanceof ClientboundLevelChunkWithLightPacket c) { // the client has the real chunk now
                 rp.sentLimit.put(dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(c.getX(), c.getZ()), OFF);
+                return ores(rp, c);
+            }
             if (pk instanceof ClientboundRemoveEntitiesPacket re && !rp.hiddenEntities.isEmpty()) re.getEntityIds().forEach(rp.hiddenEntities::remove);
             return pk;
         }
         // every check goes by the line the client got for that chunk
-        if (pk instanceof ClientboundLevelChunkWithLightPacket c) return chunk(rp, c);
+        if (pk instanceof ClientboundLevelChunkWithLightPacket c) return ores(rp, chunk(rp, c));
         if (pk instanceof ClientboundLightUpdatePacket lu) return light(rp, lu, sentAt(rp, lu.getX() << 4, lu.getZ() << 4));
         if (pk instanceof ClientboundBlockUpdatePacket bu) return bu.getPos().getY() < sentAt(rp, bu.getPos().getX(), bu.getPos().getZ()) ? null : pk;
         if (pk instanceof ClientboundSectionBlocksUpdatePacket s) {
@@ -442,6 +486,52 @@ public final class Concealer implements Listener {
         return changed ? new net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket(d.id(), out) : d;
     }
 
+    /**
+     * Other players' gear as the client gets it: what it looks like, nothing more. No durability (elytra keep
+     * theirs: a broken one is drawn closed), enchantments only as the glint, one of each stack (totems, pearls,
+     * gapples), no names, lore or contents. Armour and health mods then read nothing useful.
+     */
+    private static Packet<?> spoofGear(net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket eq) {
+        List<com.mojang.datafixers.util.Pair<net.minecraft.world.entity.EquipmentSlot, net.minecraft.world.item.ItemStack>> out = new ArrayList<>();
+        boolean changed = false;
+        for (var pair : eq.getSlots()) {
+            net.minecraft.world.item.ItemStack st = pair.getSecond();
+            net.minecraft.world.item.ItemStack o = st.isEmpty() ? st : plain(st);
+            changed |= o != st;
+            out.add(com.mojang.datafixers.util.Pair.of(pair.getFirst(), o));
+        }
+        return changed ? new net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket(eq.getEntity(), out) : eq;
+    }
+
+    private static net.minecraft.world.item.ItemStack plain(net.minecraft.world.item.ItemStack st) {
+        net.minecraft.world.item.ItemStack o = st.copy();
+        boolean changed = false;
+        if (o.getCount() > 1) {
+            o.setCount(1);
+            changed = true;
+        }
+        if (!o.is(net.minecraft.world.item.Items.ELYTRA) && o.has(net.minecraft.core.component.DataComponents.DAMAGE)) {
+            o.remove(net.minecraft.core.component.DataComponents.DAMAGE);
+            changed = true;
+        }
+        if (o.isEnchanted()) {
+            o.remove(net.minecraft.core.component.DataComponents.ENCHANTMENTS);
+            o.set(net.minecraft.core.component.DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+            changed = true;
+        }
+        for (var type : new net.minecraft.core.component.DataComponentType<?>[]{net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                net.minecraft.core.component.DataComponents.LORE, net.minecraft.core.component.DataComponents.CONTAINER,
+                net.minecraft.core.component.DataComponents.BUNDLE_CONTENTS, net.minecraft.core.component.DataComponents.WRITABLE_BOOK_CONTENT,
+                net.minecraft.core.component.DataComponents.WRITTEN_BOOK_CONTENT, net.minecraft.core.component.DataComponents.STORED_ENCHANTMENTS,
+                net.minecraft.core.component.DataComponents.POTION_CONTENTS}) {
+            if (o.has(type) && type != net.minecraft.core.component.DataComponents.POTION_CONTENTS) {
+                o.remove(type);
+                changed = true;
+            }
+        }
+        return changed ? o : st;
+    }
+
     private CommonPlayerSpawnInfo fake(CommonPlayerSpawnInfo i) {
         long s = i.seed() ^ seedSalt;
         s = (s ^ (s >>> 33)) * 0xff51afd7ed558ccdL;
@@ -493,6 +583,47 @@ public final class Concealer implements Listener {
         return tops[GROUND_RANK - 1];
     }
 
+    /** For each block state id: whether the eye sees through it (air, water, glass, leaves, slabs...). */
+    static boolean[] openBlocks() {
+        boolean[] o = open;
+        if (o == null) {
+            boolean[] s = opaque();
+            o = new boolean[s.length];
+            for (int i = 0; i < s.length; i++) o[i] = !s[i];
+            open = o;
+        }
+        return o;
+    }
+
+    /** The chunk with its buried ores sent as stone (own anti x-ray), and the ores it uncovers next to it sent. */
+    private Packet<?> ores(RacPlayer rp, ClientboundLevelChunkWithLightPacket c) throws ReflectiveOperationException {
+        long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(c.getX(), c.getZ());
+        if (!rp.oresActive) {
+            rp.oreChunks.remove(key);
+            return c;
+        }
+        ClientboundLevelChunkPacketData data = c.getChunkData();
+        FriendlyByteBuf rb = data.getReadBuffer();
+        int off = rb.arrayOffset() + rb.readerIndex();
+        List<Packet<?>> reveal = new ArrayList<>(0);
+        byte[] sections = OreHider.hide(rp, c.getX(), c.getZ(), rb.array(), off, off + rb.readableBytes(), rp.replica().minY(), rp.replica().sectionCount(), reveal);
+        if (!reveal.isEmpty()) rp.sendAfter(reveal);
+        if (sections == null) return c;
+        RegistryFriendlyByteBuf b = new RegistryFriendlyByteBuf(Unpooled.buffer(sections.length + 2048), registries());
+        try {
+            b.writeInt(c.getX());
+            b.writeInt(c.getZ());
+            HEIGHTMAPS.encode(b, data.getHeightmaps());
+            b.writeVarInt(sections.length);
+            b.writeBytes(sections);
+            BLOCK_ENTITIES.encode(b, BLOCK_ENTITY_LIST.get(data));
+            writeLight(b, c.getLightData(), 0);
+            return ClientboundLevelChunkWithLightPacket.STREAM_CODEC.decode(b);
+        } finally {
+            b.release();
+        }
+    }
+
     private static boolean[] opaque() {
         boolean[] o = solid;
         if (o == null) {
@@ -513,7 +644,7 @@ public final class Concealer implements Listener {
         return limit <= minY ? 0 : Math.min(rp.replica().sectionCount(), (limit - minY) >> 4);
     }
 
-    private Packet<?> chunk(RacPlayer rp, ClientboundLevelChunkWithLightPacket c) throws ReflectiveOperationException {
+    private ClientboundLevelChunkWithLightPacket chunk(RacPlayer rp, ClientboundLevelChunkWithLightPacket c) throws ReflectiveOperationException {
         ClientboundLevelChunkPacketData data = c.getChunkData();
         FriendlyByteBuf rb = data.getReadBuffer();
         int off = rb.arrayOffset() + rb.readerIndex();

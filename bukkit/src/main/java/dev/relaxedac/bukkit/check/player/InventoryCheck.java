@@ -123,6 +123,58 @@ public final class InventoryCheck extends Check {
     /** Server-side view of the player inventory's crafting grid / cursor (container 0). */
     public void onServerSlot(int container, int slot, boolean empty) {
         if (container == 0 && slot >= 1 && slot <= 4) craftGrid[slot] = !empty;
+        // a totem used up or a piece of armour broken: the slot is empty from this tick on, for the client too
+        if (container == 0 && empty && (slot >= 5 && slot <= 8 || slot == 45)) {
+            int i = slot == 45 ? 4 : slot - 5;
+            emptiedAt[i] = player.clientTicks();
+            trace("server emptied slot " + slot);
+            // the refill can reach us before the client's answer to the slot change does
+            int dt = player.clientTicks() - filledAt[i];
+            if (dt >= 0 && dt <= 2) reaction(i, filledTotem[i], -dt);
+        }
+    }
+
+    /** Client tick at which the client learned that armour slot 5-8 (index 0-3) or the offhand (4) went empty. */
+    private final int[] emptiedAt = {Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2};
+    private final int[] filledAt = {Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2};
+    private final boolean[] filledTotem = new boolean[5];
+    private long lastTotemReaction = Long.MIN_VALUE, lastArmorReaction = Long.MIN_VALUE;
+
+    /**
+     * AutoTotem / AutoArmor: the slot was refilled within 2 ticks (about 100 ms) of the client learning it went
+     * empty. A person first has to see it, open the inventory, find the item and click: never under 150 ms, even
+     * with the inventory already open and the mouse on the totem. Once can be a click that happened to be under
+     * way; the second time within 10 minutes is flagged.
+     */
+    private void refilled(ServerboundContainerClickPacket click) {
+        for (var e : click.changedSlots().int2ObjectEntrySet()) {
+            int slot = e.getIntKey();
+            int i = slot == 45 ? 4 : slot >= 5 && slot <= 8 ? slot - 5 : -1;
+            if (i < 0 || !(e.getValue() instanceof HashedStack.ActualItem item)) continue;
+            boolean totem = i == 4 && item.item().value() == net.minecraft.world.item.Items.TOTEM_OF_UNDYING;
+            if (i == 4 && !totem) continue;
+            int dt = player.clientTicks() - emptiedAt[i];
+            if (dt > 2 || dt < 0) {
+                filledAt[i] = player.clientTicks();
+                filledTotem[i] = totem;
+                continue;
+            }
+            reaction(i, totem, dt);
+        }
+    }
+
+    private void reaction(int i, boolean totem, int dt) {
+        emptiedAt[i] = filledAt[i] = Integer.MIN_VALUE / 2;
+        int slot = i == 4 ? 45 : i + 5;
+        {
+            long now = System.nanoTime();
+            long last = totem ? lastTotemReaction : lastArmorReaction;
+            if (totem) lastTotemReaction = now;
+            else lastArmorReaction = now;
+            String what = (totem ? "totem into the offhand " : "armour into slot " + slot + " ") + Math.max(0, dt) + " ticks after it went empty";
+            trace("refill: " + what);
+            if (last != Long.MIN_VALUE && now - last < 600_000_000_000L) violation(totem ? "AutoTotem" : "AutoArmor", what);
+        }
     }
 
     public void onServerCursor(boolean empty) { cursor = !empty; }
@@ -183,6 +235,7 @@ public final class InventoryCheck extends Check {
             });
         }
         cursor = click.carriedItem() != HashedStack.EMPTY;
+        if (id == 0) refilled(click);
         if (click.containerInput() == ContainerInput.QUICK_MOVE && player.strictMovement()) quickMoved(click);
         if (clicksThisTick > config().num("max-clicks-per-tick", 12)) {
             violation("ClickSpeed", clicksThisTick + " inventory clicks in one tick");
@@ -204,6 +257,8 @@ public final class InventoryCheck extends Check {
                 break;
             }
         }
+        // timed before "nothing moved": a stealer that does not predict its clicks sends no changed slots at all
+        evenSteal(click.containerId(), click.slotNum());
         if (item == null) return; // nothing moved
         // the clicks a frozen client queued reach us after a silence as long as the freeze
         if (quickSlots.isEmpty()) sweepAfterStall = player.timer().millisSinceTick() >= 300;
@@ -223,6 +278,53 @@ public final class InventoryCheck extends Check {
         boolean again = lastSweepNanos != Long.MIN_VALUE && now - lastSweepNanos < 300_000_000_000L;
         lastSweepNanos = now;
         if (again && !sweepFlagged) violation("Steal", "shift-clicked slots with " + quickItems.size() + " different items in one tick");
+    }
+
+    private int stealContainer = -1, stealLastTick, stealSpacing, stealRun, stealSlot, inOrder, rowJumps;
+
+    /**
+     * A stealer with a delay: one stack per click at exactly the same number of ticks apart, over and over. A hand
+     * moving the mouse from slot to slot (or swiping with a mouse mod) never keeps the same 50 ms grid for long:
+     * some gaps come out a tick longer or shorter. 16 in a row 1 tick apart, or 20 in a row 2-3 ticks apart.
+     */
+    private void evenSteal(int container, int slot) {
+        if (container == 0) return;
+        int t = player.clientTicks();
+        if (container != stealContainer) {
+            stealContainer = container;
+            stealRun = 1;
+            stealSpacing = 0;
+            stealLastTick = t;
+            stealSlot = slot;
+            inOrder = rowJumps = 0;
+            return;
+        }
+        int gap = t - stealLastTick;
+        // Slot after slot in order, from the end of one row of nine straight to the start of the next, never more
+        // than two ticks apart. A mouse going from the right end of a row to the left of the next one passes over
+        // the slots of that row first (a swipe takes them right to left), and a person clicking needs longer than
+        // 100 ms per stack. Moves within the same tick (shift-double-click gathers) neither count nor break it.
+        if (slot > stealSlot && gap <= 2) {
+            if (gap >= 1) inOrder++;
+            if (stealSlot % 9 >= 6 && slot % 9 <= 2 && slot / 9 == stealSlot / 9 + 1) rowJumps++;
+            if (inOrder >= 16 && rowJumps >= 2) {
+                violation("Steal", inOrder + " stacks shift-clicked out slot after slot, row after row, at most 2 ticks apart");
+                inOrder = -1000; // once per chest
+            }
+        } else {
+            inOrder = rowJumps = 0;
+        }
+        trace("steal order: slot " + slot + " after " + stealSlot + ", gap " + gap + ", in order " + inOrder + ", row jumps " + rowJumps);
+        stealSlot = slot;
+        if (gap == 0) return; // same tick: the one-tick sweep check above
+        stealLastTick = t;
+        if (gap == stealSpacing && gap <= 3) stealRun++;
+        else {
+            stealSpacing = gap;
+            stealRun = 2;
+        }
+        int need = stealSpacing == 1 ? 16 : 20;
+        if (stealRun == need) violation("Steal", stealRun + " stacks shift-clicked out exactly " + stealSpacing + " tick(s) apart");
     }
 
     private void validateClick(ServerboundContainerClickPacket c) {

@@ -344,6 +344,9 @@ public final class RacPlayer {
     public int concealShownAt = Integer.MIN_VALUE / 2;
     /** Hiding applies to this player in its current world (no permission, a hidden world). */
     public volatile boolean concealActive;
+    /** Whether buried ores are hidden from this player (own anti x-ray), and what its client has of each chunk. */
+    public volatile boolean oresActive;
+    public final java.util.concurrent.ConcurrentHashMap<Long, dev.relaxedac.bukkit.hide.OreHider.Sent> oreChunks = new java.util.concurrent.ConcurrentHashMap<>();
     /** The chunk the hiding was last worked out around. */
     public volatile int concealCx, concealCz;
     /** Other players not sent to this one: it cannot see them (anti-ESP). */
@@ -1366,6 +1369,16 @@ public final class RacPlayer {
         if (c != null) c.channel().writeAndFlush(packet);
     }
 
+    /** Sends these after the packet being written now (called from inside the outbound filter). */
+    public void sendAfter(java.util.List<Packet<?>> packets) {
+        ChannelHandlerContext c = ctx;
+        if (c == null || packets.isEmpty()) return;
+        c.channel().eventLoop().execute(() -> {
+            for (Packet<?> p : packets) c.channel().write(p);
+            c.channel().flush();
+        });
+    }
+
     /** Puts blocks back to what the server has and acknowledges the action, undoing a client prediction. */
     public void resyncBlocks(int sequence, BlockPos... positions) {
         ChannelHandlerContext c = ctx;
@@ -1658,6 +1671,9 @@ public final class RacPlayer {
             else if (slot == 40) useHandSent(ctx, 9, spi.contents());
             if (slot >= 0 && slot <= 8) handSent(ctx, slot, spi.contents());
             else if (slot == 40) handSent(ctx, 9, spi.contents());
+            // offhand and armour in container numbers (36 boots .. 39 helmet = slots 8 .. 5)
+            int menu = slot == 40 ? 45 : slot >= 36 && slot <= 39 ? 44 - slot : -1;
+            if (menu >= 0 && spi.contents().isEmpty()) latency.onAnswer(post(ctx), () -> checks.inventory.onServerSlot(0, menu, true));
             return;
         }
         if (pk instanceof ClientboundContainerSetContentPacket sc) {

@@ -11,7 +11,7 @@ public interface BlockProbe {
     int classify(int x, int y, int z);
 
     /**
-     * Id of the biome at the position, or -1 if unknown/unsupported. Alternatives in another biome than the
+     * Id of the biome at the position (or of a group of biomes that generate ores alike), or -1 if unknown. Alternatives in another one than the
      * real dig are not comparable (badlands gold, mountain emeralds), so the x-ray test rejects them.
      */
     default int biome(int x, int y, int z) {

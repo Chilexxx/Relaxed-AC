@@ -117,7 +117,11 @@ hiding:
     behind-walls: true     # a player that cannot be seen (solid blocks in the way) is not sent: ESP, tracers
                            # and nametags through walls show nobody. Never within 4 blocks, nor glowing ones
     health: true           # other players' health is always sent as full and absorption as 0 (health tags)
-                           # armour durability and stack counts: Paper's item obfuscation (paper-global.yml)
+    gear: true             # other players' items without durability, enchantment names, stack counts, names
+                           # or contents (armour and health-tag mods read nothing); works without Paper
+  ores:
+    enabled: true          # ores that touch no air, water or glass are sent as stone; the real ore once a
+                           # block next to it opens up. Stays off in worlds where Paper's anti-xray is on
 
 bedrock:
   strictness: normal       # off = never checked, careful = wider limits and later alerts, normal, strict = alerts at once

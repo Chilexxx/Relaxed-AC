@@ -20,7 +20,7 @@ import java.util.UUID;
  */
 public final class PlayerProfile {
     static final int MAGIC = 0x52435831; // "RCX1"
-    static final int VERSION = 1;
+    static final int VERSION = 2;
     private static final int ACTIVITY_LONGS = 4;
 
     final UUID player;
@@ -43,6 +43,8 @@ public final class PlayerProfile {
     /** e-CUSUM log-wealth (ln), floored at 0. */
     double xrayWealth;
     int xrayValuableVeins;
+    /** Blind veins of any ore, each counted by its worth against a valuable one (at most 1). */
+    double xrayValueVeins;
     int xrayVisibleValuable;
     long xrayBlindBlocks;
     int xraySignificantSessions;
@@ -163,6 +165,7 @@ public final class PlayerProfile {
         p.xrayTrials = xrayTrials;
         p.xrayWealth = xrayWealth;
         p.xrayValuableVeins = xrayValuableVeins;
+        p.xrayValueVeins = xrayValueVeins;
         p.xrayVisibleValuable = xrayVisibleValuable;
         p.xrayBlindBlocks = xrayBlindBlocks;
         p.xraySignificantSessions = xraySignificantSessions;
@@ -187,6 +190,7 @@ public final class PlayerProfile {
         xrayFisherSum = 0;
         xrayWealth = 0;
         xrayValuableVeins = 0;
+        xrayValueVeins = 0;
         xraySignificantSessions = 0;
         xrayMinP = 1;
         Arrays.fill(vl, 0);
@@ -248,6 +252,7 @@ public final class PlayerProfile {
             for (long b : activityBits) out.writeLong(b);
             out.writeDouble(externalSuspicion);
             out.writeDouble(externalCombatScore);
+            out.writeDouble(xrayValueVeins);
             out.flush();
             return bos.toByteArray();
         } catch (IOException e) {
@@ -259,7 +264,7 @@ public final class PlayerProfile {
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
         if (in.readInt() != MAGIC) throw new IOException("not a Cortex profile");
         int version = in.readInt();
-        if (version != VERSION) throw new IOException("unsupported Cortex profile version " + version);
+        if (version != VERSION && version != 1) throw new IOException("unsupported Cortex profile version " + version);
         PlayerProfile p = new PlayerProfile(new UUID(in.readLong(), in.readLong()));
         p.createdMillis = in.readLong();
         p.updatedMillis = in.readLong();
@@ -315,6 +320,7 @@ public final class PlayerProfile {
         for (int i = 0; i < ACTIVITY_LONGS; i++) p.activityBits[i] = in.readLong();
         p.externalSuspicion = Math.min(1, finite(in.readDouble(), 0));
         p.externalCombatScore = finite(in.readDouble(), 0);
+        p.xrayValueVeins = version >= 2 ? Math.max(0, finite(in.readDouble(), 0)) : p.xrayValuableVeins;
         return p;
     }
 

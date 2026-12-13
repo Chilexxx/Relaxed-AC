@@ -35,6 +35,11 @@ public final class RacConfig {
             return o instanceof Number n ? n.doubleValue() : def;
         }
 
+        /** True when this one kind of flag is switched off ({@code off-types} in the check's section). */
+        public boolean typeOff(String type) {
+            return extra.get("off-types") instanceof List<?> l && l.contains(type);
+        }
+
         public boolean bool(String key, boolean def) {
             Object o = extra.get(key);
             return o instanceof Boolean b ? b : def;

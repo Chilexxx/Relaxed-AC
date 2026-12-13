@@ -47,7 +47,10 @@ public final class CombatChecks {
         multiAura = m.add(new SimpleCheck(p, "multiaura", "combat"));
         noSwing = m.add(new SimpleCheck(p, "noswing", "combat"));
         badAttack = m.add(new SimpleCheck(p, "badattack", "combat"));
+        aim = new AimTiming(p, multiAura, hitbox);
     }
+
+    private final AimTiming aim;
 
     public long lastAttackMillis() { return lastAttackMillis; }
 
@@ -96,8 +99,14 @@ public final class CombatChecks {
             return false;
         }
         if (p.bedrock() && p.traced()) p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-rate] %s t=%d ms=%.1f", p.name, p.clientTicks(), System.nanoTime() / 1.0E6));
-        if (p.bedrock() && clickRate.hitAt(System.nanoTime() / 1.0E6)) {
-            multiAura.flag("AutoClicker", 1.0, "Bedrock: one hit on nearly every tick, never two (20 a second)");
+        // one hit on nearly every tick for 200 hits: a hand never holds one pace that long (Java and Bedrock)
+        boolean steadyClicks = clickRate.hitAt(System.nanoTime() / 1.0E6);
+        if (clickRate.blockDone && p.traced()) {
+            clickRate.blockDone = false;
+            p.plugin().getLogger().info(String.format(Locale.ROOT, "[trace-rate] %s 40 hits at %.2f ms apart", p.name, clickRate.lastPace));
+        }
+        if (steadyClicks) {
+            multiAura.flag("AutoClicker", 1.0, (p.bedrock() ? "Bedrock: " : "") + "one hit on nearly every tick, never two (20 a second), for 200 hits");
             auraUntil = p.clientTicks() + 40;
         }
         if (p.bedrock()) {
@@ -163,6 +172,7 @@ public final class CombatChecks {
         if (!eyeKnown) return;
         for (int i = 0; i < t.attacked.size(); i++) verify(t.attacked.getInt(i), "attack", true);
         if (t.interacted >= 0) verify(t.interacted, "interact", false);
+        aim.afterTick(eyeX, eyeY, eyeZ, t.attacked);
     }
 
     /**

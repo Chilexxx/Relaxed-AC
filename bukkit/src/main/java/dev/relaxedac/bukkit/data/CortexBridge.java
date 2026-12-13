@@ -323,6 +323,8 @@ public final class CortexBridge {
             }
         }
         XrayTrialPlan plan = pc.pollXrayPlan(System.nanoTime());
+        String note = pc.drainXrayNote();
+        if (note != null && p.traced()) p.plugin().getLogger().info("[trace-xray] " + p.name + " " + note);
         if (plan != null) {
             if (p.traced()) p.plugin().getLogger().info("[trace-xray] " + p.name + " mining session closed: replaying it");
             p.plugin().xray().fill(p, plan);
@@ -330,7 +332,9 @@ public final class CortexBridge {
     }
 
     public void evaluate(XrayTrialPlan plan) {
-        if (on()) pc.evaluateXray(plan);
+        if (!on()) return;
+        var r = pc.evaluateXray(plan);
+        if (p.traced() && r != null) p.plugin().getLogger().info("[trace-xray] " + p.name + " " + r.details());
     }
 
     // ------------------------------------------------------------------------------------------

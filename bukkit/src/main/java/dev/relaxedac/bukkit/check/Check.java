@@ -73,8 +73,9 @@ public abstract class Check {
 
     /** Whether a flag of this type may be raised for this player (Bedrock players: only sound types). */
     protected boolean typeApplies(String type) {
-        if (!player.bedrock()) return true;
         RacConfig.CheckConfig c = config();
+        if (c.typeOff(type)) return false; // switched off on its own (settings menu): neither flags nor stops
+        if (!player.bedrock()) return true;
         if (c.bedrock() != RacConfig.BedrockPolicy.LENIENT) return true;
         java.util.List<String> types = c.strings("bedrock-types", bedrockTypes());
         return types == null || types.contains(type);
@@ -90,6 +91,7 @@ public abstract class Check {
     }
 
     public boolean flag(String type, double amount, String details) {
+        player.plugin().seenType(name, type); // listed in the settings menu from now on
         // a check that is switched off (or off for Bedrock, or bypassed by permission) neither flags nor acts
         if (!active() || allowed(type) || !typeApplies(type)) return false;
         RacConfig.CheckConfig c = config();

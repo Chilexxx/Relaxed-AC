@@ -66,8 +66,8 @@ public final class CortexConfig implements Cloneable {
     public int xrayAlternatives = 199;
     /** Fewer valid alternatives than this → session inconclusive (no evidence either way). */
     public int xrayMinAlternatives = 49;
-    /** Candidates generated = alternatives × oversample (some get rejected for air/fluid). */
-    public double xrayOversample = 1.4;
+    /** Candidates generated = alternatives × oversample: deep digs moved sideways often meet caves, so most get rejected. */
+    public double xrayOversample = 4.0;
     public int xrayMinRadius = 24;
     public int xrayMaxRadius = 96;
     public int xrayMaxPlanPositions = 400_000;
@@ -82,6 +82,14 @@ public final class CortexConfig implements Cloneable {
     public int xrayMaskRadius = 2;
     /** Alternatives may be at most this much more open (air/fluid in the shell) than the real path. */
     public double xrayOpenTolerance = 0.10;
+    /**
+     * Share of an alternative's dig path that may hit something other than natural stone/ore (a cave, water,
+     * dirt) before the alternative is dropped. Those blocks count as open space for the open-space test. At 0 a
+     * long shaft down from the surface crosses some cave in nearly every alternative and no session is judged.
+     */
+    public double xrayPathTolerance = 0.05;
+    /** Only the lowest this many layers of a session's dig are tested (0 = the whole dig). */
+    public int xrayPathBand = 24;
     public int xrayMaxPendingPlans = 4;
     /** Fisher combined p-value needed to flag. */
     public double xrayFlagP = 1e-6;
@@ -90,7 +98,7 @@ public final class CortexConfig implements Cloneable {
     public int xrayMinSessions = 3;
     /** Sessions with p &le; 0.01 needed. */
     public int xrayMinSignificantSessions = 2;
-    /** Blind valuable veins (weight &ge; {@link #xrayValuableWeight}) needed across all sessions. */
+    /** Blind veins needed across all sessions, each ore counted by its worth against {@link #xrayValuableWeight} (20 iron veins = 4 diamond veins). */
     public int xrayMinValuableVeins = 4;
     public double xrayValuableWeight = 0.25;
     public double xrayWeightCoal = 0.01;

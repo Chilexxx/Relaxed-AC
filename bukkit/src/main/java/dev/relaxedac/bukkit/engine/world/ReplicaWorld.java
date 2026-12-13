@@ -83,6 +83,7 @@ public final class ReplicaWorld implements BlockView {
         pending.clear();
         inflight.clear();
         unstableCount = 0;
+        swaps.clear();
         this.minSectionY = minY >> 4;
         this.sectionCount = Math.max(1, height >> 4);
         allocate(storageRadius(viewDistance));
@@ -149,6 +150,10 @@ public final class ReplicaWorld implements BlockView {
             int idx = slot(cx, cz);
             if (ringKey[idx] == key) col = ring[idx];
         }
+        if (col != null && !swaps.isEmpty()) {
+            Swap s = swaps.get(key);
+            if (s != null) col = s.old;
+        }
         cacheKey = key;
         cacheCol = col;
         cacheValid = true;
@@ -194,6 +199,61 @@ public final class ReplicaWorld implements BlockView {
         cacheValid = false;
     }
 
+    /** Columns sent again while the client still has the earlier copy (what it has, until it answers). */
+    private final java.util.HashMap<Long, Swap> swaps = new java.util.HashMap<>();
+    private int swapGen;
+
+    private static final class Swap {
+        final Section[] old;
+        int gen;
+
+        Swap(Section[] old, int gen) {
+            this.old = old;
+            this.gen = gen;
+        }
+    }
+
+    /**
+     * A chunk packet was sent. For a column the client already has (a chunk sent again, e.g. when the
+     * underground is shown or hidden), the client keeps its copy until it reads the packet: the replica keeps
+     * it too. Returns a token for {@link #swapped} once the client has answered a ping sent after it, or 0
+     * when the column was new (taken at once, as before).
+     */
+    public int resendColumn(int cx, int cz, Section[] sections) {
+        Section[] cur = forgetToken(cx, cz);
+        putColumn(cx, cz, sections);
+        if (cur == null) return 0;
+        int g = ++swapGen;
+        if (g == 0) g = ++swapGen;
+        long key = chunkKey(cx, cz);
+        Swap s = swaps.get(key);
+        if (s == null) swaps.put(key, new Swap(cur, g));
+        else s.gen = g; // sent again before the client had the last one: it still has the oldest
+        cacheValid = false;
+        return g;
+    }
+
+    /** The client has the column sent with token {@code gen} (or a later one already answered). */
+    public void swapped(int cx, int cz, int gen) {
+        long key = chunkKey(cx, cz);
+        Swap s = swaps.get(key);
+        if (s != null && s.gen == gen) {
+            swaps.remove(key);
+            cacheValid = false;
+        }
+    }
+
+    /** A column sent again that the client may not have yet, in the block area given: its ground is unsure. */
+    public boolean swapPendingNear(double minX, double minZ, double maxX, double maxZ) {
+        if (swaps.isEmpty()) return false;
+        for (int cx = (int) Math.floor(minX) >> 4; cx <= (int) Math.floor(maxX) >> 4; cx++) {
+            for (int cz = (int) Math.floor(minZ) >> 4; cz <= (int) Math.floor(maxZ) >> 4; cz++) {
+                if (swaps.containsKey(chunkKey(cx, cz))) return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * A forget-chunk packet was sent. The client only drops the chunk when it is within its view range at that
      * moment and still the one in its slot: returns what it will drop (null: nothing), to hand to
@@ -210,6 +270,7 @@ public final class ReplicaWorld implements BlockView {
         if (token == null) return;
         int idx = slot(cx, cz);
         if (ring[idx] != token) return;
+        swaps.remove(chunkKey(cx, cz));
         ring[idx] = null;
         chunkCount--;
         cacheValid = false;

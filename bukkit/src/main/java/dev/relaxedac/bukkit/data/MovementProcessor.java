@@ -580,6 +580,9 @@ public final class MovementProcessor {
         // the client carries is unknown: the estimate from positions is only approximate (spectator fly speed
         // is changed client-side with the scroll wheel). These ticks are not judged; solve the velocity from
         // the movement so the first judged tick starts from the client's real state.
+        // A chunk sent again around the player (the underground shown or hidden) that the client may already
+        // have read: until it answers, the ground under it may be either copy. Not judged, like a teleport.
+        if (p.replica().swapPendingNear(lastX - 2, lastZ - 2, lastX + 2, lastZ + 2)) graceTicks = Math.max(graceTicks, 1);
         if (graceTicks > 0) best = solved(best, d, base, env, envMaybe, uncertain);
 
         // Nothing explains the movement with the reported keys: brute-force the inputs (rare for legit

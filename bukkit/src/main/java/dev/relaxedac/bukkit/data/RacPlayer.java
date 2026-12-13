@@ -338,6 +338,10 @@ public final class RacPlayer {
     public ReplicaWorld replica() { return world; }
     /** Chunks sent with their underground hidden (trace only). */
     public int hiddenChunks;
+    /** Height at the last hiding check (NaN: none yet / teleported), for the fall speed. */
+    public double concealY = Double.NaN;
+    /** Concealer clock when the underground was last shown to this player. */
+    public int concealShownAt = Integer.MIN_VALUE / 2;
     public int heldSlot() { return heldSlot; }
     public int ping() { return (int) latency.rttMillis(); }
     public boolean tickEndMode() { return tickEndMode; }
@@ -1388,7 +1392,9 @@ public final class RacPlayer {
             FriendlyByteBuf buf = chunk.getChunkData().getReadBuffer();
             int off = buf.arrayOffset() + buf.readerIndex();
             Section[] sections = ChunkParser.parse(buf.array(), off, off + buf.readableBytes(), world.sectionCount(), plugin.sectionCache());
-            world.putColumn(chunk.getX(), chunk.getZ(), sections);
+            int cx = chunk.getX(), cz = chunk.getZ();
+            int gen = world.resendColumn(cx, cz, sections);
+            if (gen != 0) latency.onAnswer(post(ctx), () -> world.swapped(cx, cz, gen));
             return;
         }
         if (pk instanceof ClientboundForgetLevelChunkPacket forget) {

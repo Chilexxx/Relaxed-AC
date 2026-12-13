@@ -128,16 +128,25 @@ public final class Concealer implements Listener {
 
     /** The height under which this player should see nothing at {@code at}, or {@link #OFF}. */
     private int decide(RacPlayer rp, Location at) {
+        return decide(rp, at, 0);
+    }
+
+    /** {@code ahead}: how far down the player will be soon (falling), so the real chunks are there in time. */
+    private int decide(RacPlayer rp, Location at, double ahead) {
         if (!hidesIn(at.getWorld()) || rp.bukkit.hasPermission("relaxedac.see-underground")) return OFF;
         double y = at.getY();
         int now = rp.hideBelow;
         // a gap of 16 between showing and hiding again: walking up and down a hill does not resend everything
-        if (now != OFF) return y < now + revealWithin ? OFF : now;
+        if (now != OFF) return y + ahead < now + revealWithin ? OFF : now;
+        // not hidden again within 3 s of being shown: diving and pulling up again and again would make the
+        // server send every chunk around twice each time
+        if (clock - rp.concealShownAt < 30) return OFF;
         return y > belowY + revealWithin + 16 ? belowY : OFF;
     }
 
     /** Every other tick: players who went down (or came back up) get their chunks sent again. */
     public void tick() {
+        clock++;
         for (RacPlayer rp : plugin.players()) {
             Player b = rp.bukkit;
             if (!b.isOnline()) continue;
@@ -147,14 +156,22 @@ public final class Concealer implements Listener {
             } catch (Throwable t) {
                 continue;
             }
-            int next = decide(rp, at);
+            // falling: look half a second ahead (terminal speed is ~4 blocks a tick; the chunks take a moment)
+            double y = at.getY(), prev = rp.concealY;
+            rp.concealY = y;
+            double ahead = Double.isNaN(prev) ? 0 : Math.min(0, (y - prev) * 5);
+            int next = decide(rp, at, ahead);
             if (next != rp.hideBelow) change(rp, next);
         }
     }
 
+    /** Counts {@link #tick} calls (every 2 server ticks). */
+    private volatile int clock;
+
     private void change(RacPlayer rp, int next) {
         int old = rp.hideBelow;
         rp.hideBelow = next;
+        if (next == OFF) rp.concealShownAt = clock;
         plugin.scheduler().runAtEntity(rp.bukkit, () -> resend(rp, old, next, null));
     }
 
@@ -163,9 +180,11 @@ public final class Concealer implements Listener {
         RacPlayer rp = plugin.player(e.getPlayer().getUniqueId());
         if (rp == null || e.getTo() == null) return;
         int old = rp.hideBelow;
+        rp.concealY = Double.NaN; // a teleport is no fall
         rp.hideBelow = OFF; // decided fresh for the destination, without the gap
         int next = decide(rp, e.getTo());
         rp.hideBelow = next;
+        if (next == OFF && old != OFF) rp.concealShownAt = clock;
         Location to = e.getTo().clone();
         if (next != old) plugin.scheduler().runAtEntity(e.getPlayer(), () -> resend(rp, old, next, to));
     }
@@ -197,9 +216,13 @@ public final class Concealer implements Listener {
         World w = b.getWorld();
         int r = Math.min(w.getViewDistance(), Math.max(2, b.getClientViewDistance())) + 1;
         int cx = at.getBlockX() >> 4, cz = at.getBlockZ() >> 4;
-        for (int x = cx - r; x <= cx + r; x++) {
-            for (int z = cz - r; z <= cz + r; z++) {
-                if (w.isChunkLoaded(x, z)) w.refreshChunk(x, z);
+        // nearest first, ring by ring: the ground under the player arrives before the far chunks
+        for (int d = 0; d <= r; d++) {
+            for (int x = cx - d; x <= cx + d; x++) {
+                for (int z = cz - d; z <= cz + d; z++) {
+                    if (Math.max(Math.abs(x - cx), Math.abs(z - cz)) != d) continue;
+                    if (w.isChunkLoaded(x, z)) w.refreshChunk(x, z);
+                }
             }
         }
         // Entities down there: hide and show them again so the server sends them anew, through the filter

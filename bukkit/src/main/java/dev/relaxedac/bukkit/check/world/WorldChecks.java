@@ -521,7 +521,7 @@ public final class WorldChecks {
         }
         if (p.clientTicks() < scaffoldUntil && hit.getDirection().getStepY() == 0 && interact.stopsBedrock("Scaffold")) {
             // still judged, so that it stays stopped for as long as the scaffold runs
-            targets.add(new Target("scaffold", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, true));
+            targets.add(new Target(stopWhat, pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, true));
             return cancelPlace(use);
         }
         p.cortex().onUseClick();
@@ -554,7 +554,7 @@ public final class WorldChecks {
         }
         if (!p.bedrock() && p.clientTicks() < scaffoldUntil) {
             // still judged, so that it stays stopped for as long as the scaffold runs
-            targets.add(new Target("scaffold", pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
+            targets.add(new Target(stopWhat, pos.getX(), pos.getY(), pos.getZ(), hit.getDirection(), hit.getLocation(), true, unknown));
             return cancelPlace(use);
         }
         noteOwnChange(pos.getX(), pos.getY(), pos.getZ());
@@ -783,6 +783,8 @@ public final class WorldChecks {
 
     public final BedrockAim bedrockAim = new BedrockAim();
     private int scaffoldUntil;
+    // what the placing that got stopped was (scaffold, place, crystal): the clicks refused after it keep that name
+    private String stopWhat = "scaffold";
 
     private void bedrockAim(Target tg, Vec3 look, float pitch) {
         if (tg.location == null || tg.unstable && !tg.place || env().instabuild && !tg.place) return;
@@ -802,6 +804,7 @@ public final class WorldChecks {
         double angle = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, best))));
         if (bedrockAim.side(off, angle, ahead && underFeet, p.clientTicks())) {
             scaffoldUntil = p.clientTicks() + 60;
+            stopWhat = "scaffold";
             interact.flag("Scaffold", 1.0, angle > 60 ? String.format(Locale.ROOT, "Bedrock: keeps placing blocks it does not look at (%.0f degrees away)", angle)
                     : String.format(Locale.ROOT, "Bedrock: keeps placing blocks %.2f blocks beside the crosshair", off));
         }
@@ -949,7 +952,10 @@ public final class WorldChecks {
         boolean stop = interact.buffered(1.0, p.strictMovement() ? 1.0 : 2.5, type, 1.0,
                 tg.what + " " + tg.x + "," + tg.y + "," + tg.z + ": " + mismatch);
         // the click was judged after it went through: the next blocks are not placed, for as long as it goes on
-        if (stop && tg.place && !type.equals("Reach")) scaffoldUntil = p.clientTicks() + 40;
+        if (stop && tg.place && !type.equals("Reach")) {
+            scaffoldUntil = p.clientTicks() + 40;
+            stopWhat = tg.what;
+        }
         if (!pointOnly) p.cortex().onHiddenInteraction(tg.x, tg.y, tg.z);
     }
 

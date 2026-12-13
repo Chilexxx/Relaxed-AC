@@ -24,6 +24,9 @@ permissions:
   relaxedac.bypass:
     description: Never checked. Per check relaxedac.bypass.<check>; per behaviour relaxedac.allow.<behaviour> (see config.yml)
     default: false
+  relaxedac.see-underground:
+    description: The underground is never hidden from this player (not even ops have it unless given)
+    default: false
   relaxedac.allow.movement:
     description: Allowed every movement behaviour (fly, speed, step, noslow, knockback, nofall, timer, vehicle, edgejump)
     default: false

@@ -853,6 +853,15 @@ public final class WorldChecks {
             String far = String.format(Locale.ROOT, "%s %d,%d,%d: %.2f blocks away (max %.2f)", tg.what, tg.x, tg.y, tg.z, nearest, blockRange);
             trace(tg, "mismatch: " + far);
             if (p.bedrock()) return;
+            // Out of reach AND the body is not even looking at it: the click came from a camera somewhere else
+            // (freecam digging or opening chests while the player stays put). A reach cheat aims at its target.
+            double dx = tg.x + 0.5 - eyeX, dy = tg.y + 0.5 - eyes[0], dz = tg.z + 0.5 - eyeZ;
+            double cos = (dx * look.x + dy * look.y + dz * look.z) / Math.max(1.0E-6, Math.sqrt(dx * dx + dy * dy + dz * dz));
+            double away = Math.toDegrees(Math.acos(McMath.clamp(cos, -1.0, 1.0)));
+            if (away > 30.0) {
+                interact.flag("Freecam", 1.0, String.format(Locale.ROOT, "%s while the body looks %.0f° away from it", far, away));
+                return;
+            }
             interact.flag("Reach", 1.0, far);
             return;
         }

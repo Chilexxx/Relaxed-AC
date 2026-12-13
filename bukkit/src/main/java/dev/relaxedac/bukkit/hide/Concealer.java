@@ -56,12 +56,20 @@ import java.util.Set;
  * <li><b>Underground:</b> while a player is well above {@code below-y}, every section under it is sent as solid
  * deepslate: no caves, ores, bases or chests, no light, and no entities there. Freecam, x-ray and ESP then have
  * nothing to show. Once the player itself goes down, the real chunks are sent again.</li>
+ * <li><b>Under the ground:</b> while a player stands on the surface, each chunk is also hidden from
+ * {@code below-ground} blocks under its own ground (in whole sections of 16): the caves between y 0 and the
+ * surface too. Ravines and cave mouths stay, as a chunk's ground is its lowest open columns. Inside a cave or a
+ * hole the player is back to the {@code below-y} line.</li>
  * </ul>
  * Runs on the Netty threads; every packet is rebuilt, never changed in place (one packet object can be shared by
  * several players).
  */
 public final class Concealer implements Listener {
     public static final int OFF = Integer.MIN_VALUE;
+    /** Columns of a chunk that may lie lower than its ground (a dug shaft): the 8th lowest counts. */
+    private static final int GROUND_RANK = 8;
+    private static volatile boolean[] solid;
+    private volatile int belowGround = 8, nearChunks = 2;
 
     private final RelaxedAC plugin;
     private final long seedSalt = new SecureRandom().nextLong();
@@ -113,6 +121,8 @@ public final class Concealer implements Listener {
         underground = c.getBoolean("hiding.underground.enabled", true) && HEIGHTMAPS != null;
         belowY = Math.floorDiv(c.getInt("hiding.underground.below-y", 0), 16) * 16; // whole sections only
         revealWithin = Math.max(8, c.getInt("hiding.underground.reveal-within", 16));
+        belowGround = Math.max(0, c.getInt("hiding.underground.below-ground", 8)); // 0: off
+        nearChunks = Math.max(1, c.getInt("hiding.underground.near-chunks", 2));
         worlds = new HashSet<>(c.getStringList("hiding.underground.worlds"));
     }
 
@@ -133,15 +143,52 @@ public final class Concealer implements Listener {
 
     /** {@code ahead}: how far down the player will be soon (falling), so the real chunks are there in time. */
     private int decide(RacPlayer rp, Location at, double ahead) {
-        if (!hidesIn(at.getWorld()) || rp.bukkit.hasPermission("relaxedac.see-underground")) return OFF;
-        double y = at.getY();
+        boolean active = hidesIn(at.getWorld()) && !rp.bukkit.hasPermission("relaxedac.see-underground");
+        rp.concealActive = active;
+        if (!active) return OFF;
+        double y = at.getY(), yf = y + ahead;
         int now = rp.hideBelow;
-        // a gap of 16 between showing and hiding again: walking up and down a hill does not resend everything
-        if (now != OFF) return y + ahead < now + revealWithin ? OFF : now;
-        // not hidden again within 3 s of being shown: diving and pulling up again and again would make the
-        // server send every chunk around twice each time
-        if (clock - rp.concealShownAt < 30) return OFF;
-        return y > belowY + revealWithin + 16 ? belowY : OFF;
+        int next;
+        if (now == OFF) next = clock - rp.concealShownAt < 30 ? OFF : line(y);
+        else if (yf < now + 8) next = line(yf); // within 8 blocks of the line: show more at once
+        // Coming up: hidden more only 8 blocks above where it was shown (walking a slope resends nothing), and
+        // not within 3 s of showing more (diving and pulling up again and again would resend everything twice).
+        else if (line(y - 8) > now && clock - rp.concealShownAt >= 30) next = line(y - 8);
+        else next = now;
+        return next <= at.getWorld().getMinHeight() ? OFF : next;
+    }
+
+    /** The line for a player at {@code y}: the section border at least 12 blocks under the feet. */
+    private int line(double y) {
+        return Math.min(floor16(y - 12), belowGround == 0 ? belowY : Integer.MAX_VALUE);
+    }
+
+    private static int floor16(double y) {
+        return Math.floorDiv((int) Math.floor(y), 16) * 16;
+    }
+
+    /** How hidden a state is: higher lines hide more. */
+    private static boolean lessHidden(int next, int old) {
+        return old != OFF && (next == OFF || next < old);
+    }
+
+    /** The line chunk {@code key} is hidden under in state {@code state} (OFF: nothing): never above its ground. */
+    private int limitFor(RacPlayer rp, int state, long key) {
+        if (state == OFF) return OFF;
+        if (belowGround == 0) return state;
+        Integer g = rp.chunkGround.get(key);
+        int ground = g == null ? belowY : floor16(g - belowGround);
+        // Further than near-chunks away the line does not follow the player down: a cave or a mine shows its
+        // real blocks only around the player, freecam a few chunks away finds rock.
+        int dx = Math.abs((int) key - rp.concealCx), dz = Math.abs((int) (key >> 32) - rp.concealCz);
+        return Math.max(dx, dz) > nearChunks ? ground : Math.min(state, ground);
+    }
+
+    /** What the client got for the chunk at block x/z (unknown: the line the current state gives). */
+    private int sentAt(RacPlayer rp, int x, int z) {
+        long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(x >> 4, z >> 4);
+        Integer l = rp.sentLimit.get(key);
+        return l != null ? l : limitFor(rp, rp.hideBelow, key);
     }
 
     /** Every other tick: players who went down (or came back up) get their chunks sent again. */
@@ -160,9 +207,20 @@ public final class Concealer implements Listener {
             double y = at.getY(), prev = rp.concealY;
             rp.concealY = y;
             double ahead = Double.isNaN(prev) ? 0 : Math.min(0, (y - prev) * 5);
+            int cx = at.getBlockX() >> 4, cz = at.getBlockZ() >> 4;
+            boolean moved = cx != rp.concealCx || cz != rp.concealCz;
+            rp.concealCx = cx;
+            rp.concealCz = cz;
             int next = decide(rp, at, ahead);
             if (next != rp.hideBelow) change(rp, next);
+            // another chunk: the ring of near chunks moved along (only chunks whose line changes are sent again)
+            else if (moved && next != OFF && belowGround > 0) plugin.scheduler().runAtEntity(b, () -> resend(rp, next, next, null));
         }
+    }
+
+    private static void at(RacPlayer rp, Location l) {
+        rp.concealCx = l.getBlockX() >> 4;
+        rp.concealCz = l.getBlockZ() >> 4;
     }
 
     /** Counts {@link #tick} calls (every 2 server ticks). */
@@ -171,7 +229,7 @@ public final class Concealer implements Listener {
     private void change(RacPlayer rp, int next) {
         int old = rp.hideBelow;
         rp.hideBelow = next;
-        if (next == OFF) rp.concealShownAt = clock;
+        if (lessHidden(next, old)) rp.concealShownAt = clock;
         plugin.scheduler().runAtEntity(rp.bukkit, () -> resend(rp, old, next, null));
     }
 
@@ -181,10 +239,11 @@ public final class Concealer implements Listener {
         if (rp == null || e.getTo() == null) return;
         int old = rp.hideBelow;
         rp.concealY = Double.NaN; // a teleport is no fall
+        at(rp, e.getTo());
         rp.hideBelow = OFF; // decided fresh for the destination, without the gap
         int next = decide(rp, e.getTo());
         rp.hideBelow = next;
-        if (next == OFF && old != OFF) rp.concealShownAt = clock;
+        if (lessHidden(next, old)) rp.concealShownAt = clock;
         Location to = e.getTo().clone();
         if (next != old) plugin.scheduler().runAtEntity(e.getPlayer(), () -> resend(rp, old, next, to));
     }
@@ -194,6 +253,7 @@ public final class Concealer implements Listener {
         RacPlayer rp = plugin.player(e.getPlayer().getUniqueId());
         if (rp == null) return;
         rp.hideBelow = OFF;
+        at(rp, e.getRespawnLocation());
         rp.hideBelow = decide(rp, e.getRespawnLocation());
     }
 
@@ -202,6 +262,7 @@ public final class Concealer implements Listener {
         RacPlayer rp = plugin.player(e.getPlayer().getUniqueId());
         if (rp == null) return;
         // the chunks around the player are sent in the ticks after this
+        at(rp, e.getPlayer().getLocation());
         rp.hideBelow = decide(rp, e.getPlayer().getLocation());
     }
 
@@ -211,27 +272,32 @@ public final class Concealer implements Listener {
         Player b = rp.bukkit;
         if (!b.isOnline() || rp.hideBelow != next) return; // changed again meanwhile: that change resends
         Location at = to != null && to.getWorld() == b.getWorld() ? to : b.getLocation(); // a teleport may not be done yet
-        if (rp.traced()) plugin.getLogger().info("[trace-hide] " + rp.name + " at y " + (int) at.getY() + ": "
-                + (next == OFF ? "real underground sent" : "everything under y " + next + " hidden") + ", " + rp.hiddenChunks + " chunks were hidden so far");
+        if (rp.traced() && old != next) plugin.getLogger().info("[trace-hide] " + rp.name + " at y " + (int) at.getY() + ": "
+                + (next == OFF ? "real underground sent" : "hidden under y " + next + " (and " + belowGround + " under each chunk's ground)") + ", " + rp.hiddenChunks + " chunks were hidden so far");
         World w = b.getWorld();
         int r = Math.min(w.getViewDistance(), Math.max(2, b.getClientViewDistance())) + 1;
         int cx = at.getBlockX() >> 4, cz = at.getBlockZ() >> 4;
-        // nearest first, ring by ring: the ground under the player arrives before the far chunks
+        // nearest first, ring by ring: the ground under the player arrives before the far chunks. Only chunks
+        // whose line changes (the client keeps the rest; the filter goes by what each chunk got).
         for (int d = 0; d <= r; d++) {
             for (int x = cx - d; x <= cx + d; x++) {
                 for (int z = cz - d; z <= cz + d; z++) {
                     if (Math.max(Math.abs(x - cx), Math.abs(z - cz)) != d) continue;
+                    long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(x, z);
+                    Integer sent = rp.sentLimit.get(key);
+                    if (sent != null && sent == limitFor(rp, next, key)) continue;
                     if (w.isChunkLoaded(x, z)) w.refreshChunk(x, z);
                 }
             }
         }
         // Entities down there: hide and show them again so the server sends them anew, through the filter
         // (dropped while hidden, delivered once the player is down there).
-        int limit = Math.max(old == OFF ? Integer.MIN_VALUE : old, next == OFF ? Integer.MIN_VALUE : next);
-        if (limit == Integer.MIN_VALUE || plugin.scheduler().isFolia()) return;
+        if (plugin.scheduler().isFolia()) return;
         double range = r * 16.0;
         for (Entity e : w.getNearbyEntities(at, range, 512, range)) {
             if (e == b) continue;
+            long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(e.getLocation().getBlockX() >> 4, e.getLocation().getBlockZ() >> 4);
+            int limit = Math.max(limitFor(rp, old, key), limitFor(rp, next, key));
             if (e.getLocation().getY() >= limit && !rp.hiddenEntities.contains(e.getEntityId())) continue;
             b.hideEntity(plugin, e);
             b.showEntity(plugin, e);
@@ -265,6 +331,15 @@ public final class Concealer implements Listener {
     }
 
     private Packet<?> one(RacPlayer rp, Packet<?> pk) throws ReflectiveOperationException {
+        if (pk instanceof ClientboundRespawnPacket || pk instanceof ClientboundLoginPacket) {
+            rp.chunkGround.clear(); // another level: none of its chunks are the client's yet
+            rp.sentLimit.clear();
+        } else if (pk instanceof net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket f) {
+            long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(f.pos().x(), f.pos().z());
+            rp.chunkGround.remove(key);
+            rp.sentLimit.remove(key);
+            return pk;
+        }
         if (fakeSeed) {
             if (pk instanceof ClientboundLoginPacket l) {
                 return new ClientboundLoginPacket(l.playerId(), l.hardcore(), l.levels(), l.maxPlayers(), l.chunkRadius(),
@@ -273,22 +348,27 @@ public final class Concealer implements Listener {
             }
             if (pk instanceof ClientboundRespawnPacket r) return new ClientboundRespawnPacket(fake(r.commonPlayerSpawnInfo()), r.dataToKeep());
         }
-        int limit = rp.hideBelow;
-        if (limit == OFF) {
+        if (!underground || !rp.concealActive) {
             if (pk instanceof ClientboundRemoveEntitiesPacket re && !rp.hiddenEntities.isEmpty()) re.getEntityIds().forEach(rp.hiddenEntities::remove);
             return pk;
         }
-        if (pk instanceof ClientboundLevelChunkWithLightPacket c) return chunk(rp, c, limit);
-        if (pk instanceof ClientboundLightUpdatePacket lu) return light(rp, lu, limit);
-        if (pk instanceof ClientboundBlockUpdatePacket bu) return bu.getPos().getY() < limit ? null : pk;
+        // every check goes by the line the client got for that chunk
+        if (pk instanceof ClientboundLevelChunkWithLightPacket c) return chunk(rp, c);
+        if (pk instanceof ClientboundLightUpdatePacket lu) return light(rp, lu, sentAt(rp, lu.getX() << 4, lu.getZ() << 4));
+        if (pk instanceof ClientboundBlockUpdatePacket bu) return bu.getPos().getY() < sentAt(rp, bu.getPos().getX(), bu.getPos().getZ()) ? null : pk;
         if (pk instanceof ClientboundSectionBlocksUpdatePacket s) {
             boolean[] below = {false};
-            s.runUpdates((pos, state) -> below[0] |= pos.getY() < limit);
+            s.runUpdates((pos, state) -> below[0] |= pos.getY() < sentAt(rp, pos.getX(), pos.getZ()));
             return below[0] ? null : pk; // one section: all of it is either above or below
         }
-        if (pk instanceof ClientboundBlockEntityDataPacket be) return be.getPos().getY() < limit ? null : pk;
-        if (pk instanceof ClientboundBlockDestructionPacket bd) return bd.getPos().getY() < limit ? null : pk;
-        if (pk instanceof ClientboundAddEntityPacket ae && ae.getY() < limit && ae.getId() != rp.entityId()) {
+        if (pk instanceof ClientboundBlockEntityDataPacket be) return be.getPos().getY() < sentAt(rp, be.getPos().getX(), be.getPos().getZ()) ? null : pk;
+        if (pk instanceof ClientboundBlockDestructionPacket bd) return bd.getPos().getY() < sentAt(rp, bd.getPos().getX(), bd.getPos().getZ()) ? null : pk;
+        // sounds, chest lids and note blocks, block break effects: they give a cave or a base away as well
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundBlockEventPacket ev) return ev.getPos().getY() < sentAt(rp, ev.getPos().getX(), ev.getPos().getZ()) ? null : pk;
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundLevelEventPacket le) return !le.isGlobalEvent() && le.getPos().getY() < sentAt(rp, le.getPos().getX(), le.getPos().getZ()) ? null : pk;
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket so) return so.getY() < sentAt(rp, (int) Math.floor(so.getX()), (int) Math.floor(so.getZ())) ? null : pk;
+        if (pk instanceof ClientboundAddEntityPacket ae && ae.getY() < sentAt(rp, (int) Math.floor(ae.getX()), (int) Math.floor(ae.getZ()))
+                && ae.getId() != rp.entityId()) {
             rp.hiddenEntities.add(ae.getId());
             return null;
         }
@@ -313,18 +393,74 @@ public final class Concealer implements Listener {
         return r;
     }
 
+    /**
+     * The chunk's ground: per column the top of its highest block that hides what is behind it (water, leaves,
+     * glass and grass do not), then the {@value #GROUND_RANK}th lowest column, so a few dug shafts or wells do
+     * not pull it down while a ravine or a cave mouth (more columns) does. Null when the data does not parse.
+     */
+    private static Integer ground(byte[] buf, int off, int end, int sectionCount, int minY) {
+        boolean[] opaque = opaque();
+        dev.relaxedac.bukkit.engine.world.Section[] secs;
+        try {
+            secs = ChunkParser.parse(buf, off, end, sectionCount, null);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        int[] tops = new int[256];
+        for (int col = 0; col < 256; col++) {
+            int x = col & 15, z = col >> 4, top = minY;
+            find:
+            for (int si = secs.length - 1; si >= 0; si--) {
+                dev.relaxedac.bukkit.engine.world.Section s = secs[si];
+                if (s == null) continue;
+                for (int y = 15; y >= 0; y--) {
+                    int id = s.get(x, y, z);
+                    if (id >= 0 && id < opaque.length && opaque[id]) {
+                        top = minY + si * 16 + y + 1;
+                        break find;
+                    }
+                }
+            }
+            tops[col] = top;
+        }
+        java.util.Arrays.sort(tops);
+        return tops[GROUND_RANK - 1];
+    }
+
+    private static boolean[] opaque() {
+        boolean[] o = solid;
+        if (o == null) {
+            int n = Block.BLOCK_STATE_REGISTRY.size();
+            o = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                net.minecraft.world.level.block.state.BlockState st = Block.BLOCK_STATE_REGISTRY.byId(i);
+                o[i] = st != null && st.canOcclude();
+            }
+            solid = o;
+        }
+        return o;
+    }
+
     /** Sections fully below {@code limit} in the player's current level (0 when none). */
     private static int hiddenSections(RacPlayer rp, int limit) {
         int minY = rp.replica().minY();
         return limit <= minY ? 0 : Math.min(rp.replica().sectionCount(), (limit - minY) >> 4);
     }
 
-    private Packet<?> chunk(RacPlayer rp, ClientboundLevelChunkWithLightPacket c, int limit) throws ReflectiveOperationException {
-        int hidden = hiddenSections(rp, limit);
-        if (hidden == 0) return c;
+    private Packet<?> chunk(RacPlayer rp, ClientboundLevelChunkWithLightPacket c) throws ReflectiveOperationException {
         ClientboundLevelChunkPacketData data = c.getChunkData();
         FriendlyByteBuf rb = data.getReadBuffer();
         int off = rb.arrayOffset() + rb.readerIndex();
+        long key = dev.relaxedac.bukkit.engine.world.ReplicaWorld.chunkKey(c.getX(), c.getZ());
+        if (belowGround > 0 && rp.hideBelow != OFF) {
+            Integer g = ground(rb.array(), off, off + rb.readableBytes(), rp.replica().sectionCount(), rp.replica().minY());
+            if (g != null) rp.chunkGround.put(key, g);
+        }
+        int limit = limitFor(rp, rp.hideBelow, key);
+        rp.sentLimit.put(key, limit);
+        if (limit == OFF) return c;
+        int hidden = hiddenSections(rp, limit);
+        if (hidden == 0) return c;
         byte[] sections = ChunkParser.fillLowest(rb.array(), off, off + rb.readableBytes(), rp.replica().sectionCount(), hidden, FILL);
         if (sections == null) return c;
         List<Object> kept = new ArrayList<>();
@@ -346,6 +482,7 @@ public final class Concealer implements Listener {
     }
 
     private Packet<?> light(RacPlayer rp, ClientboundLightUpdatePacket lu, int limit) {
+        if (limit == OFF) return lu;
         int hidden = hiddenSections(rp, limit);
         if (hidden == 0) return lu;
         FriendlyByteBuf b = new FriendlyByteBuf(Unpooled.buffer(4096));

@@ -342,6 +342,13 @@ public final class RacPlayer {
     public double concealY = Double.NaN;
     /** Concealer clock when the underground was last shown to this player. */
     public int concealShownAt = Integer.MIN_VALUE / 2;
+    /** Hiding applies to this player in its current world (no permission, a hidden world). */
+    public volatile boolean concealActive;
+    /** The chunk the hiding was last worked out around. */
+    public volatile int concealCx, concealCz;
+    /** Per chunk sent to this player: its ground height (from the real blocks) and the hiding line it got. */
+    public final java.util.Map<Long, Integer> chunkGround = new java.util.concurrent.ConcurrentHashMap<>();
+    public final java.util.Map<Long, Integer> sentLimit = new java.util.concurrent.ConcurrentHashMap<>();
     public int heldSlot() { return heldSlot; }
     public int ping() { return (int) latency.rttMillis(); }
     public boolean tickEndMode() { return tickEndMode; }

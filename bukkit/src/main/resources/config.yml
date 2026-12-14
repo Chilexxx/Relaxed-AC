@@ -137,6 +137,8 @@ hiding:
   ores:
     enabled: true          # ores that touch no air, water or glass are sent as stone; the real ore once a
                            # block next to it opens up. Stays off in worlds where Paper's anti-xray is on
+    cave-walls: true       # ores on cave walls too, until the player could see them: within 8 blocks, or a
+                           # clear line of sight within 48 (x-ray shows nothing it could not see anyway)
 
 bedrock:
   strictness: normal       # off = never checked, careful = wider limits and later alerts, normal, strict = alerts at once

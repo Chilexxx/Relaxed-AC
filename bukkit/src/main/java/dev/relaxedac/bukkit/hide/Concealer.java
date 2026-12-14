@@ -137,6 +137,7 @@ public final class Concealer implements Listener {
         health = c.getBoolean("hiding.players.health", true);
         gear = c.getBoolean("hiding.players.gear", true);
         ores = c.getBoolean("hiding.ores.enabled", true) && HEIGHTMAPS != null;
+        OreHider.caveWalls = c.getBoolean("hiding.ores.cave-walls", true);
         paperXray.clear();
         worlds = new HashSet<>(c.getStringList("hiding.underground.worlds"));
     }
@@ -256,6 +257,14 @@ public final class Concealer implements Listener {
             rp.concealCx = cx;
             rp.concealCz = cz;
             int next = decide(rp, at, ahead);
+            // ores on cave walls the player now sees (every 8 ticks, on its own network thread)
+            if (clock % 4 == 0 && rp.oresActive && !rp.oreChunks.isEmpty()) {
+                double ex = at.getX(), ey = at.getY() + (b.isSneaking() ? 1.27 : 1.62), ez = at.getZ();
+                rp.execute(() -> {
+                    List<Packet<?>> seen = OreHider.sightPass(rp, ex, ey, ez);
+                    if (!seen.isEmpty()) rp.sendAfter(seen);
+                });
+            }
             if (next != rp.hideBelow) change(rp, next);
             // another chunk: the ring of near chunks moved along (only chunks whose line changes are sent again)
             else if (moved && next != OFF && belowGround > 0) plugin.scheduler().runAtEntity(b, () -> resend(rp, next, next, null));

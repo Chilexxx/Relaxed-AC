@@ -19,19 +19,29 @@ import java.util.List;
 /**
  * Anti x-ray of our own, for servers without Paper's: an ore that touches no air, water, glass or any other block
  * the eye sees through is sent as the stone around it. Once a block next to it opens up (mined, exploded, a door
- * opened, a neighbouring chunk with a cave arrives), the real ore is sent. What the client gets per chunk is kept
- * per player: the real state of each hidden ore, and which blocks on the four edges are open.
+ * opened, a neighbouring chunk with a cave arrives), the real ore is sent. Ores on cave walls are sent as stone too
+ * ({@code hiding.ores.cave-walls}) until the player could see them: within 8 blocks, or in sight within 48 (a
+ * clear line from its eyes to an open face of the ore). What the client gets per chunk is kept per player: the real
+ * state of each hidden ore, and which blocks on the four edges are open.
  */
 public final class OreHider {
     /** For each block state id: the state to send in its place when hidden, or -1 when it is no ore. */
     private static volatile int[] replace;
     private static int globalBits;
+    /** Ores on cave walls hidden too, until in sight (hiding.ores.cave-walls). */
+    static volatile boolean caveWalls = true;
+    /** Always shown this close; seen up to this far. */
+    static final double NEAR = 8, SIGHT = 48;
+    /** Sight lines per player and pass (the nearest ores first): a cave full of ores takes a few passes. */
+    private static final int RAYS_PER_PASS = 160;
 
     /** What one player's client has of one chunk. */
     public static final class Sent {
         final int minY, height;
         /** Hidden ores: local index ((y - minY) << 8 | z << 4 | x) to the real state id. */
         final Int2IntOpenHashMap hidden = new Int2IntOpenHashMap();
+        /** Hidden ores on cave walls (an open block next to them): shown once the player sees them. */
+        final Int2IntOpenHashMap exposed = new Int2IntOpenHashMap();
         /** Open blocks on the -x, +x, -z, +z edges, bit (y - minY) * 16 + the other coordinate. */
         final BitSet[] edge = {new BitSet(), new BitSet(), new BitSet(), new BitSet()};
 
@@ -79,6 +89,9 @@ public final class OreHider {
         if (l == null) return null;
         int height = sectionCount << 4;
         Sent s = new Sent(minY, height);
+        var mv = rp.movement();
+        double px = mv.lastX, py = mv.lastY + 1.62, pz = mv.lastZ;
+        boolean walls = caveWalls;
         Sent west = rp.oreChunks.get(ReplicaWorld.chunkKey(cx - 1, cz)), east = rp.oreChunks.get(ReplicaWorld.chunkKey(cx + 1, cz)),
                 north = rp.oreChunks.get(ReplicaWorld.chunkKey(cx, cz - 1)), south = rp.oreChunks.get(ReplicaWorld.chunkKey(cx, cz + 1));
         Section[] secs = l.sections();
@@ -98,21 +111,26 @@ public final class OreHider {
                     continue;
                 }
                 if (id >= rep.length || rep[id] < 0) continue;
-                if (exposed(secs, open, x, ly, z, height, west, east, north, south)) continue;
+                boolean exp = exposed(secs, open, x, ly, z, height, west, east, north, south);
+                if (exp) {
+                    if (!walls) continue;
+                    double dx = cx * 16 + x + 0.5 - px, dy = minY + ly + 0.5 - py, dz = cz * 16 + z + 0.5 - pz;
+                    if (dx * dx + dy * dy + dz * dz <= NEAR * NEAR) continue; // right there: the real ore at once
+                }
                 if (changed[si] == null) {
                     changed[si] = new int[4096];
                     for (int k = 0; k < 4096; k++) changed[si][k] = sec.get(k & 15, k >> 8, (k >> 4) & 15);
                 }
                 changed[si][i] = rep[id];
-                s.hidden.put(ly << 8 | z << 4 | x, id);
+                (exp ? s.exposed : s.hidden).put(ly << 8 | z << 4 | x, id);
             }
         }
         rp.oreChunks.put(ReplicaWorld.chunkKey(cx, cz), s);
         // neighbours whose edge ores face an open block of this chunk
-        uncover(west, s.edge[0], 15, true, cx - 1, cz, reveal);
-        uncover(east, s.edge[1], 0, true, cx + 1, cz, reveal);
-        uncover(north, s.edge[2], 15, false, cx, cz - 1, reveal);
-        uncover(south, s.edge[3], 0, false, cx, cz + 1, reveal);
+        uncover(rp, west, s.edge[0], 15, true, cx - 1, cz, reveal);
+        uncover(rp, east, s.edge[1], 0, true, cx + 1, cz, reveal);
+        uncover(rp, north, s.edge[2], 15, false, cx, cz - 1, reveal);
+        uncover(rp, south, s.edge[3], 0, false, cx, cz + 1, reveal);
         boolean any = false;
         for (int[] c : changed) any |= c != null;
         if (!any) return null;
@@ -148,7 +166,7 @@ public final class OreHider {
     }
 
     /** Hidden ores of {@code n} at local x (alongX) or z {@code at} that now face an open block in {@code edge}. */
-    private static void uncover(Sent n, BitSet edge, int at, boolean alongX, int cx, int cz, List<Packet<?>> reveal) {
+    private static void uncover(RacPlayer rp, Sent n, BitSet edge, int at, boolean alongX, int cx, int cz, List<Packet<?>> reveal) {
         if (n == null || edge.isEmpty()) return;
         synchronized (n) {
             var it = n.hidden.int2IntEntrySet().iterator();
@@ -156,10 +174,119 @@ public final class OreHider {
                 var e = it.next();
                 int k = e.getIntKey(), x = k & 15, z = (k >> 4) & 15, ly = k >> 8;
                 if ((alongX ? x : z) != at || !edge.get(ly * 16 + (alongX ? z : x))) continue;
-                reveal.add(new ClientboundBlockUpdatePacket(new BlockPos(cx * 16 + x, n.minY + ly, cz * 16 + z), Block.stateById(e.getIntValue())));
+                int wx = cx * 16 + x, wy = n.minY + ly, wz = cz * 16 + z;
+                if (far(rp, wx, wy, wz)) n.exposed.put(k, e.getIntValue()); // now on a cave wall: shown once seen
+                else reveal.add(new ClientboundBlockUpdatePacket(new BlockPos(wx, wy, wz), Block.stateById(e.getIntValue())));
                 it.remove();
             }
         }
+    }
+
+    /** Whether an uncovered ore at x y z waits for the player to see it (cave walls hidden, the player not right there). */
+    private static boolean far(RacPlayer rp, int x, int y, int z) {
+        if (!caveWalls) return false;
+        var mv = rp.movement();
+        double dx = x + 0.5 - mv.lastX, dy = y + 0.5 - (mv.lastY + 1.62), dz = z + 0.5 - mv.lastZ;
+        return dx * dx + dy * dy + dz * dz > NEAR * NEAR;
+    }
+
+    /**
+     * The hidden cave-wall ores the player now sees (or stands next to), as block updates with the real ore. Runs on
+     * the player's network thread (its copy of the world is written there); the nearest ores first, a limited number
+     * of sight lines per call. {@code ex ey ez}: its eyes.
+     */
+    public static List<Packet<?>> sightPass(RacPlayer rp, double ex, double ey, double ez) {
+        List<Packet<?>> out = new java.util.ArrayList<>(0);
+        if (!caveWalls || rp.oreChunks.isEmpty()) return out;
+        ReplicaWorld w = rp.replica();
+        boolean[] open = Concealer.openBlocks();
+        int pcx = (int) Math.floor(ex) >> 4, pcz = (int) Math.floor(ez) >> 4, r = (int) Math.ceil(SIGHT / 16);
+        List<long[]> cand = new java.util.ArrayList<>();
+        for (int cx = pcx - r; cx <= pcx + r; cx++) {
+            for (int cz = pcz - r; cz <= pcz + r; cz++) {
+                long ck = ReplicaWorld.chunkKey(cx, cz);
+                Sent s = rp.oreChunks.get(ck);
+                if (s == null) continue;
+                synchronized (s) {
+                    if (s.exposed.isEmpty()) continue;
+                    for (var e : s.exposed.int2IntEntrySet()) {
+                        int k = e.getIntKey();
+                        double dx = cx * 16 + (k & 15) + 0.5 - ex, dy = s.minY + (k >> 8) + 0.5 - ey, dz = cz * 16 + ((k >> 4) & 15) + 0.5 - ez;
+                        double d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 <= SIGHT * SIGHT) cand.add(new long[]{(long) d2, ck, k, cx, cz});
+                    }
+                }
+            }
+        }
+        if (cand.isEmpty()) return out;
+        cand.sort(java.util.Comparator.comparingLong(c -> c[0]));
+        int rays = 0;
+        for (long[] c : cand) {
+            Sent s = rp.oreChunks.get(c[1]);
+            if (s == null) continue;
+            int k = (int) c[2], x = (int) c[3] * 16 + (k & 15), y = s.minY + (k >> 8), z = (int) c[4] * 16 + ((k >> 4) & 15);
+            boolean show = c[0] <= NEAR * NEAR;
+            if (!show) {
+                if (rays >= RAYS_PER_PASS) break;
+                rays++;
+                show = seen(w, open, ex, ey, ez, x, y, z);
+            }
+            if (!show) continue;
+            int real;
+            synchronized (s) {
+                if (!s.exposed.containsKey(k)) continue;
+                real = s.exposed.remove(k);
+            }
+            out.add(new ClientboundBlockUpdatePacket(new BlockPos(x, y, z), Block.stateById(real)));
+        }
+        return out;
+    }
+
+    private static final int[][] FACES = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+
+    /** Whether the eye sees block x y z: a clear line to the middle of one of its open faces that faces the eye. */
+    private static boolean seen(ReplicaWorld w, boolean[] open, double ex, double ey, double ez, int x, int y, int z) {
+        for (int[] f : FACES) {
+            if (!openAt(w, open, x + f[0], y + f[1], z + f[2])) continue;
+            double fx = x + 0.5 + f[0] * 0.5, fy = y + 0.5 + f[1] * 0.5, fz = z + 0.5 + f[2] * 0.5;
+            if ((ex - fx) * f[0] + (ey - fy) * f[1] + (ez - fz) * f[2] <= 0) continue; // its back
+            if (clear(w, open, ex, ey, ez, fx + f[0] * 0.01, fy + f[1] * 0.01, fz + f[2] * 0.01)) return true;
+        }
+        return false;
+    }
+
+    /** A line from a to b crosses only blocks the eye sees through (the block a starts in is not counted). */
+    private static boolean clear(ReplicaWorld w, boolean[] open, double ax, double ay, double az, double bx, double by, double bz) {
+        int x = (int) Math.floor(ax), y = (int) Math.floor(ay), z = (int) Math.floor(az);
+        int tx = (int) Math.floor(bx), ty = (int) Math.floor(by), tz = (int) Math.floor(bz);
+        double dx = bx - ax, dy = by - ay, dz = bz - az;
+        int sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
+        double inf = Double.POSITIVE_INFINITY;
+        double ddx = dx == 0 ? inf : 1 / Math.abs(dx), ddy = dy == 0 ? inf : 1 / Math.abs(dy), ddz = dz == 0 ? inf : 1 / Math.abs(dz);
+        double mx = dx == 0 ? inf : (sx > 0 ? x + 1 - ax : ax - x) * ddx;
+        double my = dy == 0 ? inf : (sy > 0 ? y + 1 - ay : ay - y) * ddy;
+        double mz = dz == 0 ? inf : (sz > 0 ? z + 1 - az : az - z) * ddz;
+        for (int i = 0; i < 256; i++) {
+            if (x == tx && y == ty && z == tz) return true;
+            if (mx < my && mx < mz) {
+                x += sx;
+                mx += ddx;
+            } else if (my < mz) {
+                y += sy;
+                my += ddy;
+            } else {
+                z += sz;
+                mz += ddz;
+            }
+            if (x == tx && y == ty && z == tz) return true;
+            if (!openAt(w, open, x, y, z)) return false;
+        }
+        return false;
+    }
+
+    private static boolean openAt(ReplicaWorld w, boolean[] open, int x, int y, int z) {
+        int id = w.confirmed(x, y, z);
+        return id >= 0 && id < open.length && open[id];
     }
 
     /** The client gets {@code state} at {@code x y z}: hidden ores next to it are sent once it is open. */
@@ -173,6 +300,7 @@ public final class OreHider {
         boolean o = id < 0 || id >= open.length || open[id];
         synchronized (s) {
             s.hidden.remove(ly << 8 | lz << 4 | lx); // the server's own update shows what is really there
+            s.exposed.remove(ly << 8 | lz << 4 | lx);
             if (lx == 0) s.edge[0].set(ly * 16 + lz, o);
             if (lx == 15) s.edge[1].set(ly * 16 + lz, o);
             if (lz == 0) s.edge[2].set(ly * 16 + lx, o);
@@ -197,6 +325,10 @@ public final class OreHider {
             int k = ly << 8 | (z & 15) << 4 | (x & 15);
             if (!s.hidden.containsKey(k)) return;
             real = s.hidden.remove(k);
+            if (far(rp, x, y, z)) { // opened from further away (an explosion, a piston): shown once seen
+                s.exposed.put(k, real);
+                return;
+            }
         }
         reveal.add(new ClientboundBlockUpdatePacket(new BlockPos(x, y, z), Block.stateById(real)));
     }

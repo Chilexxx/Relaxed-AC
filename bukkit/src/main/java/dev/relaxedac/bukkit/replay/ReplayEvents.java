@@ -8,6 +8,9 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDamageAbortEvent;
+import org.bukkit.event.block.BlockDamageEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 
@@ -40,6 +43,28 @@ public final class ReplayEvents implements Listener {
         if (r == null) return;
         Block b = e.getBlock();
         r.event(ReplayRecorder.EV_BREAK, b.getX(), b.getY(), b.getZ(), "minecraft:air", b.getBlockData().getAsString());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void dig(BlockDamageEvent e) {
+        ReplayRecorder r = recorder(e.getPlayer());
+        if (r == null) return;
+        Block b = e.getBlock();
+        r.event(ReplayRecorder.EV_DIG, b.getX(), b.getY(), b.getZ(), "", "");
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void digAbort(BlockDamageAbortEvent e) {
+        ReplayRecorder r = recorder(e.getPlayer());
+        if (r == null) return;
+        Block b = e.getBlock();
+        r.event(ReplayRecorder.EV_ABORT, b.getX(), b.getY(), b.getZ(), "", "");
+    }
+
+    /** A staff member leaving during a replay is put back where it stood (the free camera never moved it). */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void quit(PlayerQuitEvent e) {
+        if (plugin.replayViewer() != null) plugin.replayViewer().stop(e.getPlayer().getUniqueId(), false);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

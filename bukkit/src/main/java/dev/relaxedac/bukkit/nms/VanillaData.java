@@ -266,8 +266,10 @@ public final class VanillaData {
         return !info.empty() && info.stack().get(DataComponents.EQUIPPABLE) != null;
     }
 
-    public record Snapshot(ItemInfo[] hand, boolean canGlide, boolean leatherBoots, int food, long time) {
-        public static final Snapshot EMPTY = new Snapshot(new ItemInfo[0], false, false, 20, 0L);
+    /** {@code wear}: the ids of what is on head, chest, legs and feet (for replays). */
+    public record Snapshot(ItemInfo[] hand, String[] wear, boolean canGlide, boolean leatherBoots, int food, long time) {
+        public static final Snapshot EMPTY = new Snapshot(new ItemInfo[0], new String[]{"minecraft:air", "minecraft:air", "minecraft:air", "minecraft:air"},
+                false, false, 20, 0L);
 
         public ItemInfo slot(int i) { return i >= 0 && i < hand.length ? hand[i] : ItemInfo.EMPTY; }
 
@@ -287,7 +289,13 @@ public final class VanillaData {
             }
         }
         boolean leather = sp.getItemBySlot(EquipmentSlot.FEET).is(Items.LEATHER_BOOTS);
-        return new Snapshot(hand, glide, leather, sp.getFoodData().getFoodLevel(), System.nanoTime());
+        String[] wear = new String[4];
+        EquipmentSlot[] worn = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+        for (int i = 0; i < 4; i++) {
+            ItemStack s = sp.getItemBySlot(worn[i]);
+            wear[i] = s.isEmpty() ? "minecraft:air" : BuiltInRegistries.ITEM.getKey(s.getItem()).toString();
+        }
+        return new Snapshot(hand, wear, glide, leather, sp.getFoodData().getFoodLevel(), System.nanoTime());
     }
 
     /**

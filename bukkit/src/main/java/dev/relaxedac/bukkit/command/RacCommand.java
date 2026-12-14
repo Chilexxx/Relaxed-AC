@@ -132,15 +132,19 @@ public final class RacCommand implements TabExecutor, TabCompleter {
         return true;
     }
 
-    /** /rac replay &lt;player&gt; [n] [speed] | /rac replay stop */
+    /** /rac replay &lt;player&gt; [n] [speed] | /rac replay stop | /rac replay pov */
     private void replay(CommandSender s, String[] a) {
         if (a.length >= 2 && a[1].equalsIgnoreCase("stop")) {
             if (s instanceof Player p && !plugin.replayViewer().stop(p.getUniqueId(), true)) s.sendMessage(P + "No replay is playing.");
             return;
         }
+        if (a.length >= 2 && a[1].equalsIgnoreCase("pov")) {
+            if (s instanceof Player p && !plugin.replayViewer().pov(p.getUniqueId())) s.sendMessage(P + "No replay is playing.");
+            return;
+        }
         if (a.length < 2) {
             long[] u = plugin.replays().usage();
-            s.sendMessage(P + "/rac replay <player> §8- the clips around its alerts; §7/rac replay <player> <n> [speed]§8 plays one; §7/rac replay stop");
+            s.sendMessage(P + "/rac replay <player> §8- the clips around its alerts; §7/rac replay <player> <n> [speed]§8 plays one; §7/rac replay pov§8 first person; §7/rac replay stop");
             s.sendMessage(String.format(Locale.ROOT, "§7 %d clips, %.1f MB on disk%s", u[1], u[0] / 1048576.0,
                     plugin.replays().recording() ? "" : " §c(recording is off: replay.enabled in config.yml)"));
             return;
@@ -429,10 +433,11 @@ public final class RacCommand implements TabExecutor, TabCompleter {
         List<String> out = new ArrayList<>();
         if (a.length == 1) {
             for (String sub : SUBS) if (sub.startsWith(a[0].toLowerCase(Locale.ROOT))) out.add(sub);
+        } else if (a.length == 2 && a[0].equalsIgnoreCase("replay")) {
+            for (String sub : List.of("stop", "pov")) if (sub.startsWith(a[1].toLowerCase(Locale.ROOT))) out.add(sub);
+            for (Player p : Bukkit.getOnlinePlayers()) if (p.getName().toLowerCase(Locale.ROOT).startsWith(a[1].toLowerCase(Locale.ROOT))) out.add(p.getName());
         } else if (a.length == 2) {
             for (Player p : Bukkit.getOnlinePlayers()) if (p.getName().toLowerCase(Locale.ROOT).startsWith(a[1].toLowerCase(Locale.ROOT))) out.add(p.getName());
-        } else if (a.length == 2 && a[0].equalsIgnoreCase("replay") && "stop".startsWith(a[1].toLowerCase(Locale.ROOT))) {
-            out.add("stop");
         } else if (a.length == 3 && a[0].equalsIgnoreCase("verdict")) {
             out.add("cheater");
             out.add("legit");

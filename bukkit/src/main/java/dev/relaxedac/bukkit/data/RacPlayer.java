@@ -755,6 +755,8 @@ public final class RacPlayer {
             return; // ours: never forwarded
         }
         if (flooded(ctx)) return;
+        // the free replay camera: the spectator's flying stays on its own screen (a tick already begun still closes)
+        if (replayCamera && !passesCamera(packet) && (buffered.isEmpty() || !(packet instanceof ServerboundClientTickEndPacket))) return;
         // Replies the client sends while processing our packets on its main thread prove that every ping
         // written before the triggering packet was processed (and answered) first.
         if (packet instanceof ServerboundAcceptTeleportationPacket acc) {
@@ -966,6 +968,37 @@ public final class RacPlayer {
     /** The last seconds of this player, kept in memory for a replay of its next flag (see ReplayStore). */
     public final dev.relaxedac.bukkit.replay.ReplayRecorder replay = new dev.relaxedac.bukkit.replay.ReplayRecorder();
 
+    private String[] replayGear = {"minecraft:air", "minecraft:air", "minecraft:air", "minecraft:air", "minecraft:air"};
+
+    /**
+     * Set while this player (staff) watches a replay with the free camera: its client is a spectator on its own
+     * screen only, and everything that would move it or act in the world stays here (chat and commands still pass),
+     * so on the server and for everyone else it keeps standing where it was.
+     */
+    public volatile boolean replayCamera;
+    /** Packets the replay itself sends while {@link #replayCamera} is on, let through the filter below. */
+    public final java.util.Set<Object> replayOwnPackets = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static boolean passesCamera(Packet<?> p) {
+        return p instanceof net.minecraft.network.protocol.game.ServerboundChatPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundChatCommandPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundChatCommandSignedPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundChatAckPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundChatSessionUpdatePacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundCommandSuggestionPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundAcceptTeleportationPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundChunkBatchReceivedPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundContainerClosePacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundClientCommandPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket
+                || p instanceof net.minecraft.network.protocol.game.ServerboundConfigurationAcknowledgedPacket
+                || p instanceof net.minecraft.network.protocol.common.ServerboundKeepAlivePacket
+                || p instanceof ServerboundPongPacket
+                || p instanceof net.minecraft.network.protocol.common.ServerboundClientInformationPacket
+                || p instanceof net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket
+                || p instanceof net.minecraft.network.protocol.common.ServerboundResourcePackPacket;
+    }
+
     private void recordReplay(TickData t) {
         if (!movement.initialized) return;
         int b = (t.onGround ? dev.relaxedac.bukkit.replay.ReplayRecorder.GROUND : 0)
@@ -976,9 +1009,17 @@ public final class RacPlayer {
                 | (t.digPackets > 0 ? dev.relaxedac.bukkit.replay.ReplayRecorder.DIG : 0)
                 | (t.placePackets > 0 ? dev.relaxedac.bukkit.replay.ReplayRecorder.PLACE : 0)
                 | (t.usedItem ? dev.relaxedac.bukkit.replay.ReplayRecorder.USE : 0);
+        if (movement.usingItem) b |= dev.relaxedac.bukkit.replay.ReplayRecorder.USING;
         VanillaData.ItemInfo hand = snapshot.slot(heldSlot);
         String item = hand == null || hand.empty() ? "minecraft:air" : hand.id();
-        replay.record(movement.lastX, movement.lastY, movement.lastZ, movement.yaw, movement.pitch, b, item, System.currentTimeMillis());
+        VanillaData.ItemInfo off = snapshot.slot(9);
+        String offId = off == null || off.empty() ? "minecraft:air" : off.id();
+        String[] wear = snapshot.wear();
+        String[] g = replayGear;
+        if (!g[0].equals(offId) || !g[1].equals(wear[0]) || !g[2].equals(wear[1]) || !g[3].equals(wear[2]) || !g[4].equals(wear[3])) {
+            replayGear = g = new String[]{offId, wear[0], wear[1], wear[2], wear[3]}; // only when the gear changed
+        }
+        replay.record(movement.lastX, movement.lastY, movement.lastZ, movement.yaw, movement.pitch, b, item, g, System.currentTimeMillis());
     }
 
     /** Hands a packet on to the server; its handling is the server's time, not ours. */
@@ -1342,6 +1383,11 @@ public final class RacPlayer {
     // ------------------------------------------------------------------------------------------
 
     public void outbound(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+        if (replayCamera && !replayOwnPackets.remove(msg) && (msg instanceof net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket
+                || msg instanceof net.minecraft.network.protocol.game.ClientboundGameEventPacket ge && ge.getEvent() == net.minecraft.network.protocol.game.ClientboundGameEventPacket.CHANGE_GAME_MODE)) {
+            promise.trySuccess(); // the server's own game mode / flying state would end the free camera
+            return;
+        }
         long perfStart = System.nanoTime();
         // first, so the replica holds exactly what the client gets
         msg = plugin.concealer().filter(this, msg);

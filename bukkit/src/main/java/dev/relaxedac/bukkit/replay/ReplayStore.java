@@ -39,7 +39,8 @@ import java.util.zip.GZIPOutputStream;
  */
 public final class ReplayStore {
     private static final int MAGIC = 0x52414352; // "RACR"
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
+    private static final String[] NO_GEAR = {"minecraft:air", "minecraft:air", "minecraft:air", "minecraft:air", "minecraft:air"};
 
     private final RelaxedAC plugin;
     private final Path dir;
@@ -67,7 +68,124 @@ public final class ReplayStore {
     }
 
     /** A clip read back for playback. */
-    public record Clip(UUID uuid, String name, String world, long start, List<Mark> marks, ReplayRecorder.Frames frames) {
+    /** {@code skin}/{@code skinSignature}: the player's textures property when the clip was made ("" when it had none). */
+    public record Clip(UUID uuid, String name, String world, long start, List<Mark> marks, ReplayRecorder.Frames frames,
+                       String skin, String skinSignature, List<Other> others) {
+    }
+
+    /** Another player near the flagged one during the clip (the one it fought, ...): played along by time. */
+    public record Other(UUID uuid, String name, String skin, String skinSignature, ReplayRecorder.Frames frames) {
+    }
+
+    /** At most this many other players in a clip, the closest first. */
+    private static final int MAX_OTHERS = 8;
+    private static final double OTHERS_RANGE = 40;
+
+    /** The textures property (value, signature) the server has for a player now, or two empty strings. */
+    static String[] skinOf(RacPlayer rp) {
+        try {
+            for (com.mojang.authlib.properties.Property pr : dev.relaxedac.bukkit.nms.Nms.handle(rp.bukkit).getGameProfile().properties().get("textures")) {
+                return new String[]{pr.value(), pr.signature() == null ? "" : pr.signature()};
+            }
+        } catch (RuntimeException ignored) {
+            // no skin: the client looks it up by uuid
+        }
+        return new String[]{"", ""};
+    }
+
+    /** The players that were within {@link #OTHERS_RANGE} of the flagged one at the same moment, their frames cut to the clip. */
+    private List<Other> others(RacPlayer main, String world, ReplayRecorder.Frames m) {
+        List<Object[]> near = new ArrayList<>();
+        long t0 = m.time[0] - 250, t1 = m.time[m.n - 1] + 250;
+        for (RacPlayer o : plugin.players()) {
+            if (o == main || o.bukkit == null || !o.bukkit.isOnline() || !o.bukkit.getWorld().getName().equals(world)) continue;
+            ReplayRecorder.Frames all = o.replay.copySince(0);
+            int a = 0, b = all.n;
+            while (a < b && all.time[a] < t0) a++;
+            while (b > a && all.time[b - 1] > t1) b--;
+            if (b - a < 2) continue;
+            double best = Double.MAX_VALUE;
+            int j = 0;
+            for (int k = a; k < b; k += 5) {
+                while (j + 1 < m.n && m.time[j + 1] <= all.time[k]) j++;
+                double dx = all.x[k] - m.x[j], dy = all.y[k] - m.y[j], dz = all.z[k] - m.z[j];
+                best = Math.min(best, dx * dx + dy * dy + dz * dz);
+            }
+            if (best > OTHERS_RANGE * OTHERS_RANGE) continue;
+            String[] skin = skinOf(o);
+            near.add(new Object[]{best, new Other(o.uuid, o.name, skin[0], skin[1], all.slice(a, b))});
+        }
+        near.sort(Comparator.comparingDouble(x -> (Double) x[0]));
+        List<Other> out = new ArrayList<>();
+        for (int i = 0; i < Math.min(MAX_OTHERS, near.size()); i++) out.add((Other) near.get(i)[1]);
+        return out;
+    }
+
+    /** Frames on their own (another player's): positions from their first frame, palettes for items and gear, times from {@code start}. */
+    private static void writeFrames(DataOutputStream out, ReplayRecorder.Frames f, long start) throws IOException {
+        List<String> items = new ArrayList<>();
+        Map<String, Integer> itemAt = new HashMap<>();
+        List<String[]> gear = new ArrayList<>();
+        Map<String, Integer> gearAt = new HashMap<>();
+        short[] ii = new short[f.n], gi = new short[f.n];
+        for (int i = 0; i < f.n; i++) {
+            String h = f.held[i] == null ? "minecraft:air" : f.held[i];
+            ii[i] = (short) (int) itemAt.computeIfAbsent(h, k -> {
+                items.add(k);
+                return items.size() - 1;
+            });
+            String[] g = f.equip[i] == null ? NO_GEAR : f.equip[i];
+            gi[i] = (short) (int) gearAt.computeIfAbsent(String.join("|", g), k -> {
+                gear.add(g);
+                return gear.size() - 1;
+            });
+        }
+        out.writeInt(items.size());
+        for (String s : items) out.writeUTF(s);
+        out.writeInt(gear.size());
+        for (String[] g : gear) for (int k = 0; k < 5; k++) out.writeUTF(k < g.length ? g[k] : "minecraft:air");
+        out.writeInt(f.n);
+        double ox = f.n > 0 ? f.x[0] : 0, oy = f.n > 0 ? f.y[0] : 0, oz = f.n > 0 ? f.z[0] : 0;
+        out.writeDouble(ox);
+        out.writeDouble(oy);
+        out.writeDouble(oz);
+        for (int i = 0; i < f.n; i++) {
+            out.writeFloat((float) (f.x[i] - ox));
+            out.writeFloat((float) (f.y[i] - oy));
+            out.writeFloat((float) (f.z[i] - oz));
+            out.writeFloat(f.yaw[i]);
+            out.writeFloat(f.pitch[i]);
+            out.writeShort(f.bits[i]);
+            out.writeShort(ii[i]);
+            out.writeShort(gi[i]);
+            out.writeInt((int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, f.time[i] - start)));
+        }
+    }
+
+    private static ReplayRecorder.Frames readFrames(DataInputStream in, long start) throws IOException {
+        String[] items = new String[in.readInt()];
+        for (int i = 0; i < items.length; i++) items[i] = in.readUTF();
+        String[][] gear = new String[in.readInt()][];
+        for (int g = 0; g < gear.length; g++) {
+            gear[g] = new String[5];
+            for (int k = 0; k < 5; k++) gear[g][k] = in.readUTF();
+        }
+        int n = in.readInt();
+        double ox = in.readDouble(), oy = in.readDouble(), oz = in.readDouble();
+        ReplayRecorder.Frames f = new ReplayRecorder.Frames(n, 0);
+        for (int i = 0; i < n; i++) {
+            f.x[i] = ox + in.readFloat();
+            f.y[i] = oy + in.readFloat();
+            f.z[i] = oz + in.readFloat();
+            f.yaw[i] = in.readFloat();
+            f.pitch[i] = in.readFloat();
+            f.bits[i] = in.readShort();
+            int h = in.readShort(), g = in.readShort();
+            f.held[i] = h >= 0 && h < items.length ? items[h] : "minecraft:air";
+            f.equip[i] = g >= 0 && g < gear.length ? gear[g] : null;
+            f.time[i] = start + in.readInt();
+        }
+        return f;
     }
 
     private record Saved(Path file, long time, long bytes) {
@@ -79,11 +197,16 @@ public final class ReplayStore {
         final long fromTick;
         final List<long[]> markTicks = new ArrayList<>();
         final List<AlertManager.Flag> flags = new ArrayList<>();
+        final String skin, skinSignature;
 
         Pending(RacPlayer player, String world, long fromTick) {
             this.player = player;
             this.world = world;
             this.fromTick = fromTick;
+            // the skin as the server knows it now: the replay shows it even after the player left or was banned
+            String[] s = skinOf(player);
+            skin = s[0];
+            skinSignature = s[1];
         }
     }
 
@@ -97,6 +220,7 @@ public final class ReplayStore {
         before = Math.max(1, Math.min(25, c.getInt("replay.seconds-before", 15)));
         after = Math.max(0, Math.min(5, c.getInt("replay.seconds-after", 3)));
         cooldown = Math.max(0, c.getInt("replay.seconds-between-clips", 10));
+        freeCamera = c.getBoolean("replay.free-camera", true);
         keepDays = Math.max(1, c.getInt("replay.keep-days", 14));
         maxBytes = Math.max(1, c.getLong("replay.max-mb", 50)) * 1024 * 1024;
         thread.execute(this::index);
@@ -104,6 +228,11 @@ public final class ReplayStore {
 
     /** Whether players' ticks are recorded at all (replay.enabled). */
     public boolean recording() { return enabled; }
+
+    private volatile boolean freeCamera = true;
+
+    /** Replays put the watching staff member in a free camera only it has (see {@link ReplayViewer}). */
+    public boolean freeCamera() { return freeCamera; }
 
     /** An alert that staff see: starts a clip (or joins the one being made for this player). Any thread. */
     public void onFlag(AlertManager.Flag f) {
@@ -151,7 +280,7 @@ public final class ReplayStore {
             Path folder = dir.resolve(p.player.uuid.toString());
             Files.createDirectories(folder);
             Path file = folder.resolve(start + "_" + label + ".rpl");
-            write(file, new Clip(p.player.uuid, p.player.name, p.world, start, marks, fr));
+            write(file, new Clip(p.player.uuid, p.player.name, p.world, start, marks, fr, p.skin, p.skinSignature, others(p.player, p.world, fr)));
             long size = Files.size(file);
             synchronized (saved) {
                 saved.addLast(new Saved(file, start, size));
@@ -220,6 +349,34 @@ public final class ReplayStore {
                 out.writeUTF(e.now());
                 out.writeUTF(e.before());
             }
+            // v3: skin, and what was worn (off hand, head, chest, legs, feet) as a palette with an index per frame
+            out.writeUTF(c.skin() == null ? "" : c.skin());
+            out.writeUTF(c.skinSignature() == null ? "" : c.skinSignature());
+            List<String[]> gear = new ArrayList<>();
+            Map<String, Integer> gearIndex = new HashMap<>();
+            short[] gearOf = new short[f.n];
+            for (int i = 0; i < f.n; i++) {
+                String[] g = f.equip[i] == null ? NO_GEAR : f.equip[i];
+                String key = String.join("|", g);
+                Integer at = gearIndex.get(key);
+                if (at == null) {
+                    at = gear.size();
+                    gear.add(g);
+                    gearIndex.put(key, at);
+                }
+                gearOf[i] = (short) (int) at;
+            }
+            out.writeInt(gear.size());
+            for (String[] g : gear) for (int k = 0; k < 5; k++) out.writeUTF(k < g.length ? g[k] : "minecraft:air");
+            for (int i = 0; i < f.n; i++) out.writeShort(gearOf[i]);
+            out.writeInt(c.others().size());
+            for (Other o : c.others()) {
+                out.writeUTF(o.uuid().toString());
+                out.writeUTF(o.name());
+                out.writeUTF(o.skin());
+                out.writeUTF(o.skinSignature());
+                writeFrames(out, o.frames(), c.start());
+            }
         }
         Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
@@ -259,7 +416,31 @@ public final class ReplayStore {
                     f.events.add(new ReplayRecorder.Event(in.readInt(), in.readByte(), in.readInt(), in.readInt(), in.readInt(), in.readUTF(), in.readUTF()));
                 }
             }
-            return new Clip(uuid, name, world, start, marks, f);
+            String skin = "", sig = "";
+            if (version >= 3) {
+                skin = in.readUTF();
+                sig = in.readUTF();
+                int ng = in.readInt();
+                String[][] gear = new String[ng][];
+                for (int g = 0; g < ng; g++) {
+                    gear[g] = new String[5];
+                    for (int k = 0; k < 5; k++) gear[g][k] = in.readUTF();
+                }
+                for (int i = 0; i < n; i++) {
+                    int g = in.readShort();
+                    f.equip[i] = g >= 0 && g < ng ? gear[g] : null;
+                }
+            }
+            List<Other> others = new ArrayList<>();
+            if (version >= 3) {
+                int no = in.readInt();
+                for (int i = 0; i < no; i++) {
+                    UUID ou = UUID.fromString(in.readUTF());
+                    String on = in.readUTF(), os = in.readUTF(), osig = in.readUTF();
+                    others.add(new Other(ou, on, os, osig, readFrames(in, start)));
+                }
+            }
+            return new Clip(uuid, name, world, start, marks, f, skin, sig, others);
         }
     }
 

@@ -1202,6 +1202,7 @@ public final class RacPlayer {
             boolean allow = checks.world.onAction(act, tick);
             if (allow) return pk;
             if (act.getAction() == ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK) {
+                replayDeniedBreak(act.getPos());
                 // the server aborts and acknowledges: the client's predicted break is rolled back
                 return new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK,
                         act.getPos(), act.getDirection(), act.getSequence());
@@ -1483,6 +1484,21 @@ public final class RacPlayer {
         });
     }
 
+    /**
+     * A break the anticheat refused (fast break, nuker...): the replay shows it as the cheat made it on the
+     * cheater's screen, the block gone, and back a few ticks later when the server says no.
+     */
+    private void replayDeniedBreak(BlockPos pos) {
+        if (plugin.replays() == null || !plugin.replays().recording()) return;
+        int id = world.confirmed(pos.getX(), pos.getY(), pos.getZ());
+        if (id < 0) return;
+        net.minecraft.world.level.block.state.BlockState st = net.minecraft.world.level.block.Block.stateById(id);
+        if (st == null || st.isAir()) return;
+        String was = net.minecraft.commands.arguments.blocks.BlockStateParser.serialize(st);
+        replay.event(dev.relaxedac.bukkit.replay.ReplayRecorder.EV_BREAK, pos.getX(), pos.getY(), pos.getZ(), "minecraft:air", was);
+        replay.eventLater(4, dev.relaxedac.bukkit.replay.ReplayRecorder.EV_PLACE, pos.getX(), pos.getY(), pos.getZ(), was, "minecraft:air");
+    }
+
     /** Puts blocks back to what the server has and acknowledges the action, undoing a client prediction. */
     public void resyncBlocks(int sequence, BlockPos... positions) {
         ChannelHandlerContext c = ctx;
@@ -1698,11 +1714,32 @@ public final class RacPlayer {
         }
         if (pk instanceof ClientboundGameEventPacket ge && ge.getEvent() == ClientboundGameEventPacket.CHANGE_GAME_MODE) {
             int mode = (int) ge.getParam();
+            // The client sets its abilities from the new mode at once (GameType.updatePlayerAbilities): a spectator
+            // flies, survival and adventure stop flying, before any abilities packet. It only moves through blocks
+            // once its own tab entry says spectator (below), which can come a tick later.
             compensated.add(pre(), post(ctx), e -> {
-                e.spectator = mode == 3;
                 e.creative = mode == 1;
                 e.adventure = mode == 2;
-            }, null, "gamemode");
+                e.mayfly = mode == 1 || mode == 3;
+                e.instabuild = mode == 1;
+                if (mode != 1) e.serverFlying = mode == 3;
+            }, mode == 1 ? null : b -> b.flying = mode == 3, "gamemode");
+            if (mode != 1) {
+                latency.onAnswer(post(ctx), () -> {
+                    movement.flyingClient = mode == 3;
+                    abilitiesFlying = mode == 3;
+                });
+            }
+            return;
+        }
+        if (pk instanceof net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket info
+                && info.actions().contains(net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE)) {
+            // the client's isSpectator() (no collisions) reads its own tab entry, not the game mode packet
+            for (var en : info.entries()) {
+                if (!uuid.equals(en.profileId()) || en.gameMode() == null) continue;
+                boolean spec = en.gameMode() == net.minecraft.world.level.GameType.SPECTATOR;
+                compensated.add(pre(), post(ctx), e -> e.spectator = spec, null, "tab gamemode");
+            }
             return;
         }
         if (pk instanceof net.minecraft.network.protocol.game.ClientboundSetTimePacket time) {

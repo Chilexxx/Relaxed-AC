@@ -107,11 +107,12 @@ public final class ReplayViewer {
         s.camera = plugin.replays().freeCamera() && rp != null;
         s.rp = rp;
         s.origin = staff.getLocation().clone();
-        int fi = Math.max(0, Math.min(f.n - 1, clip.marks().get(0).frame()));
+        int fi = 0;
         Location at = new Location(w, f.x[fi], f.y[fi], f.z[fi]);
-        // watch the moment of the flag from a few blocks to its side, in free air (never inside blocks); a staff
-        // member already close by stays where it is. With the free camera its body waits on the ground there.
-        if (!staff.getWorld().equals(w) || staff.getLocation().distanceSquared(at) > 40 * 40) {
+        // the viewer starts a few blocks to the side of where the player is when the replay starts, in free air
+        // (never inside blocks), unless it already stands that close. With the free camera its body waits on the
+        // ground there.
+        if (!staff.getWorld().equals(w) || staff.getLocation().distanceSquared(at) > 8 * 8) {
             Location eye = watchSpot(at, f.yaw[fi]);
             if (s.camera) eye = ground(eye);
             eye.setDirection(at.toVector().add(new org.bukkit.util.Vector(0, 1, 0)).subtract(eye.toVector()));
@@ -276,7 +277,7 @@ public final class ReplayViewer {
                 // a new entity on the client (also when it comes back into range): it starts plain, the flags follow below
                 sneakNow = glowNow = usingNow = false;
                 m.setShiftKeyDown(false);
-                m.setPose(Pose.STANDING);
+                pose(m, Pose.STANDING);
                 m.setGlowingTag(false);
                 usingFlag(m, false, null, null);
                 List<SynchedEntityData.DataValue<?>> all = m.getEntityData().getNonDefaultValues();
@@ -291,7 +292,7 @@ public final class ReplayViewer {
                 glowNow = glow;
                 usingNow = using;
                 m.setShiftKeyDown(sneak);
-                m.setPose(sneak ? Pose.CROUCHING : Pose.STANDING);
+                pose(m, sneak ? Pose.CROUCHING : Pose.STANDING);
                 m.setGlowingTag(glow);
                 usingFlag(m, using, f.held[i], f.equip[i]);
                 List<SynchedEntityData.DataValue<?>> dirty = m.getEntityData().packDirty();
@@ -381,12 +382,22 @@ public final class ReplayViewer {
                 stop(staff.getUniqueId(), false);
                 chat("§8[§bRAC§8] §7Replay of §f" + clip.name() + "§7 ended" + (camera ? ", you are back where you stood" : "")
                         + ". §8(/rac replay " + clip.name() + " to list, again: click it there)");
+                if (plugin.history() != null && plugin.history().enabled()) {
+                    // mark the flags of this clip right away
+                    String span = "/rac review " + clip.uuid() + " " + (f.time[0] - 1000) + " " + (f.time[f.n - 1] + 1000) + " ";
+                    TextComponent line = new TextComponent("§8[§bRAC§8] §7Mark these flags: ");
+                    line.addExtra(button("§e[Looking into]", span + "looking"));
+                    line.addExtra(new TextComponent(" "));
+                    line.addExtra(button("§a[Handled]", span + "handled"));
+                    staff.spigot().sendMessage(line);
+                }
                 return;
             }
             int i = frame;
             if (i == 0) {
                 for (Map.Entry<Location, BlockData> e : startBlocks.values()) staff.sendBlockChange(e.getKey(), e.getValue());
                 if (camera) startCamera();
+                faceGhost();
             }
             ReplayStore.Mark near = null;
             for (ReplayStore.Mark m : clip.marks()) {
@@ -407,7 +418,8 @@ public final class ReplayViewer {
             for (Ghost o : others) {
                 ReplayRecorder.Frames of = o.f;
                 while (o.at + 1 < of.n && of.time[o.at + 1] <= t) o.at++;
-                if (t < of.time[0] - 60 || t > of.time[of.n - 1] + 60 || !o.near(body, o.at)) o.hide(this);
+                // (gone, too, where its frames have a gap: it was not near the player then)
+                if (t < of.time[0] - 60 || t > of.time[of.n - 1] + 60 || t - of.time[o.at] > 250 || !o.near(body, o.at)) o.hide(this);
                 else o.show(this, o.at, false);
             }
             if (povChanged) {
@@ -445,12 +457,26 @@ public final class ReplayViewer {
             send(new ClientboundSetActionBarTextPacket(Component.literal(bar.toString())));
         }
 
+        /** The viewer starts out looking at the replayed player (its head), wherever it is. */
+        void faceGhost() {
+            ReplayRecorder.Frames f = clip.frames();
+            Vec3 eye = Nms.handle(staff).getEyePosition();
+            double dx = f.x[0] - eye.x, dy = f.y[0] + 1.5 - eye.y, dz = f.z[0] - eye.z;
+            double flat = Math.sqrt(dx * dx + dz * dz);
+            if (flat + Math.abs(dy) < 0.5) return; // standing in it: any direction will do
+            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            float pitch = (float) Math.max(-90, Math.min(90, -Math.toDegrees(Math.atan2(dy, flat))));
+            send(new net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket(yaw, false, pitch, false));
+        }
+
         /** The viewer's client becomes a spectator on its own screen; the anticheat keeps its movements back from now on. */
         void startCamera() {
             rp.apiGrant("relaxedac:replay-camera", true, 0, Long.MAX_VALUE); // no checks on a body that does not move
             rp.replayCamera = true;
             cameraOn = true;
             send(new ClientboundGameEventPacket(ClientboundGameEventPacket.CHANGE_GAME_MODE, 3));
+            // the client flies through blocks only when its own tab entry says spectator, not on the game mode alone
+            send(ownGameMode(Nms.handle(staff), net.minecraft.world.level.GameType.SPECTATOR));
             TextComponent line = new TextComponent("§8[§bRAC§8] §7Free camera: fly around, only you see it. ");
             line.addExtra(button("§b[First person]", "/rac replay pov"));
             line.addExtra(new TextComponent(" "));
@@ -471,10 +497,28 @@ public final class ReplayViewer {
             if (staff.isOnline()) {
                 sp.connection.send(new ClientboundSetCameraPacket(sp));
                 sp.connection.send(new ClientboundGameEventPacket(ClientboundGameEventPacket.CHANGE_GAME_MODE, sp.gameMode.getGameModeForPlayer().getId()));
+                sp.connection.send(ownGameMode(sp, sp.gameMode.getGameModeForPlayer()));
                 sp.connection.send(new ClientboundPlayerAbilitiesPacket(sp.getAbilities()));
             }
             rp.apiGrant("relaxedac:replay-camera", true, 0, System.currentTimeMillis() + 3000); // the snap back
             restoreBody();
+        }
+
+        /** The viewer's own tab entry with game mode {@code mode} (the server's own entry for it, only the mode changed). */
+        static net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket ownGameMode(ServerPlayer sp, net.minecraft.world.level.GameType mode) {
+            var pk = new net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket(
+                    net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Action.UPDATE_GAME_MODE, sp);
+            try {
+                var e = pk.entries().get(0);
+                var entry = new net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Entry(e.profileId(), e.profile(),
+                        e.listed(), e.latency(), mode, e.displayName(), e.showHat(), e.listOrder(), e.chatSession());
+                java.lang.reflect.Field f = pk.getClass().getDeclaredField("entries");
+                f.setAccessible(true);
+                f.set(pk, List.of(entry));
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // the client keeps its own entry: it flies, but not through blocks
+            }
+            return pk;
         }
 
         void restoreBody() {
@@ -577,6 +621,26 @@ public final class ReplayViewer {
             m.getEntityData().set((EntityDataAccessor<ResolvableProfile>) profileField.get(null), p);
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             // the default mannequin skin: still shows every move
+        }
+    }
+
+    private static Field poseField;
+
+    /**
+     * The ghost's pose, set in its data only: Entity.setPose would fire Paper's EntityPoseChangeEvent, which may
+     * only be called on the main thread (a replay runs on its own), and stopped the replay at the first sneak.
+     */
+    @SuppressWarnings("unchecked")
+    private static void pose(Mannequin m, Pose pose) {
+        try {
+            if (poseField == null) {
+                Field f = net.minecraft.world.entity.Entity.class.getDeclaredField("DATA_POSE");
+                f.setAccessible(true);
+                poseField = f;
+            }
+            m.getEntityData().set((EntityDataAccessor<Pose>) poseField.get(null), pose);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // it stays standing
         }
     }
 

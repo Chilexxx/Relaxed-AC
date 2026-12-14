@@ -721,6 +721,9 @@ public final class MovementProcessor {
                 pushersLastTick = p.entities().pushCandidatesNear(best.body.box((float) env.scale).inflate(0.2), p.entityId(), p.vehicleId());
             }
         }
+        // the predicted ground state only says something while the prediction follows the client
+        if (offset > tolerance) explainedTicks = 0;
+        else if (explainedTicks < 100) explainedTicks++;
         if (type == null) {
             // allowed movement that vanilla does not explain: carry on from the velocity it implies
             if (offset > tolerance) {
@@ -771,7 +774,10 @@ public final class MovementProcessor {
             accept(best.body, d);
         }
 
-        if (!d.hasMove && !uncertainTick && !p.checks().groundSpoof.claimedAirRecently()) {
+        // After movement vanilla does not explain (a speed or fly cheat, or one allowed by permission or with the movement
+        // checks off) the predicted ground and collision are guesses: a status packet "missing" then only echoes that
+        // movement. A client that holds back its status packets moves like vanilla, so it is still found.
+        if (!d.hasMove && !uncertainTick && explainedTicks >= 10 && !p.checks().groundSpoof.claimedAirRecently()) {
             p.checks().badPackets.missingStatus(best.body.onGround, best.body.horizontalCollision);
         }
         if (before.onGround) groundTicks++;
@@ -1035,6 +1041,8 @@ public final class MovementProcessor {
     }
 
     private int groundTicks;
+    /** Ticks in a row whose movement the prediction explained (up to 100). */
+    private int explainedTicks;
     private final dev.relaxedac.bukkit.check.movement.EdgeTaps edgeTaps = new dev.relaxedac.bukkit.check.movement.EdgeTaps();
     private PlayerBody tapFrom;
     private int tapTick, tapWalkOff;
@@ -1294,16 +1302,35 @@ public final class MovementProcessor {
         pShift = kShift;
     }
 
+    /**
+     * A setback is never skipped: a cap that let the movement through after N setbacks was a bypass (a fly cheat
+     * that kept flying used the cap up within seconds and then flew freely). Past the cap see {@link #setback}.
+     */
     private boolean allowSetback() {
-        long now = System.currentTimeMillis();
-        while (!setbackTimes.isEmpty() && now - setbackTimes.peekFirst() > 60_000) setbackTimes.pollFirst();
-        return setbackTimes.size() < p.plugin().config().maxSetbacksPerMinute;
+        return true;
     }
+
+    private long loopWarned;
 
     private void setback(PlayerBody legit) {
         alternates.clear();
         pushersLastTick = 0;
-        setbackTimes.addLast(System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        while (!setbackTimes.isEmpty() && now - setbackTimes.peekFirst() > 60_000) setbackTimes.pollFirst();
+        setbackTimes.addLast(now);
+        if (setbackTimes.size() > p.plugin().config().maxSetbacksPerMinute) {
+            // Held back non-stop: a cheat that keeps trying, or (the case the cap is for) a prediction that keeps
+            // going wrong. It stays held back either way, but from a clean state without the velocity it carried:
+            // a wrong prediction starts over from standing still, a cheat still gets nowhere.
+            legit = legit.clone();
+            legit.delta = Vec3d.ZERO;
+            legit.fallDistance = 0;
+            if (now - loopWarned > 60_000) {
+                loopWarned = now;
+                p.plugin().getLogger().warning(p.name + " was set back " + setbackTimes.size()
+                        + " times in a minute: still cheating, or a false flag (see /rac history " + p.name + ")");
+            }
+        }
         body = legit;
         pendingSetback = true;
         setbackAt = System.currentTimeMillis();
@@ -1313,16 +1340,7 @@ public final class MovementProcessor {
         p.setback(legit.x, legit.y, legit.z, yaw, pitch);
     }
 
-    /** /rac debug in plain words: does the last move match the game's own rules, and how far is it off? */
-    public String describePlain() {
-        double cm = lastOffset * 100;
-        String verdict = cm < 0.1 ? "§aMoves exactly like the normal game"
-                : cm < 3 ? String.format(Locale.ROOT, "§eLast move was %.1f cm off the normal game", cm)
-                : String.format(Locale.ROOT, "§cLast move was %.0f cm off the normal game", cm);
-        return verdict + (body.onGround ? " §7(on the ground)" : " §7(in the air)");
-    }
-
-    /** Technical line for /rac debug. */
+    /** Technical line for /rac info from the console. */
     public String describe() {
         return String.format(Locale.ROOT, "offset=%.6f cand=%s ground=%s pose=%s v=%s avg=%.1fus",
                 lastOffset, lastCandidate, body.onGround, body.pose, body.delta,

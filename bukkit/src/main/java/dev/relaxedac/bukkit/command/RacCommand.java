@@ -19,11 +19,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** {@code /rac}: alerts, info, history, verdict, exempt, debug, perf, calibration, reload. */
+/** {@code /rac}: alerts, info, history, replay, review, verdict, exempt, perf, calibration, reload. */
 public final class RacCommand implements TabExecutor, TabCompleter {
     private static final String P = "§8[§b§lRelaxed§3§lAC§8] §7";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
-    private static final List<String> SUBS = List.of("alerts", "info", "cortex", "history", "tp", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload", "replay");
+    private static final List<String> SUBS = List.of("alerts", "info", "cortex", "history", "settings", "verdict", "exempt", "perf", "calibration", "reload", "replay", "review");
     private final RelaxedAC plugin;
 
     /** Any one of these lets a player see the command. */
@@ -44,7 +44,8 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             return true;
         }
         String sub = a[0].toLowerCase(Locale.ROOT);
-        if (!s.hasPermission("relaxedac.command." + sub) && !s.hasPermission("relaxedac.admin")) {
+        String perm = sub.equals("review") ? "history" : sub; // marking flags goes with reading them
+        if (!s.hasPermission("relaxedac.command." + perm) && !s.hasPermission("relaxedac.admin")) {
             s.sendMessage(P + "§cNo permission.");
             return true;
         }
@@ -93,7 +94,6 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 for (String line : report.split("\n")) s.sendMessage("§7" + line);
             }
             case "history" -> history(s, a);
-            case "tp" -> teleport(s, a);
             case "settings" -> {
                 if (s instanceof Player p) plugin.scheduler().runAtEntity(p, () -> plugin.settingsMenus().openMain(p));
                 else s.sendMessage(P + "Open this in game, or edit plugins/RelaxedAC/config.yml and /rac reload.");
@@ -106,14 +106,9 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 s.sendMessage(P + rp.name + " is " + (rp.exempt() ? "§6exempt" : "§achecked again")
                         + (rp.exempt() && !rp.manuallyExempt() ? " §7(relaxedac.bypass permission)" : ""));
             }
-            case "debug" -> {
-                RacPlayer rp = target(s, a);
-                if (rp == null) return true;
-                s.sendMessage(P + "§f" + rp.name + "§7: " + rp.movement().describePlain());
-                if (!(s instanceof Player)) s.sendMessage("§8" + rp.movement().describe()); // console only: for developers
-            }
             case "perf" -> perf(s);
             case "replay" -> replay(s, a);
+            case "review" -> review(s, a);
             case "calibration" -> {
                 boolean cal = plugin.calibrating();
                 long started = plugin.calibrationStarted() == 0 ? System.currentTimeMillis() : plugin.calibrationStarted();
@@ -130,6 +125,66 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             default -> s.sendMessage(P + "Unknown sub-command.");
         }
         return true;
+    }
+
+    /**
+     * /rac review &lt;player&gt; &lt;looking|handled|clear&gt;: every flag of the player still kept that nobody marked
+     * (clear: every mark). /rac review &lt;player|uuid&gt; &lt;from&gt; &lt;to&gt; &lt;status&gt;: the flags of that
+     * time span (ms), what the buttons after a replay run.
+     */
+    private void review(CommandSender s, String[] a) {
+        if (!plugin.history().enabled()) {
+            s.sendMessage(P + "§cFlag history is disabled (see history: in config.yml).");
+            return;
+        }
+        if (a.length != 3 && a.length != 5) {
+            s.sendMessage(P + "Usage: /rac review <player> <looking|handled|clear> §8- marks its flags; in /rac history: shift-click a flag");
+            return;
+        }
+        String st = a[a.length - 1].toLowerCase(Locale.ROOT);
+        String status = switch (st) {
+            case "looking", "look", "looked" -> dev.relaxedac.bukkit.history.FlagStore.LOOKING;
+            case "handled", "done" -> dev.relaxedac.bukkit.history.FlagStore.HANDLED;
+            case "clear", "none" -> null;
+            default -> "?";
+        };
+        if ("?".equals(status)) {
+            s.sendMessage(P + "§cMark as looking, handled or clear.");
+            return;
+        }
+        long from = 0, to = System.currentTimeMillis();
+        if (a.length == 5) {
+            try {
+                from = Long.parseLong(a[2]);
+                to = Long.parseLong(a[3]);
+            } catch (NumberFormatException e) {
+                s.sendMessage(P + "§cFrom and to are times in milliseconds.");
+                return;
+            }
+        }
+        long f0 = from, t0 = to;
+        boolean all = a.length == 3;
+        String staff = s instanceof Player p ? p.getName() : "Console";
+        java.util.concurrent.CompletableFuture<java.util.UUID> who;
+        try {
+            who = java.util.concurrent.CompletableFuture.completedFuture(java.util.UUID.fromString(a[1]));
+        } catch (IllegalArgumentException notUuid) {
+            who = plugin.history().lookup(a[1]);
+        }
+        who.thenCompose(uuid -> {
+            if (uuid == null) {
+                s.sendMessage(P + "§cNo flags stored for " + a[1] + ".");
+                return java.util.concurrent.CompletableFuture.completedFuture(null);
+            }
+            String name = Bukkit.getOfflinePlayer(uuid).getName() == null ? a[1] : Bukkit.getOfflinePlayer(uuid).getName();
+            return plugin.history().mark(uuid, f0, t0, status, staff, all && status != null).thenAccept(n -> {
+                if (n == 0) s.sendMessage(P + "No flags to mark" + (all && status != null ? " §8(all of " + name + "'s flags are marked already)" : "."));
+                else dev.relaxedac.bukkit.gui.HistoryMenus.announce(plugin, staff, name, status, all ? "flags §8(" + n + ")" : n == 1 ? "flag" : n + " flags");
+            });
+        }).exceptionally(t -> {
+            s.sendMessage(P + "§cCould not mark: " + t.getMessage());
+            return null;
+        });
     }
 
     /** /rac replay &lt;player&gt; [n] [speed] | /rac replay stop | /rac replay pov */
@@ -174,23 +229,33 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             return;
         }
         if (a.length < 3) {
-            s.sendMessage(P + "Replays of §f" + name + "§7 (newest first, click one to watch):");
-            for (int i = 0; i < Math.min(10, clips.size()); i++) {
-                var c = clips.get(i);
-                String cmd = "/rac replay " + name + " " + (i + 1);
-                String line = "§8 " + (i + 1) + ". §c" + c.label().replace('-', ' ') + " §7" + dev.relaxedac.bukkit.replay.ReplayStore.ago(c.time());
-                if (s instanceof Player p) {
-                    net.md_5.bungee.api.chat.BaseComponent[] parts = net.md_5.bungee.api.chat.TextComponent.fromLegacyText(line + " §e[watch]");
-                    for (var part : parts) {
-                        part.setClickEvent(new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, cmd));
-                        part.setHoverEvent(new net.md_5.bungee.api.chat.HoverEvent(net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT,
-                                new net.md_5.bungee.api.chat.hover.content.Text("§7Play it here (only you see it)\n§8" + cmd + " [speed 0.25-4]")));
+            // each with what staff made of its flags (handled, looked into, or nobody yet)
+            String shown = name;
+            List<long[]> spans = new ArrayList<>();
+            for (int i = 0; i < Math.min(10, clips.size()); i++) spans.add(new long[]{clips.get(i).time(), clips.get(i).end()});
+            plugin.history().reviewOf(uuid, spans).handle((rv, err) -> {
+                s.sendMessage(P + "Replays of §f" + shown + "§7 (newest first, click one to watch):");
+                for (int i = 0; i < spans.size(); i++) {
+                    var c = clips.get(i);
+                    var r = rv == null ? null : rv.get(i);
+                    String cmd = "/rac replay " + shown + " " + (i + 1);
+                    String line = "§8 " + (i + 1) + ". §c" + c.label().replace('-', ' ') + " §7" + dev.relaxedac.bukkit.replay.ReplayStore.ago(c.time())
+                            + " §8(" + Math.max(1, (c.end() - c.time() + 500) / 1000) + " s) " + reviewTag(r);
+                    if (s instanceof Player p) {
+                        net.md_5.bungee.api.chat.BaseComponent[] parts = net.md_5.bungee.api.chat.TextComponent.fromLegacyText(line + " §e[watch]");
+                        String hover = "§7Play it here (only you see it)\n§8" + cmd + " [speed 0.25-4]" + reviewHover(r);
+                        for (var part : parts) {
+                            part.setClickEvent(new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, cmd));
+                            part.setHoverEvent(new net.md_5.bungee.api.chat.HoverEvent(net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT,
+                                    new net.md_5.bungee.api.chat.hover.content.Text(hover)));
+                        }
+                        p.spigot().sendMessage(parts);
+                    } else {
+                        s.sendMessage(line);
                     }
-                    p.spigot().sendMessage(parts);
-                } else {
-                    s.sendMessage(line);
                 }
-            }
+                return null;
+            });
             return;
         }
         if (!(s instanceof Player staff)) {
@@ -227,23 +292,22 @@ public final class RacCommand implements TabExecutor, TabCompleter {
         return rp;
     }
 
-    /** {@code /rac tp <x> <y> <z> <world>}: what a click on a flag runs. */
-    private void teleport(CommandSender s, String[] a) {
-        org.bukkit.World w = a.length < 5 ? null : Bukkit.getWorld(String.join(" ", java.util.Arrays.copyOfRange(a, 4, a.length)));
-        double x, y, z;
-        try {
-            x = Double.parseDouble(a[1]);
-            y = Double.parseDouble(a[2]);
-            z = Double.parseDouble(a[3]);
-        } catch (RuntimeException e) {
-            x = y = z = Double.NaN;
-        }
-        if (!(s instanceof Player p) || w == null || !(Math.abs(x) < 3.0E7 && Math.abs(y) < 1.0E5 && Math.abs(z) < 3.0E7)) {
-            s.sendMessage(P + "§cThat place is not on this server. Use: /rac tp <x> <y> <z> <world>");
-            return;
-        }
-        org.bukkit.Location to = new org.bukkit.Location(w, x, y, z, p.getLocation().getYaw(), p.getLocation().getPitch());
-        plugin.scheduler().runAtEntity(p, () -> p.teleport(to));
+    /** A replay's review state in a few characters: handled, looked into, partly, or nothing (nobody marked it). */
+    public static String reviewTag(dev.relaxedac.bukkit.history.FlagStore.SpanReview r) {
+        if (r == null || !r.any()) return "";
+        if (r.looking() > 0) return "§e● looking into";
+        if (r.open() == 0) return "§a✔ handled";
+        if (r.handled() > 0) return "§7◐ partly handled";
+        return "";
+    }
+
+    /** Who marked a replay's flags, for its hover. */
+    public static String reviewHover(dev.relaxedac.bukkit.history.FlagStore.SpanReview r) {
+        if (r == null || !r.any()) return "";
+        if (r.looking() > 0) return "\n§e● " + r.staff() + " is looking into it";
+        if (r.open() == 0) return "\n§a✔ Handled by " + r.staff();
+        if (r.handled() > 0) return "\n§7" + r.handled() + " of " + (r.open() + r.handled()) + " flags handled by " + r.staff();
+        return "\n§8Nobody marked these flags yet";
     }
 
     /** {@code /rac info} for staff: what matters, in words. The console gets the numbers as well. */
@@ -389,11 +453,20 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             chunks += rp.world().loadedChunks();
         }
         Runtime rt = Runtime.getRuntime();
+        // the anticheat's own memory: its copies of the world (shared sections once) and, per player, the replay
+        // ring (~45 KB) and the checks, trackers and history (~60 KB)
+        java.util.Set<dev.relaxedac.bukkit.engine.world.Section> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        long worldBytes = 0;
+        for (RacPlayer rp : plugin.players()) worldBytes += rp.world().memoryBytes(seen);
+        for (dev.relaxedac.bukkit.engine.world.Section sec : seen) worldBytes += sec.memoryBytes() + 32;
+        long ownBytes = worldBytes + plugin.players().size() * 105_000L;
         s.sendMessage(P + "Performance");
         s.sendMessage(String.format(Locale.ROOT, "§7 Players §f%d §7Simulated ticks §f%d §7avg §f%.1fµs",
                 plugin.players().size(), sims, sims == 0 ? 0.0 : nanos / 1000.0 / sims));
-        s.sendMessage(String.format(Locale.ROOT, "§7 Replica chunks §f%d §7Shared sections §f%d §7Heap §f%d/%d MB",
-                chunks, plugin.sectionCache().size(), (rt.totalMemory() - rt.freeMemory()) >> 20, rt.maxMemory() >> 20));
+        s.sendMessage(String.format(Locale.ROOT, "§7 Anticheat memory §f≈%.1f MB §7(world copies §f%.1f MB§7: %d chunks, %d shared sections)",
+                ownBytes / 1048576.0, worldBytes / 1048576.0, chunks, plugin.sectionCache().size()));
+        s.sendMessage(String.format(Locale.ROOT, "§8 Whole server (every plugin and world): %d/%d MB in use",
+                (rt.totalMemory() - rt.freeMemory()) >> 20, rt.maxMemory() >> 20));
         s.sendMessage(String.format(Locale.ROOT, "§7 History queue §f%d §7Network §f%s", plugin.history().queued(),
                 plugin.network().active() ? "linked (" + plugin.network().zoneName() + ")" : "off"));
         // anticheat CPU on the network threads since the last /rac perf
@@ -438,6 +511,8 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             for (Player p : Bukkit.getOnlinePlayers()) if (p.getName().toLowerCase(Locale.ROOT).startsWith(a[1].toLowerCase(Locale.ROOT))) out.add(p.getName());
         } else if (a.length == 2) {
             for (Player p : Bukkit.getOnlinePlayers()) if (p.getName().toLowerCase(Locale.ROOT).startsWith(a[1].toLowerCase(Locale.ROOT))) out.add(p.getName());
+        } else if (a.length == 3 && a[0].equalsIgnoreCase("review")) {
+            for (String st : List.of("looking", "handled", "clear")) if (st.startsWith(a[2].toLowerCase(Locale.ROOT))) out.add(st);
         } else if (a.length == 3 && a[0].equalsIgnoreCase("verdict")) {
             out.add("cheater");
             out.add("legit");

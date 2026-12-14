@@ -34,9 +34,10 @@ history:
 # (the oldest clips go first). Watching: /rac replay <player>. Only the viewer sees the replay.
 replay:
   enabled: true
-  seconds-before: 15         # 1-25
-  seconds-after: 3           # 0-5
-  seconds-between-clips: 10  # one clip per player per this many seconds (flags close together share a clip)
+  seconds-before: 15         # 1-25: a clip starts this long before the first flag
+  seconds-after: 8           # 0-15: and ends this long after the last one
+  seconds-between-clips: 10  # flags less than this apart are one clip: it keeps recording while they go on
+  max-seconds: 300           # 30-600: a longer stretch of flags goes on in a next clip
   keep-days: 14
   max-mb: 50
   free-camera: true          # the viewer flies freely (or looks through the player's eyes: /rac replay pov) while
@@ -47,7 +48,8 @@ network:
   secret: ""
 
 setbacks:
-  max-per-minute: 120      # safety cap so a broken client can never be stuck in a setback loop
+  max-per-minute: 120      # past this many setbacks in a minute the player is still held back, but from standing
+                           # still (so a wrong prediction cannot loop), and the console is told once a minute
 
 punishments:
   enabled: false           # run punish-commands when a check reaches its punish-vl. Off by default: Relaxed AC

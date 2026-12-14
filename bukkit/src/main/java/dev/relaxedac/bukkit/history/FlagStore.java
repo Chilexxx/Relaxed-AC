@@ -31,14 +31,21 @@ import java.util.concurrent.TimeUnit;
 public final class FlagStore {
     public record Row(long time, String server, UUID uuid, String name, String check, String type, String category,
                       double vl, int merged, String details, int ping, boolean bedrock, String client, int clientScore,
-                      AlertManager.Place place) {
+                      AlertManager.Place place, Review review) {
     }
 
+    /** A staff member's mark on a flag: {@link #LOOKING} (someone is on it) or {@link #HANDLED}; null = not reviewed yet. */
+    public record Review(String status, String staff, long at) {
+    }
+
+    public static final String LOOKING = "looking", HANDLED = "handled";
+
+    /** {@code open}: flags nobody has marked yet; {@code looking}: flags someone is looking into. */
     public record PlayerSummary(UUID uuid, String name, int flags, long lastTime, String lastServer, String topCheck,
-                                String client, boolean bedrock) {
+                                String client, boolean bedrock, int open, int looking) {
     }
 
-    public record CheckSummary(String check, int flags, double maxVl, long lastTime) {
+    public record CheckSummary(String check, int flags, double maxVl, long lastTime, int open, int looking) {
     }
 
     private final RelaxedAC plugin;
@@ -149,6 +156,9 @@ public final class FlagStore {
                     + " name VARCHAR(16), flags INT, max_vl DOUBLE, last_time BIGINT, last_server VARCHAR(48), client VARCHAR(160),"
                     + " bedrock INT, PRIMARY KEY (day, uuid, check_name))");
             s.execute("CREATE TABLE IF NOT EXISTS rac_verdicts (time BIGINT, uuid CHAR(36), name VARCHAR(16), verdict VARCHAR(16), staff VARCHAR(32))");
+            // staff marks on flags, by the flag's player and time (shared by every server of a network on MySQL)
+            s.execute("CREATE TABLE IF NOT EXISTS rac_reviews (uuid CHAR(36) NOT NULL, time BIGINT NOT NULL, status VARCHAR(16),"
+                    + " staff VARCHAR(32), at BIGINT, PRIMARY KEY (uuid, time))");
             // a database from before flags had a place
             for (String column : new String[]{"world VARCHAR(64)", "x DOUBLE", "y DOUBLE", "z DOUBLE"}) {
                 try {
@@ -196,12 +206,12 @@ public final class FlagStore {
         String server = plugin.network().zoneName();
         for (AlertManager.Flag f : batch) {
             Row r = new Row(f.time(), server, f.uuid(), f.name(), f.check(), f.type(), f.category(), f.vl(), 1,
-                    trim(f.details(), 512), f.ping(), f.bedrock(), trim(f.client(), 160), f.clientScore(), f.place());
+                    trim(f.details(), 512), f.ping(), f.bedrock(), trim(f.client(), 160), f.clientScore(), f.place(), null);
             if (pending != null && pending.uuid().equals(r.uuid()) && pending.check().equals(r.check())
                     && pending.type().equals(r.type()) && r.time() - pending.time() < 3000) {
                 pending = new Row(pending.time(), pending.server(), pending.uuid(), pending.name(), pending.check(), pending.type(),
                         pending.category(), Math.max(pending.vl(), r.vl()), pending.merged() + 1, r.details(), r.ping(),
-                        r.bedrock(), r.client(), r.clientScore(), r.place());
+                        r.bedrock(), r.client(), r.clientScore(), r.place(), null);
             } else {
                 if (pending != null) rows.add(pending);
                 pending = r;
@@ -299,6 +309,10 @@ public final class FlagStore {
                 }
                 if (deleted > 0) Thread.sleep(50); // let other writers in
             } while (deleted >= 5000);
+            try (PreparedStatement ps = writeConn.prepareStatement("DELETE FROM rac_reviews WHERE time < ?")) {
+                ps.setLong(1, cutoff);
+                ps.executeUpdate();
+            }
             // summaries are tiny: keep them four times longer for long-term overviews
             try (PreparedStatement ps = writeConn.prepareStatement("DELETE FROM rac_daily WHERE day < ?")) {
                 ps.setInt(1, cutoffDay - retentionDays * 3);
@@ -346,7 +360,7 @@ public final class FlagStore {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         UUID id = UUID.fromString(rs.getString(1));
-                        out.add(new PlayerSummary(id, rs.getString(2), rs.getInt(3), rs.getLong(4), null, null, null, rs.getInt(5) != 0));
+                        out.add(new PlayerSummary(id, rs.getString(2), rs.getInt(3), rs.getLong(4), null, null, null, rs.getInt(5) != 0, 0, 0));
                     }
                 }
             }
@@ -373,7 +387,12 @@ public final class FlagStore {
                         }
                     }
                 }
-                full.add(new PlayerSummary(s.uuid(), s.name(), s.flags(), s.lastTime(), server, top, client, s.bedrock()));
+                int open = 0, looking = 0;
+                for (int[] n : reviewCounts(c, s.uuid(), since * 86_400_000L).values()) {
+                    open += n[0];
+                    looking += n[1];
+                }
+                full.add(new PlayerSummary(s.uuid(), s.name(), s.flags(), s.lastTime(), server, top, client, s.bedrock(), open, looking));
             }
             return full;
         });
@@ -383,12 +402,16 @@ public final class FlagStore {
         int since = (int) (System.currentTimeMillis() / 86_400_000L) - days + 1;
         return query(c -> {
             List<CheckSummary> out = new ArrayList<>();
+            java.util.Map<String, int[]> reviews = reviewCounts(c, uuid, since * 86_400_000L);
             try (PreparedStatement ps = c.prepareStatement("SELECT check_name, SUM(flags), MAX(max_vl), MAX(last_time) FROM rac_daily"
                     + " WHERE uuid = ? AND day >= ? GROUP BY check_name ORDER BY SUM(flags) DESC")) {
                 ps.setString(1, uuid.toString());
                 ps.setInt(2, since);
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) out.add(new CheckSummary(rs.getString(1), rs.getInt(2), rs.getDouble(3), rs.getLong(4)));
+                    while (rs.next()) {
+                        int[] n = reviews.getOrDefault(rs.getString(1), new int[2]);
+                        out.add(new CheckSummary(rs.getString(1), rs.getInt(2), rs.getDouble(3), rs.getLong(4), n[0], n[1]));
+                    }
                 }
             }
             return out;
@@ -400,9 +423,11 @@ public final class FlagStore {
         long since = System.currentTimeMillis() - days * 86_400_000L;
         return query(c -> {
             List<Row> out = new ArrayList<>();
-            String sql = "SELECT time, server, name, check_name, type, category, vl, merged, details, ping, bedrock, client, client_score, world, x, y, z"
-                    + " FROM rac_flags WHERE uuid = ? AND time >= ?" + (check == null ? "" : " AND check_name = ?")
-                    + " ORDER BY time DESC LIMIT ? OFFSET ?";
+            String sql = "SELECT f.time, f.server, f.name, f.check_name, f.type, f.category, f.vl, f.merged, f.details, f.ping, f.bedrock,"
+                    + " f.client, f.client_score, f.world, f.x, f.y, f.z, r.status, r.staff, r.at"
+                    + " FROM rac_flags f LEFT JOIN rac_reviews r ON r.uuid = f.uuid AND r.time = f.time"
+                    + " WHERE f.uuid = ? AND f.time >= ?" + (check == null ? "" : " AND f.check_name = ?")
+                    + " ORDER BY f.time DESC LIMIT ? OFFSET ?";
             try (PreparedStatement ps = c.prepareStatement(sql)) {
                 int i = 1;
                 ps.setString(i++, uuid.toString());
@@ -415,7 +440,8 @@ public final class FlagStore {
                         out.add(new Row(rs.getLong(1), rs.getString(2), uuid, rs.getString(3), rs.getString(4), rs.getString(5),
                                 rs.getString(6), rs.getDouble(7), rs.getInt(8), rs.getString(9), rs.getInt(10), rs.getInt(11) != 0,
                                 rs.getString(12), rs.getInt(13),
-                                new AlertManager.Place(rs.getString(14), rs.getDouble(15), rs.getDouble(16), rs.getDouble(17))));
+                                new AlertManager.Place(rs.getString(14), rs.getDouble(15), rs.getDouble(16), rs.getDouble(17)),
+                                rs.getString(18) == null ? null : new Review(rs.getString(18), rs.getString(19), rs.getLong(20))));
                     }
                 }
             }
@@ -433,6 +459,127 @@ public final class FlagStore {
                 }
             }
         });
+    }
+
+    /** Per check: {flags nobody marked, flags someone is looking into} of {@code uuid} since {@code since}. */
+    /** What staff made of the flags of one stretch (a replay): how many nobody marked, are looked into, are handled, and by whom. */
+    public record SpanReview(int open, int looking, int handled, String staff) {
+        public boolean any() { return open + looking + handled > 0; }
+    }
+
+    /** For each stretch {from, to} (inclusive) of {@code uuid}'s flags, what staff made of them. */
+    public CompletableFuture<List<SpanReview>> reviewOf(UUID uuid, List<long[]> spans) {
+        return query(c -> {
+            List<SpanReview> out = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT r.status, SUM(f.merged), MAX(r.staff) FROM rac_flags f LEFT JOIN rac_reviews r"
+                    + " ON r.uuid = f.uuid AND r.time = f.time WHERE f.uuid = ? AND f.time BETWEEN ? AND ? GROUP BY r.status")) {
+                for (long[] span : spans) {
+                    ps.setString(1, uuid.toString());
+                    ps.setLong(2, span[0]);
+                    ps.setLong(3, span[1]);
+                    int open = 0, looking = 0, handled = 0;
+                    String lookBy = null, handBy = null;
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String st = rs.getString(1);
+                            int n = rs.getInt(2);
+                            if (st == null) open += n;
+                            else if (LOOKING.equals(st)) {
+                                looking += n;
+                                lookBy = rs.getString(3);
+                            } else {
+                                handled += n;
+                                handBy = rs.getString(3);
+                            }
+                        }
+                    }
+                    out.add(new SpanReview(open, looking, handled, looking > 0 ? lookBy : handBy));
+                }
+            }
+            return out;
+        });
+    }
+
+    private static java.util.Map<String, int[]> reviewCounts(Connection c, UUID uuid, long since) throws SQLException {
+        java.util.Map<String, int[]> out = new java.util.HashMap<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT f.check_name, r.status, SUM(f.merged) FROM rac_flags f LEFT JOIN rac_reviews r"
+                + " ON r.uuid = f.uuid AND r.time = f.time WHERE f.uuid = ? AND f.time >= ? GROUP BY f.check_name, r.status")) {
+            ps.setString(1, uuid.toString());
+            ps.setLong(2, since);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int[] n = out.computeIfAbsent(rs.getString(1), k -> new int[2]);
+                    String st = rs.getString(2);
+                    if (st == null) n[0] += rs.getInt(3);
+                    else if (LOOKING.equals(st)) n[1] += rs.getInt(3);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Marks the flags of {@code uuid} between {@code from} and {@code to} (inclusive) as {@code status}
+     * ({@link #LOOKING} or {@link #HANDLED}; null clears the mark). {@code onlyOpen}: leave flags someone already
+     * marked alone. Runs on the writer thread, after the flags still waiting there are written, so even a flag
+     * of the last seconds is marked. Completes with how many flags changed.
+     */
+    public CompletableFuture<Integer> mark(UUID uuid, long from, long to, String status, String staff, boolean onlyOpen) {
+        CompletableFuture<Integer> done = new CompletableFuture<>();
+        writer.execute(() -> {
+            if (!enabled) {
+                done.completeExceptionally(new IllegalStateException("flag history is not enabled"));
+                return;
+            }
+            try {
+                flush();
+                if (pending != null) {
+                    write(List.of(pending));
+                    pending = null;
+                }
+                String sql = status == null
+                        ? "DELETE FROM rac_reviews WHERE uuid = ? AND time BETWEEN ? AND ?"
+                        : "REPLACE INTO rac_reviews (uuid, time, status, staff, at) SELECT DISTINCT uuid, time, ?, ?, ? FROM rac_flags"
+                        + " WHERE uuid = ? AND time BETWEEN ? AND ?"
+                        + (onlyOpen ? " AND NOT EXISTS (SELECT 1 FROM rac_reviews r WHERE r.uuid = rac_flags.uuid AND r.time = rac_flags.time)" : "");
+                // flags of one moment (the same millisecond) share one mark; the count is of flags, as the menus show them
+                String count = "SELECT COALESCE(SUM(f.merged), 0) FROM rac_flags f JOIN rac_reviews r ON r.uuid = f.uuid AND r.time = f.time"
+                        + " WHERE f.uuid = ? AND f.time BETWEEN ? AND ?" + (status == null ? "" : " AND r.staff = ? AND r.at = ?");
+                long at = System.currentTimeMillis();
+                int before = status == null ? count(count, uuid, from, to, null, 0) : 0;
+                try (PreparedStatement ps = writeConn.prepareStatement(sql)) {
+                    int i = 1;
+                    if (status != null) {
+                        ps.setString(i++, status);
+                        ps.setString(i++, trim(staff, 32));
+                        ps.setLong(i++, at);
+                    }
+                    ps.setString(i++, uuid.toString());
+                    ps.setLong(i++, from);
+                    ps.setLong(i, to);
+                    ps.executeUpdate();
+                }
+                done.complete(status == null ? before : count(count, uuid, from, to, trim(staff, 32), at));
+            } catch (Throwable t) {
+                done.completeExceptionally(t);
+            }
+        });
+        return done;
+    }
+
+    private int count(String sql, UUID uuid, long from, long to, String staff, long at) throws SQLException {
+        try (PreparedStatement ps = writeConn.prepareStatement(sql)) {
+            ps.setString(1, uuid.toString());
+            ps.setLong(2, from);
+            ps.setLong(3, to);
+            if (staff != null) {
+                ps.setString(4, staff);
+                ps.setLong(5, at);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
     }
 
     public void recordVerdict(UUID uuid, String name, String verdict, String staff) {

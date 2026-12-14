@@ -56,6 +56,7 @@ public final class Menu implements InventoryHolder {
         if (meta != null) {
             meta.setDisplayName(name);
             meta.setLore(new ArrayList<>(lore));
+            meta.addItemFlags(org.bukkit.inventory.ItemFlag.HIDE_ATTRIBUTES); // no "6 Attack Damage" under a sword icon
             it.setItemMeta(meta);
         }
         return it;

@@ -16,6 +16,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -46,9 +48,14 @@ public final class AlertManager {
 
         public String text() { return (int) Math.floor(x) + " " + (int) Math.floor(y) + " " + (int) Math.floor(z); }
 
-        /** The command that takes staff there. */
-        public String command() {
-            return String.format(java.util.Locale.ROOT, "/rac tp %.2f %.2f %.2f %s", x, y, z, world);
+        /**
+         * The command that takes staff there: the game's own /tp, or (from another world) /execute in that world,
+         * since /tp alone cannot change worlds. {@code viewerWorld}: the world the staff member is in.
+         */
+        public String command(String viewerWorld) {
+            String at = String.format(java.util.Locale.ROOT, "%.2f %.2f %.2f", x, y, z);
+            org.bukkit.World w = viewerWorld == null || viewerWorld.equals(world) ? null : Bukkit.getWorld(world);
+            return w == null ? "/tp " + at : "/execute in " + w.getKey() + " run tp @s " + at;
         }
     }
 
@@ -59,7 +66,26 @@ public final class AlertManager {
     }
 
     private final RelaxedAC plugin;
-    private final ExecutorService worker;
+    private final java.util.concurrent.ScheduledExecutorService worker;
+    /** Alerts of one player while it keeps flagging, gathered into one line (worker thread only). */
+    private final Map<UUID, Burst> bursts = new java.util.HashMap<>();
+    /** The first gathering after an alert line, and the longest (it doubles while the player keeps flagging). */
+    private static final long GROUP_FIRST_MS = 5000, GROUP_MAX_MS = 30_000;
+
+    /** Flags that stop for this long are sent at once (the line never comes long after the cheating stopped). */
+    private static final long GROUP_QUIET_MS = 1500;
+
+    private static final class Burst {
+        long window = GROUP_FIRST_MS;
+        long lineAt, lastFlag;
+        final Map<String, Held> held = new java.util.LinkedHashMap<>();
+    }
+
+    /** One kind of flag in a gathered line: how many, and its strongest flag. */
+    private static final class Held {
+        Flag flag;
+        int count;
+    }
     private final Set<UUID> toggled = ConcurrentHashMap.newKeySet();
     private final Map<String, long[]> merge = new ConcurrentHashMap<>(); // key -> {lastShownMillis}
     private final Map<String, AtomicInteger> mergeCount = new ConcurrentHashMap<>();
@@ -68,7 +94,7 @@ public final class AlertManager {
 
     public AlertManager(RelaxedAC plugin) {
         this.plugin = plugin;
-        this.worker = Executors.newSingleThreadExecutor(r -> {
+        this.worker = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "RelaxedAC-Alerts");
             t.setDaemon(true);
             return t;
@@ -166,10 +192,7 @@ public final class AlertManager {
                 if (show && plugin.replays() != null) plugin.replays().onFlag(f);
                 if (show) {
                     if (plugin.config().consoleAlerts) Bukkit.getConsoleSender().sendMessage(line);
-                    net.md_5.bungee.api.chat.BaseComponent[] compact = compact(server, f, n);
-                    for (Player staff : Bukkit.getOnlinePlayers()) {
-                        if (staff.hasPermission("relaxedac.alerts") && enabledFor(staff)) staff.spigot().sendMessage(compact);
-                    }
+                    offer(server, f, n);
                     plugin.network().sendAlert(f, n);
                 }
             }
@@ -183,13 +206,15 @@ public final class AlertManager {
      * In-game alert: one short line (no wrapping in chat); hover for the details, click for /rac info.
      */
     @SuppressWarnings("deprecation")
-    private net.md_5.bungee.api.chat.BaseComponent[] compact(String server, Flag f, int count) {
+    private net.md_5.bungee.api.chat.BaseComponent[] compact(String server, Flag f, int count, String viewerWorld, List<Held> kinds) {
+        boolean many = kinds.size() > 1;
         String S = "\u00a7";
         StringBuilder sb = new StringBuilder();
         sb.append(S).append("8[").append(S).append("b").append(S).append("lR").append(S).append("3").append(S).append("lAC").append(S).append("8] ");
         sb.append(S).append("f").append(f.name());
         if (f.bedrock()) sb.append(' ').append(S).append("2[BE]");
         sb.append(' ').append(S).append("8\u2716 ").append(AlertFormat.categoryColor(f.category())).append(shortLabel(f.check(), f.type()));
+        if (many) sb.append(' ').append(S).append("7+").append(kinds.size() - 1).append(" more");
         if (count > 1) sb.append(' ').append(S).append("8x").append(count);
         sb.append(' ').append(dev.relaxedac.common.style.Certainty.label(f.check(), f.type(), f.vl()));
         if (f.punish()) sb.append(' ').append(S).append("4").append(S).append("l\u26a0");
@@ -197,6 +222,21 @@ public final class AlertManager {
         hover.append(S).append("f").append(f.name()).append(S).append("7 \u00b7 ").append(cap(f.check())).append(" (").append(f.type()).append(")");
         if (server != null && !server.isEmpty()) hover.append(S).append("8 on ").append(server);
         hover.append('\n');
+        if (many) {
+            // every kind it set off, the one that names it first
+            List<Held> sorted = new ArrayList<>(kinds);
+            sorted.sort((a, b) -> a.flag == f ? -1 : b.flag == f ? 1 : a.count != b.count ? Integer.compare(b.count, a.count)
+                    : Integer.compare(MainKind.rank(b.flag.check(), b.flag.type()), MainKind.rank(a.flag.check(), a.flag.type())));
+            hover.append(S).append("7").append(kinds.size()).append(" kinds of flags together:\n");
+            for (int i = 0; i < Math.min(8, sorted.size()); i++) {
+                Held h = sorted.get(i);
+                hover.append(S).append("8 \u2022 ").append(S).append("f").append(shortLabel(h.flag.check(), h.flag.type()))
+                        .append(S).append("8 x").append(h.count).append(' ')
+                        .append(dev.relaxedac.common.style.Certainty.label(h.flag.check(), h.flag.type(), h.flag.vl())).append('\n');
+            }
+            if (sorted.size() > 8) hover.append(S).append("8 ... and ").append(sorted.size() - 8).append(" more\n");
+            hover.append('\n');
+        }
         hover.append(S).append("f").append(dev.relaxedac.common.style.PlainReason.of(f.check(), f.type(), f.details())).append('\n');
         hover.append(S).append("7Sure: ").append(dev.relaxedac.common.style.Certainty.label(f.check(), f.type(), f.vl())).append('\n');
         hover.append(S).append("7Ping: ").append(AlertFormat.pingColor(f.ping())).append(f.ping()).append("ms\n");
@@ -207,7 +247,7 @@ public final class AlertManager {
         net.md_5.bungee.api.chat.BaseComponent[] parts = net.md_5.bungee.api.chat.TextComponent.fromLegacyText(sb.toString());
         net.md_5.bungee.api.chat.HoverEvent he = new net.md_5.bungee.api.chat.HoverEvent(net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT,
                 new net.md_5.bungee.api.chat.hover.content.Text(net.md_5.bungee.api.chat.TextComponent.fromLegacyText(hover.toString())));
-        net.md_5.bungee.api.chat.ClickEvent ce = new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, f.place().known() ? f.place().command() : "/rac info " + f.name());
+        net.md_5.bungee.api.chat.ClickEvent ce = new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, f.place().known() ? f.place().command(viewerWorld) : "/rac info " + f.name());
         for (net.md_5.bungee.api.chat.BaseComponent c : parts) {
             c.setHoverEvent(he);
             c.setClickEvent(ce);
@@ -215,8 +255,80 @@ public final class AlertManager {
         return parts;
     }
 
+    /**
+     * One player's alerts as few lines: the first goes out at once; what follows is gathered and sent as one line
+     * ("Fly +4 more x45") as soon as the flags stop for 1.5 s, or while they go on every 5 s, doubling up to 30 s.
+     */
+    private void offer(String server, Flag f, int count) {
+        long now = System.currentTimeMillis();
+        Burst b = bursts.get(f.uuid());
+        if (b == null) {
+            Burst nb = new Burst();
+            nb.lineAt = nb.lastFlag = now;
+            bursts.put(f.uuid(), nb);
+            Held h = new Held();
+            h.flag = f;
+            h.count = count;
+            sendLine(server, f, count, List.of(h));
+            worker.schedule(() -> flushBurst(server, f.uuid(), nb), 500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return;
+        }
+        b.lastFlag = now;
+        Held h = b.held.computeIfAbsent(f.check() + "|" + f.type(), k -> new Held());
+        h.count += count;
+        if (h.flag == null || f.punish() || (!h.flag.punish() && f.vl() >= h.flag.vl())) h.flag = f;
+    }
+
+    /** Twice a second while a player's flags are gathered: sends them when they paused or the window is over. */
+    private void flushBurst(String server, UUID uuid, Burst b) {
+        try {
+            if (bursts.get(uuid) != b) return;
+            long now = System.currentTimeMillis();
+            boolean quiet = now - b.lastFlag >= GROUP_QUIET_MS;
+            if (b.held.isEmpty() ? now - b.lastFlag >= 3000 : false) { // it stopped flagging: the next flag gets a line at once
+                bursts.remove(uuid);
+                return;
+            }
+            if (b.held.isEmpty() || (!quiet && now - b.lineAt < b.window)) {
+                worker.schedule(() -> flushBurst(server, uuid, b), 500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                return;
+            }
+            Map<String, int[]> counts = new java.util.LinkedHashMap<>();
+            int total = 0;
+            for (Map.Entry<String, Held> e : b.held.entrySet()) {
+                counts.put(e.getKey(), new int[]{e.getValue().count});
+                total += e.getValue().count;
+            }
+            Held main = b.held.get(MainKind.pick(counts));
+            List<Held> kinds = new ArrayList<>(b.held.values());
+            b.held.clear();
+            sendLine(server, main.flag, total, kinds);
+            b.lineAt = now;
+            if (!quiet) b.window = Math.min(GROUP_MAX_MS, b.window * 2);
+            worker.schedule(() -> flushBurst(server, uuid, b), 500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            bursts.remove(uuid);
+            plugin.getLogger().warning("Alert delivery failed: " + t);
+        }
+    }
+
+    /** One alert line to staff; clicking it teleports with /tp (staff in another world: /execute in that world). */
+    private void sendLine(String server, Flag f, int count, List<Held> kinds) {
+        net.md_5.bungee.api.chat.BaseComponent[] here = null, elsewhere = null;
+        for (Player staff : Bukkit.getOnlinePlayers()) {
+            if (!staff.hasPermission("relaxedac.alerts") || !enabledFor(staff)) continue;
+            if (staff.getWorld().getName().equals(f.place().world())) {
+                if (here == null) here = compact(server, f, count, f.place().world(), kinds);
+                staff.spigot().sendMessage(here);
+            } else {
+                if (elsewhere == null) elsewhere = compact(server, f, count, "", kinds);
+                staff.spigot().sendMessage(elsewhere);
+            }
+        }
+    }
+
     /** "Simulation (Speed)" → "Speed", "Reach (Distance)" → "Reach", "Badpackets (TinyMove)" → "BadPackets/TinyMove". */
-    static String shortLabel(String check, String type) {
+    public static String shortLabel(String check, String type) {
         String c = cap(check);
         if (type == null || type.isEmpty()) return c;
         switch (check) {

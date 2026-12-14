@@ -9,7 +9,7 @@ package dev.relaxedac.bukkit.replay;
  * (held for a few array writes, never contended for longer).
  */
 public final class ReplayRecorder {
-    /** 30 seconds of ticks. */
+    /** 30 seconds of ticks: a clip that runs longer is copied out of it piece by piece while it is made. */
     public static final int CAP = 600;
 
     public static final int GROUND = 1, SNEAK = 2, SPRINT = 4, SWING = 8, ATTACK = 16, DIG = 32, PLACE = 64, USE = 128, USING = 256;
@@ -34,8 +34,13 @@ public final class ReplayRecorder {
 
     /** One world change at the tick being recorded now. Blocks: {@code now}/{@code before} are block data strings; a drop: {@code now} is the item id. */
     public synchronized void event(int kind, int bx, int by, int bz, String now, String before) {
+        eventLater(0, kind, bx, by, bz, now, before);
+    }
+
+    /** A world change {@code ticks} after the tick being recorded now (a break the server undoes shows for a moment). */
+    public synchronized void eventLater(int ticks, int kind, int bx, int by, int bz, String now, String before) {
         int i = (int) (evTotal % EV_CAP);
-        evTick[i] = Math.max(0, total - 1);
+        evTick[i] = Math.max(0, total - 1) + Math.max(0, ticks);
         evKind[i] = (byte) kind;
         evX[i] = bx;
         evY[i] = by;
@@ -63,6 +68,9 @@ public final class ReplayRecorder {
         total++;
     }
 
+    /** Running tick count up to which this player's frames are in a saved clip: the next clip starts there at the earliest. */
+    public volatile long clippedUntil;
+
     /** How many ticks were recorded so far (a running count: a flag remembers it to find its own tick later). */
     public synchronized long total() { return total; }
 
@@ -89,6 +97,7 @@ public final class ReplayRecorder {
                 f.events.add(new Event((int) (evTick[i] - first), evKind[i], evX[i], evY[i], evZ[i], evNow[i], evBefore[i]));
             }
         }
+        f.events.sort(java.util.Comparator.comparingInt(Event::frame)); // (an undone break is recorded ahead of its tick)
         return f;
     }
 
@@ -117,6 +126,35 @@ public final class ReplayRecorder {
             System.arraycopy(equip, a, s.equip, 0, s.n);
             System.arraycopy(time, a, s.time, 0, s.n);
             return s;
+        }
+
+        /**
+         * Stretches copied one after the other ({@code first} of each where the one before ended) as one, up to
+         * running tick {@code until} (not included), with their world events.
+         */
+        public static Frames join(java.util.List<Frames> parts, long until) {
+            int n = 0;
+            for (Frames f : parts) n += (int) Math.max(0, Math.min(f.n, until - f.first));
+            Frames out = new Frames(n, parts.isEmpty() ? 0 : parts.get(0).first);
+            int at = 0;
+            for (Frames f : parts) {
+                int k = (int) Math.max(0, Math.min(f.n, until - f.first));
+                if (k == 0) break;
+                System.arraycopy(f.x, 0, out.x, at, k);
+                System.arraycopy(f.y, 0, out.y, at, k);
+                System.arraycopy(f.z, 0, out.z, at, k);
+                System.arraycopy(f.yaw, 0, out.yaw, at, k);
+                System.arraycopy(f.pitch, 0, out.pitch, at, k);
+                System.arraycopy(f.bits, 0, out.bits, at, k);
+                System.arraycopy(f.held, 0, out.held, at, k);
+                System.arraycopy(f.equip, 0, out.equip, at, k);
+                System.arraycopy(f.time, 0, out.time, at, k);
+                for (Event e : f.events) {
+                    if (e.frame() < k) out.events.add(new Event(e.frame() + at, e.kind(), e.x(), e.y(), e.z(), e.now(), e.before()));
+                }
+                at += k;
+            }
+            return out;
         }
 
         public Frames(int n, long first) {

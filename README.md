@@ -27,7 +27,7 @@ It does not ban anybody on its own. Watch the alerts for a while before you let 
 - **Lag compensation.** Ping/pong transactions mark exactly when the client received knockback, teleports, block changes, abilities, effects, attributes and entity positions.
 - **Bedrock-aware.** Geyser/Floodgate players are detected and judged by rules of their own, because the exact Java rules do not fit their game.
 - **Cortex adaptive engine.** Statistical pattern detection for x-ray (counterfactual tunnel replay test), autoclickers and aim. Staff feedback trains the model online.
-- **Flag replays.** The last seconds before every alert (and a few after) are saved as a small clip, and staff can watch them in game: a ghost of the player, with its own skin and gear, walks, looks, swings, blocks, digs, places and drops exactly as the server saw it, with the flags appearing at the moment they happened. The players near it (the one it fought, for example) are in the replay too. Staff watch with a free camera (fly anywhere, through walls) or through the player's own eyes, while for everyone else they keep standing where they were. Only the viewer sees any of it (packets only, no real entity). Clips take a few KB each, and the folder is kept under `replay.max-mb` (50 MB by default) and `replay.keep-days`, deleting the oldest first.
+- **Flag replays.** The seconds before an alert, and everything after it for as long as the player keeps flagging (flags less than 10 s apart are one clip, up to 5 minutes), are saved as a small clip, and staff can watch them in game: a ghost of the player, with its own skin and gear, walks, looks, swings, blocks, digs, places and drops exactly as the server saw it, with the flags appearing at the moment they happened. The players near it (the one it fought, for example) are in the replay too. Staff watch with a free camera (fly anywhere, through walls) or through the player's own eyes, while for everyone else they keep standing where they were. Only the viewer sees any of it (packets only, no real entity). Clips take a few KB each, and the folder is kept under `replay.max-mb` (50 MB by default) and `replay.keep-days`, deleting the oldest first.
 - **API for other plugins.** Listen to flags, cancel them, or let a player do one thing (fly, speed, ...) for a while, for example while your plugin launches them. See [API](#api).
 - **Network-aware.** The Velocity module relays alerts across every zone and keeps player profiles across server switches, so hopping servers doesn't reset violation levels. It also adds proxy-level checks.
 
@@ -65,16 +65,17 @@ For a faster build without the tests, run `./gradlew build -x test`. The tests (
 
 | Command | What it does |
 |---|---|
-| `/rac alerts` | Toggle flag alerts for yourself |
+| `/rac alerts` | Toggle flag alerts for yourself. A player that keeps flagging gets one line every few seconds, not one per flag ("Fly +4 more x45"; hover lists every kind). Clicking an alert teleports you there with `/tp` |
 | `/rac info <player>` | Client, ping, what the player flags for and how sure it is (the console also gets the technical numbers) |
 | `/rac cortex <player>` | Per kind of cheat: looks normal, strange, or cheating (the console gets the p-values and evidence) |
 | `/rac history` | GUI: everyone who flagged in the last 1/3/7/30 days → per-check overview → timeline of every flag (zone, VL, details, ping, and the client they used at that moment) |
-| `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console). Flags of one moment are grouped into one item. Left click teleports there, right click plays the replay |
-| `/rac replay <player> [n] [speed]` | List a player's replays (click one) or play number n, e.g. at speed 0.5. `/rac replay pov` switches between the free camera and first person, `/rac replay stop` ends it |
+| `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console). The flags one replay shows are one item, named after what it most likely was (a flight is "Fly +5 more", not its AirJump and TinyMove). Left click teleports there (`/tp`), right click plays the replay, Shift-click marks it "looking into" / "handled" (with your name, for the other staff). The spyglass lists every replay of the player |
+| `/rac review <player> <looking\|handled\|clear>` | Mark all of a player's flags at once (the replay's end has buttons for its own flags) |
+| `/rac replay <player> [n] [speed]` | List a player's replays with their length and whether staff handled them (click one), or play number n, e.g. at speed 0.5. You start next to the player, facing it. `/rac replay pov` switches between the free camera (through walls) and first person, `/rac replay stop` ends it |
 | `/rac settings` | GUI: turn checks on/off, choose alert/setback/punish thresholds, Bedrock policy, heuristic sensitivity, presets. Applied live, saved to config.yml |
 | `/rac verdict <player> cheater\|legit` | Staff ruling after a review. Teaches the heuristics in small, capped steps (needs `relaxedac.verdict.self` to use on yourself) |
 | `/rac calibration` | Heuristic calibration progress |
-| `/rac exempt <player>`, `/rac debug <player>`, `/rac perf`, `/rac reload` | Admin tools |
+| `/rac exempt <player>`, `/rac perf`, `/rac reload` | Admin tools (`/rac perf` shows the anticheat's own memory and CPU use) |
 
 Permissions: `relaxedac.admin` (all commands), `relaxedac.alerts` (receive alerts), `relaxedac.verdict.self`.
 

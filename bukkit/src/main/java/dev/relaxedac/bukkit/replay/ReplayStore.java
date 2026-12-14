@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,7 +33,8 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * Replays of flags: when a player gets an alert, the seconds before it (and a few after) are taken from its
+ * Replays of flags: when a player gets an alert, the seconds before it, and everything after it for as long as it
+ * keeps flagging (gaps under seconds-between-clips, up to max-seconds), and a few seconds more, are taken from its
  * {@link ReplayRecorder} and written to {@code plugins/RelaxedAC/replays/<uuid>/<time>_<check>.rpl} (gzip, about
  * 5 KB). Flags close together go into one clip. The folder is kept under {@code replay.max-mb} and
  * {@code replay.keep-days}: the oldest clips are deleted first. Everything here runs on one background thread.
@@ -49,22 +51,32 @@ public final class ReplayStore {
         t.setDaemon(true);
         return t;
     });
-    /** A clip that is waiting for its seconds after the flag. */
+    /** Clips being made, by player. */
     private final Map<UUID, Pending> pending = new ConcurrentHashMap<>();
-    private final Map<UUID, Long> lastClip = new ConcurrentHashMap<>();
     /** Every saved clip, oldest first (for the size and age limits). */
     private final Deque<Saved> saved = new ArrayDeque<>();
     private long savedBytes;
 
     private volatile boolean enabled = true;
-    private volatile int before = 15, after = 3, cooldown = 10, keepDays = 14;
+    private volatile int before = 15, after = 8, gap = 10, maxSeconds = 300, keepDays = 14;
     private volatile long maxBytes = 50L * 1024 * 1024;
 
     public record Mark(int frame, String check, String type, String details, double vl) {
     }
 
     /** One saved clip, as listed: {@code index} 1 = the newest. */
-    public record Entry(Path file, long time, String label, long bytes) {
+    /** {@code time}: when the clip starts; {@code end}: when it ends. */
+    public record Entry(Path file, long time, String label, long bytes, long end) {
+    }
+
+    /** {start, end} of a clip from its file name: {@code <start>-<end>_<label>.rpl} (older clips: {@code <start>_<label>.rpl}). */
+    private long[] span(String n) {
+        int us = n.indexOf('_');
+        String head = n.substring(0, us < 0 ? n.length() - 4 : us);
+        int dash = head.indexOf('-');
+        long start = Long.parseLong(dash < 0 ? head : head.substring(0, dash));
+        long end = dash < 0 ? start + (before + after) * 1000L : Long.parseLong(head.substring(dash + 1));
+        return new long[]{start, end};
     }
 
     /** A clip read back for playback. */
@@ -94,30 +106,20 @@ public final class ReplayStore {
     }
 
     /** The players that were within {@link #OTHERS_RANGE} of the flagged one at the same moment, their frames cut to the clip. */
-    private List<Other> others(RacPlayer main, String world, ReplayRecorder.Frames m) {
-        List<Object[]> near = new ArrayList<>();
-        long t0 = m.time[0] - 250, t1 = m.time[m.n - 1] + 250;
-        for (RacPlayer o : plugin.players()) {
-            if (o == main || o.bukkit == null || !o.bukkit.isOnline() || !o.bukkit.getWorld().getName().equals(world)) continue;
-            ReplayRecorder.Frames all = o.replay.copySince(0);
-            int a = 0, b = all.n;
-            while (a < b && all.time[a] < t0) a++;
-            while (b > a && all.time[b - 1] > t1) b--;
-            if (b - a < 2) continue;
-            double best = Double.MAX_VALUE;
-            int j = 0;
-            for (int k = a; k < b; k += 5) {
-                while (j + 1 < m.n && m.time[j + 1] <= all.time[k]) j++;
-                double dx = all.x[k] - m.x[j], dy = all.y[k] - m.y[j], dz = all.z[k] - m.z[j];
-                best = Math.min(best, dx * dx + dy * dy + dz * dz);
-            }
-            if (best > OTHERS_RANGE * OTHERS_RANGE) continue;
-            String[] skin = skinOf(o);
-            near.add(new Object[]{best, new Other(o.uuid, o.name, skin[0], skin[1], all.slice(a, b))});
-        }
-        near.sort(Comparator.comparingDouble(x -> (Double) x[0]));
+    /** The players that were near it, the closest first, each up to the clip's end. */
+    private List<Other> others(Pending p, ReplayRecorder.Frames m) {
+        long t1 = m.time[m.n - 1] + 250;
+        List<Near> list = new ArrayList<>(p.near.values());
+        list.sort(Comparator.comparingDouble(x -> x.best));
         List<Other> out = new ArrayList<>();
-        for (int i = 0; i < Math.min(MAX_OTHERS, near.size()); i++) out.add((Other) near.get(i)[1]);
+        for (Near nb : list) {
+            if (out.size() >= MAX_OTHERS) break;
+            ReplayRecorder.Frames all = ReplayRecorder.Frames.join(nb.parts, Long.MAX_VALUE);
+            int b = all.n;
+            while (b > 0 && all.time[b - 1] > t1) b--;
+            if (b < 2) continue;
+            out.add(new Other(nb.uuid, nb.name, nb.skin, nb.skinSignature, b == all.n ? all : all.slice(0, b)));
+        }
         return out;
     }
 
@@ -191,6 +193,7 @@ public final class ReplayStore {
     private record Saved(Path file, long time, long bytes) {
     }
 
+    /** A clip being made: it keeps going while the player keeps flagging. */
     private static final class Pending {
         final RacPlayer player;
         final String world;
@@ -198,17 +201,45 @@ public final class ReplayStore {
         final List<long[]> markTicks = new ArrayList<>();
         final List<AlertManager.Flag> flags = new ArrayList<>();
         final String skin, skinSignature;
+        /** Frames copied out of the player's ring so far (it holds 30 s), and the running tick they reach. */
+        final List<ReplayRecorder.Frames> parts = new ArrayList<>();
+        long pulled;
+        /** The newest flag: the clip ends seconds-after past it once seconds-between-clips go by without another. */
+        long lastFlagMs, lastFlagTick;
+        boolean closed;
+        /** Other players that were near it while it was made (replay thread only). */
+        final Map<UUID, Near> near = new HashMap<>();
 
         Pending(RacPlayer player, String world, long fromTick) {
             this.player = player;
             this.world = world;
             this.fromTick = fromTick;
+            this.pulled = fromTick;
             // the skin as the server knows it now: the replay shows it even after the player left or was banned
             String[] s = skinOf(player);
             skin = s[0];
             skinSignature = s[1];
         }
     }
+
+    /** Another player near a clip being made: its frames of the stretches it was near (with gaps where it was not). */
+    private static final class Near {
+        final UUID uuid;
+        final String name, skin, skinSignature;
+        final List<ReplayRecorder.Frames> parts = new ArrayList<>();
+        long lastTime = Long.MIN_VALUE;
+        double best = Double.MAX_VALUE;
+
+        Near(UUID uuid, String name, String skin, String skinSignature) {
+            this.uuid = uuid;
+            this.name = name;
+            this.skin = skin;
+            this.skinSignature = skinSignature;
+        }
+    }
+
+    /** How often a clip being made copies its new frames out of the ring. */
+    private static final long PULL_MS = 5000;
 
     public ReplayStore(RelaxedAC plugin) {
         this.plugin = plugin;
@@ -218,8 +249,10 @@ public final class ReplayStore {
     public void load(FileConfiguration c) {
         enabled = c.getBoolean("replay.enabled", true);
         before = Math.max(1, Math.min(25, c.getInt("replay.seconds-before", 15)));
-        after = Math.max(0, Math.min(5, c.getInt("replay.seconds-after", 3)));
-        cooldown = Math.max(0, c.getInt("replay.seconds-between-clips", 10));
+        after = Math.max(0, Math.min(15, c.getInt("replay.seconds-after", 8)));
+        // flags less than this apart are one clip (it keeps recording while they go on)
+        gap = Math.max(1, Math.min(60, c.getInt("replay.seconds-between-clips", 10)));
+        maxSeconds = Math.max(30, Math.min(600, c.getInt("replay.max-seconds", 300)));
         freeCamera = c.getBoolean("replay.free-camera", true);
         keepDays = Math.max(1, c.getInt("replay.keep-days", 14));
         maxBytes = Math.max(1, c.getLong("replay.max-mb", 50)) * 1024 * 1024;
@@ -243,44 +276,116 @@ public final class ReplayStore {
         Pending p = pending.get(f.uuid());
         if (p != null) {
             synchronized (p) {
-                p.markTicks.add(new long[]{now});
-                p.flags.add(f);
+                if (!p.closed) {
+                    p.markTicks.add(new long[]{now});
+                    p.flags.add(f);
+                    p.lastFlagMs = f.time();
+                    p.lastFlagTick = now;
+                    return;
+                }
             }
-            return;
         }
-        Long last = lastClip.get(f.uuid());
-        if (last != null && f.time() - last < cooldown * 1000L) return;
-        Pending np = new Pending(rp, f.place().world(), Math.max(0, now - before * 20L));
+        // a new clip: the seconds before the flag, but nothing the clip before it already shows
+        long from = Math.max(Math.max(0, now - before * 20L), Math.min(now, rp.replay.clippedUntil));
+        Pending np = new Pending(rp, f.place().world(), from);
         np.markTicks.add(new long[]{now});
         np.flags.add(f);
+        np.lastFlagMs = f.time();
+        np.lastFlagTick = now;
         if (pending.putIfAbsent(f.uuid(), np) != null) {
             onFlag(f);
             return;
         }
-        lastClip.put(f.uuid(), f.time());
-        thread.schedule(() -> finish(np), after * 1000L + 50, TimeUnit.MILLISECONDS);
+        thread.schedule(() -> pump(np), PULL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /** Copies a clip's new frames out of the ring every few seconds; saves it once the flags stop or it is long enough. */
+    private void pump(Pending p) {
+        try {
+            pull(p);
+            long quiet;
+            synchronized (p) {
+                quiet = System.currentTimeMillis() - p.lastFlagMs;
+            }
+            long wait = Math.max(gap, after) * 1000L;
+            if (quiet >= wait || p.pulled - p.fromTick >= maxSeconds * 20L) {
+                finish(p);
+                return;
+            }
+            thread.schedule(() -> pump(p), Math.max(200, Math.min(PULL_MS, wait - quiet)), TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            pending.remove(p.player.uuid, p);
+            plugin.getLogger().warning("Replay of " + p.player.name + " not saved: " + t);
+        }
+    }
+
+    /** The clip's frames since the last copy, and those of the players near it then. Replay thread. */
+    private void pull(Pending p) {
+        ReplayRecorder.Frames fr = p.player.replay.copySince(p.pulled);
+        if (fr.n == 0) return;
+        p.parts.add(fr);
+        p.pulled = fr.first + fr.n;
+        long t0 = fr.time[0] - 250, t1 = fr.time[fr.n - 1] + 250;
+        double mx = fr.x[fr.n - 1], mz = fr.z[fr.n - 1];
+        for (RacPlayer o : plugin.players()) {
+            if (o == p.player || o.bukkit == null || !o.bukkit.isOnline() || !o.bukkit.getWorld().getName().equals(p.world)) continue;
+            var om = o.movement();
+            double ox = om.lastX - mx, oz = om.lastZ - mz;
+            if (ox * ox + oz * oz > (OTHERS_RANGE + 80) * (OTHERS_RANGE + 80)) continue; // far away: not even looked at
+            Near nb = p.near.get(o.uuid);
+            ReplayRecorder.Frames all = o.replay.copySince(0);
+            long since = Math.max(t0, nb == null ? Long.MIN_VALUE : nb.lastTime + 1);
+            int a = 0, b = all.n;
+            while (a < b && all.time[a] < since) a++;
+            while (b > a && all.time[b - 1] > t1) b--;
+            if (b - a < 2) continue;
+            double best = Double.MAX_VALUE;
+            int j = 0;
+            for (int k = a; k < b; k += 5) {
+                while (j + 1 < fr.n && fr.time[j + 1] <= all.time[k]) j++;
+                double dx = all.x[k] - fr.x[j], dy = all.y[k] - fr.y[j], dz = all.z[k] - fr.z[j];
+                best = Math.min(best, dx * dx + dy * dy + dz * dz);
+            }
+            if (best > OTHERS_RANGE * OTHERS_RANGE) continue;
+            if (nb == null) {
+                String[] skin = skinOf(o);
+                nb = new Near(o.uuid, o.name, skin[0], skin[1]);
+                p.near.put(o.uuid, nb);
+            }
+            nb.parts.add(all.slice(a, b));
+            nb.lastTime = all.time[b - 1];
+            nb.best = Math.min(nb.best, best);
+        }
     }
 
     private void finish(Pending p) {
-        pending.remove(p.player.uuid);
-        try {
-            ReplayRecorder.Frames fr = p.player.replay.copySince(p.fromTick);
-            if (fr.n < 2) return;
-            List<Mark> marks = new ArrayList<>();
-            synchronized (p) {
-                for (int i = 0; i < p.flags.size(); i++) {
-                    AlertManager.Flag f = p.flags.get(i);
-                    int at = (int) Math.max(0, Math.min(fr.n - 1, p.markTicks.get(i)[0] - fr.first - 1));
-                    marks.add(new Mark(at, f.check(), f.type(), f.details(), f.vl()));
-                }
+        pull(p);
+        ReplayRecorder.Frames fr;
+        List<Mark> marks = new ArrayList<>();
+        synchronized (p) {
+            long end = Math.min(p.pulled, p.lastFlagTick + after * 20L + 1);
+            p.closed = true;
+            p.player.replay.clippedUntil = Math.max(p.player.replay.clippedUntil, end);
+            pending.remove(p.player.uuid, p);
+            fr = ReplayRecorder.Frames.join(p.parts, end);
+            for (int i = 0; i < p.flags.size(); i++) {
+                AlertManager.Flag f = p.flags.get(i);
+                int at = (int) Math.max(0, Math.min(fr.n - 1, p.markTicks.get(i)[0] - fr.first - 1));
+                marks.add(new Mark(at, f.check(), f.type(), f.details(), f.vl()));
             }
-            long start = fr.time[0];
-            Mark first = marks.get(0);
-            String label = clean(first.check()) + "-" + clean(first.type());
+        }
+        try {
+            if (fr.n < 2) return;
+            long start = fr.time[0], stop = fr.time[fr.n - 1];
+            // named after what it shows most likely (a flight is Fly, not the AirJump or TinyMove it also set off)
+            Map<String, int[]> kinds = new LinkedHashMap<>();
+            for (Mark mk : marks) kinds.computeIfAbsent(mk.check() + "|" + mk.type(), k -> new int[1])[0]++;
+            String[] main = dev.relaxedac.bukkit.alert.MainKind.pick(kinds).split("\\|", 2);
+            String label = clean(main[0]) + "-" + clean(main.length > 1 ? main[1] : "");
             Path folder = dir.resolve(p.player.uuid.toString());
             Files.createDirectories(folder);
-            Path file = folder.resolve(start + "_" + label + ".rpl");
-            write(file, new Clip(p.player.uuid, p.player.name, p.world, start, marks, fr, p.skin, p.skinSignature, others(p.player, p.world, fr)));
+            Path file = folder.resolve(start + "-" + stop + "_" + label + ".rpl");
+            write(file, new Clip(p.player.uuid, p.player.name, p.world, start, marks, fr, p.skin, p.skinSignature, others(p, fr)));
             long size = Files.size(file);
             synchronized (saved) {
                 saved.addLast(new Saved(file, start, size));
@@ -454,8 +559,8 @@ public final class ReplayStore {
                 String n = p.getFileName().toString();
                 int us = n.indexOf('_');
                 try {
-                    long t = Long.parseLong(n.substring(0, us < 0 ? n.length() - 4 : us));
-                    out.add(new Entry(p, t, us < 0 ? "" : n.substring(us + 1, n.length() - 4), Files.size(p)));
+                    long[] t = span(n);
+                    out.add(new Entry(p, t[0], us < 0 ? "" : n.substring(us + 1, n.length() - 4), Files.size(p), t[1]));
                 } catch (NumberFormatException | IOException ignored) {
                 }
             });
@@ -465,14 +570,30 @@ public final class ReplayStore {
         return out;
     }
 
-    /** The clip that shows the moment {@code time} (a flag), or null. */
-    public Entry find(UUID uuid, long time) {
+    /**
+     * Of {@code clips}, the one that shows the moment {@code time}: it runs from its start (seconds-before ahead of
+     * its first flag) to its end; of two that both show it, the one whose first flag is nearest. Null when none does.
+     */
+    public Entry clipFor(List<Entry> clips, long time) {
         Entry best = null;
-        for (Entry e : list(uuid)) {
-            // a clip starts up to seconds-before (max 25) ahead of its first flag and runs 30 s at most
-            if (e.time() <= time + 1000 && time - e.time() <= 30_000 && (best == null || e.time() > best.time())) best = e;
+        long bestD = Long.MAX_VALUE;
+        for (Entry e : clips) {
+            if (time < e.time() - 500 || time > e.end() + 1000) continue;
+            long d = Math.abs(time - (e.time() + before * 1000L));
+            if (d < bestD) {
+                best = e;
+                bestD = d;
+            }
         }
         return best;
+    }
+
+    /** How many seconds a clip starts ahead of its flag. */
+    public int secondsBefore() { return before; }
+
+    /** The clip that shows the moment {@code time} (a flag), or null. */
+    public Entry find(UUID uuid, long time) {
+        return clipFor(list(uuid), time);
     }
 
     /** Disk use of all clips (bytes) and how many there are. */
@@ -490,8 +611,7 @@ public final class ReplayStore {
                 s.filter(p -> p.getFileName().toString().endsWith(".rpl")).forEach(p -> {
                     try {
                         String n = p.getFileName().toString();
-                        int us = n.indexOf('_');
-                        all.add(new Saved(p, Long.parseLong(n.substring(0, us < 0 ? n.length() - 4 : us)), Files.size(p)));
+                        all.add(new Saved(p, span(n)[0], Files.size(p)));
                     } catch (NumberFormatException | IOException ignored) {
                     }
                 });

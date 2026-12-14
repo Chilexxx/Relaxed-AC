@@ -282,6 +282,21 @@ public final class ReplicaWorld implements BlockView {
 
     public int loadedChunks() { return chunkCount; }
 
+    /**
+     * About how much memory this copy takes besides its sections, which go into {@code seen} (by identity, so a
+     * section several players share is counted once over all of them). For /rac perf, from any thread.
+     */
+    public long memoryBytes(java.util.Set<Section> seen) {
+        Section[][] r = ring;
+        long bytes = 64L + r.length * 4L + ringKey.length * 8L + (pending.size() + predicted.size()) * 16L;
+        for (Section[] col : r) {
+            if (col == null) continue;
+            bytes += 16 + col.length * 4L;
+            for (Section s : col) if (s != null) seen.add(s);
+        }
+        return bytes;
+    }
+
     /** Confirmed state (what the client definitely has). */
     public int confirmed(int x, int y, int z) {
         Section[] col = column(x >> 4, z >> 4);

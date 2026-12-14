@@ -27,6 +27,8 @@ It does not ban anybody on its own. Watch the alerts for a while before you let 
 - **Lag compensation.** Ping/pong transactions mark exactly when the client received knockback, teleports, block changes, abilities, effects, attributes and entity positions.
 - **Bedrock-aware.** Geyser/Floodgate players are detected and judged by rules of their own, because the exact Java rules do not fit their game.
 - **Cortex adaptive engine.** Statistical pattern detection for x-ray (counterfactual tunnel replay test), autoclickers and aim. Staff feedback trains the model online.
+- **Flag replays.** The last seconds before every alert (and a few after) are saved as a small clip, and staff can watch them in game: a ghost of the player walks, looks, swings and digs exactly as the server saw it, with the flags appearing at the moment they happened. Only the viewer sees the ghost (packets only, no real entity). Clips take a few KB each, and the folder is kept under `replay.max-mb` (50 MB by default) and `replay.keep-days`, deleting the oldest first.
+- **API for other plugins.** Listen to flags, cancel them, or let a player do one thing (fly, speed, ...) for a while, for example while your plugin launches them. See [API](#api).
 - **Network-aware.** The Velocity module relays alerts across every zone and keeps player profiles across server switches, so hopping servers doesn't reset violation levels. It also adds proxy-level checks.
 
 ## Build it yourself
@@ -67,7 +69,8 @@ For a faster build without the tests, run `./gradlew build -x test`. The tests (
 | `/rac info <player>` | Client, ping, what the player flags for and how sure it is (the console also gets the technical numbers) |
 | `/rac cortex <player>` | Per kind of cheat: looks normal, strange, or cheating (the console gets the p-values and evidence) |
 | `/rac history` | GUI: everyone who flagged in the last 1/3/7/30 days → per-check overview → timeline of every flag (zone, VL, details, ping, and the client they used at that moment) |
-| `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console) |
+| `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console). Flags of one moment are grouped into one item. Left click teleports there, right click plays the replay |
+| `/rac replay <player> [n] [speed]` | List a player's replays (click one) or play number n, e.g. at speed 0.5. `/rac replay stop` ends it |
 | `/rac settings` | GUI: turn checks on/off, choose alert/setback/punish thresholds, Bedrock policy, heuristic sensitivity, presets. Applied live, saved to config.yml |
 | `/rac verdict <player> cheater\|legit` | Staff ruling after a review. Teaches the heuristics in small, capped steps (needs `relaxedac.verdict.self` to use on yourself) |
 | `/rac calibration` | Heuristic calibration progress |
@@ -103,6 +106,30 @@ shows what a player is currently allowed.
 - **Bedrock (Geyser/Floodgate)** and clients joining through a protocol translator (ViaVersion on the backend or proxy) get lenient envelope checks instead of 1:1 prediction, to avoid false flags.
 - **ClientGuard** (optional): when installed, every flag records which client the player was using at that moment (Vanilla, modded, or a recognised cheat client).
 
+## API
+
+Add the Relaxed AC jar as a `compileOnly` dependency and `softdepend: [RelaxedAC]` in your plugin.yml.
+
+```java
+import dev.relaxedac.api.RelaxedACApi;
+import dev.relaxedac.api.RelaxedACFlagEvent;
+
+// let a player fly and move fast for 5 seconds after your launch pad throws them
+RelaxedACApi.allow(player, this, 5000, "fly", "speed");
+// or exempt them from every check for a moment
+RelaxedACApi.exempt(player, this, 2000);
+// take your grants back early
+RelaxedACApi.clear(player, this);
+
+@EventHandler
+public void onFlag(RelaxedACFlagEvent e) {   // fired off the main thread
+    if (myMinigame.isInLobby(e.getUniqueId())) e.setCancelled(true);   // no alert, no history, no replay, no punishment
+    getLogger().info(e.getPlayerName() + " flagged " + e.getCheck() + " (" + e.getType() + "), " + e.getCertainty());
+}
+```
+
+Grants are per plugin and end by themselves (`0` = until cleared). `RelaxedACApi.behaviours()` lists the names you can allow. `getViolationLevel`, `isBedrock` and `getClient` read a player's state.
+
 ## Status
 
 **Work in progress.** Developed and tested on Minecraft 26.2. New parts are still being added and tested, so settings and alerts can still change.
@@ -112,9 +139,10 @@ Tested:
 - Loading and running on Paper, Spigot and Folia
 
 Still being tested:
-- The newest checks: AutoTotem, AutoArmor, chest stealer, Surround, BedAura/AnchorAura, autoclicker, Triggerbot and BowAimbot
+- The newest checks: AutoTool, AutoTotem, AutoArmor, chest stealer, Surround, BedAura/AnchorAura, autoclicker, Triggerbot and BowAimbot
 - The anticheat's own ore and gear hiding (without Paper's anti-xray), and Cortex's x-ray alerts that name what was x-rayed for
 - The on/off switches for every part of a check in `/rac settings`
+- Flag replays on Folia and on a network (a replay plays on the server where the flag happened)
 
 Not tested yet:
 - A busy server with many real players

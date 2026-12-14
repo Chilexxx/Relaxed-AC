@@ -62,6 +62,8 @@ public final class SimulationCheck extends Check {
             case "AirJump" -> "jumped in mid-air (" + d + " blocks off; air jump or no jump delay)";
             case "NoJumpDelay" -> "jumped again before vanilla's jump cooldown ended (" + d + " blocks off)";
             case "Step" -> "stepped " + d + " blocks higher than vanilla";
+            case "Spider" -> "climbed a wall without a ladder (" + d + " blocks higher than vanilla)";
+            case "HighJump" -> "jumped " + d + " blocks higher than vanilla";
             case "NoSlow" -> "moved " + d + " blocks too fast while using an item";
             case "Velocity" -> "ignored knockback by " + d + " blocks";
             case "Jesus" -> "stayed on top of a fluid (" + d + " blocks off)";

@@ -1256,6 +1256,11 @@ public final class MovementProcessor {
             if (kJump && body.onGround && body.noJumpDelay > 1) return jumpCheat("NoJumpDelay");
             if (kJump && !body.onGround && rise > 0.3 && rise < 0.7) return jumpCheat("AirJump");
             if (recentJumpCheat()) return jumpCheatType;
+            // a take-off with the jump key that vanilla makes too, only lower
+            if (kJump && body.onGround && !predicted.onGround) return "HighJump";
+            // pressed against a wall, rising less than a step and not on top of anything afterwards: climbing it
+            // (a step lands on the block it stepped up)
+            if (predicted.horizontalCollision && !d.onGround && rise > 0.0 && rise < 0.6) return "Spider";
             return predicted.onGround || body.onGround ? "Step" : "Fly";
         }
         if (dy < 0.0 && -dy >= dh) return recentJumpCheat() ? jumpCheatType : "FastFall"; // the fall back from it

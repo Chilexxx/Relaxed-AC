@@ -98,6 +98,7 @@ public final class PlainReason {
             case "Velocity" -> "Took less knockback than they should";
             case "Jesus" -> "Walked on water";
             case "Spider" -> "Climbed a wall";
+            case "HighJump" -> "Jumped higher than possible";
             case "Teleport" -> "Jumped several blocks in an instant (click teleport)";
             case "Blink" -> "Held back their movement to jump ahead later (blink)";
             case "DelayPackets" -> "Ate or blocked while hiding it from the server (not lag)";

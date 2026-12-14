@@ -218,7 +218,16 @@ public final class OreHider {
                 }
             }
         }
-        if (cand.isEmpty()) return out;
+        // standing still, nothing changed and every waiting ore already looked at: nothing new can be in sight
+        double mx = ex - rp.oreEyeX, my = ey - rp.oreEyeY, mz = ez - rp.oreEyeZ;
+        boolean still = mx * mx + my * my + mz * mz < 0.0625 && cand.size() == rp.oreWaiting
+                && rp.oreChanges == rp.oreChangesSeen && rp.oreAllChecked;
+        rp.oreEyeX = ex;
+        rp.oreEyeY = ey;
+        rp.oreEyeZ = ez;
+        rp.oreWaiting = cand.size();
+        rp.oreChangesSeen = rp.oreChanges;
+        if (cand.isEmpty() || still) return out;
         cand.sort(java.util.Comparator.comparingLong(c -> c[0]));
         int rays = 0;
         for (long[] c : cand) {
@@ -239,6 +248,7 @@ public final class OreHider {
             }
             out.add(new ClientboundBlockUpdatePacket(new BlockPos(x, y, z), Block.stateById(real)));
         }
+        rp.oreAllChecked = rays < RAYS_PER_PASS;
         return out;
     }
 
@@ -291,6 +301,7 @@ public final class OreHider {
 
     /** The client gets {@code state} at {@code x y z}: hidden ores next to it are sent once it is open. */
     static void changed(RacPlayer rp, int x, int y, int z, BlockState state, List<Packet<?>> reveal) {
+        rp.oreChanges++; // a sight line may have opened
         Sent s = rp.oreChunks.get(ReplicaWorld.chunkKey(x >> 4, z >> 4));
         if (s == null) return;
         int ly = y - s.minY, lx = x & 15, lz = z & 15;

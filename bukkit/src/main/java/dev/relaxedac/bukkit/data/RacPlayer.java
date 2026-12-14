@@ -383,6 +383,10 @@ public final class RacPlayer {
     /** Whether buried ores are hidden from this player (own anti x-ray), and what its client has of each chunk. */
     public volatile boolean oresActive;
     public final java.util.concurrent.ConcurrentHashMap<Long, dev.relaxedac.bukkit.hide.OreHider.Sent> oreChunks = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Cave-wall ore sight passes (network thread): where the eyes were, what waited, block updates since. */
+    public double oreEyeX = Double.NaN, oreEyeY, oreEyeZ;
+    public int oreWaiting = -1, oreChanges, oreChangesSeen;
+    public boolean oreAllChecked;
     /** The chunk the hiding was last worked out around. */
     public volatile int concealCx, concealCz;
     /** Other players not sent to this one: it cannot see them (anti-ESP). */

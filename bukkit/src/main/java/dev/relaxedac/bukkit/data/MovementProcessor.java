@@ -1241,7 +1241,11 @@ public final class MovementProcessor {
     private boolean recentJumpCheat() { return p.clientTicks() - jumpCheatTick <= 3; }
 
     private String classify(PlayerBody predicted, TickData d, int mask) {
-        if (!d.hasPos) return p.checks().badPackets.blinkedRecently() ? "Blink" : "NoMove";
+        if (!d.hasPos) {
+            if (p.checks().badPackets.blinkedRecently()) return "Blink";
+            // knocked back a moment ago and never moved: the knockback was thrown away (anti-knockback)
+            return p.recentlyKnockedBack() ? "Velocity" : "NoMove";
+        }
         double ax = predicted.x - lastX, ay = predicted.y - lastY, az = predicted.z - lastZ;
         double bx = d.x - lastX, by = d.y - lastY, bz = d.z - lastZ;
         if (Math.sqrt(bx * bx + by * by + bz * bz) - Math.sqrt(ax * ax + ay * ay + az * az) > 3.0) {
@@ -1252,7 +1256,8 @@ public final class MovementProcessor {
         double dy = d.y - predicted.y;
         double dh = Math.hypot(d.x - predicted.x, d.z - predicted.z);
         if (usingItem && dh > Math.abs(dy)) return "NoSlow";
-        if (p.compensated().uncertain().isEmpty() && p.recentlyKnockedBack() && dh + Math.abs(dy) > 0.01
+        // (the knockback itself may still be unconfirmed: that is the tick a client throws it away)
+        if (p.recentlyKnockedBack() && dh + Math.abs(dy) > 0.01
                 && Math.hypot(d.x - lastX, d.z - lastZ) < Math.hypot(predicted.x - lastX, predicted.z - lastZ)) return "Velocity";
         if (dy > 0.0 && dy >= dh) {
             // a jump's take-off (jump key held, a rise of about the jump velocity) the prediction could not make:

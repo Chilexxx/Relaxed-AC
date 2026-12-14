@@ -50,8 +50,23 @@ public final class VehicleProcessor {
 
     public void onRidingJump(int amount) { pendingJump = amount; }
 
+    /** A SetEntityMotion the client may already have (sent before it, answered; after it, not yet). */
+    private Vec3d maybeMotion;
+    private boolean[] maybeUsed;
+
+    public void onVelocityMaybe(Vec3d v, boolean[] used) {
+        maybeMotion = v;
+        maybeUsed = used;
+    }
+
     /** A SetEntityMotion for the vehicle, confirmed received (applied before the next vehicle tick). */
-    public void onVelocity(Vec3d v) { motionOverride = v; }
+    public void onVelocity(Vec3d v, boolean[] used) {
+        if (maybeUsed == used) {
+            maybeMotion = null;
+            maybeUsed = null;
+        }
+        if (!used[0]) motionOverride = v; // not already taken while it was on its way
+    }
 
     /** A vehicle correction or teleport was written to the client (not yet received). */
     public void correctionSent() {
@@ -278,6 +293,36 @@ public final class VehicleProcessor {
         sim.tick(b, in, env, w);
         double dx = b.x - pos.x, dy = b.y - pos.y, dz = b.z - pos.z;
         double offset = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (in.motionOverride == null && maybeMotion != null && offset > 1.0E-4) {
+            // The server's motion for the mount (the stop a fall-damaged horse gets) can reach the client a tick
+            // before its confirmation reaches us: the client rode that tick with it already. Take it if it fits.
+            in.motionOverride = maybeMotion;
+            VehicleBody alt = body.clone();
+            w.touchedUncertain = w.touchedUnloaded = p.world().unstableTouched = false;
+            sim.notClientAuthoritative = sim.touchedUnloaded = sim.touchedUncertain = false;
+            sim.fallClipApproximated = sim.boatAboveBubbleColumn = sim.ridingJumpRejected = false;
+            sim.tick(alt, in, env, w);
+            double ax = alt.x - pos.x, ay = alt.y - pos.y, az = alt.z - pos.z;
+            double altOffset = Math.sqrt(ax * ax + ay * ay + az * az);
+            if (altOffset < offset) {
+                b = alt;
+                dx = ax;
+                dy = ay;
+                dz = az;
+                offset = altOffset;
+                maybeUsed[0] = true;
+                maybeMotion = null;
+                maybeUsed = null;
+            } else {
+                // not this tick: simulate it again without, so the flags below describe the run that counts
+                in.motionOverride = null;
+                b = body.clone();
+                w.touchedUncertain = w.touchedUnloaded = p.world().unstableTouched = false;
+                sim.notClientAuthoritative = sim.touchedUnloaded = sim.touchedUncertain = false;
+                sim.fallClipApproximated = sim.boatAboveBubbleColumn = sim.ridingJumpRejected = false;
+                sim.tick(b, in, env, w);
+            }
+        }
         lastOffset = offset;
         boolean uncertain = grace > 0 || sim.notClientAuthoritative || sim.touchedUnloaded
                 || sim.boatAboveBubbleColumn || w.touchedUnloaded || !p.predicts()

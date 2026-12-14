@@ -1141,6 +1141,7 @@ public final class RacPlayer {
             if (s == clientSentSlot) bad.sameSlot();
             clientSentSlot = s;
             if (!checks.inventory.action("changing hotbar slot")) return null;
+            if (traced()) plugin.getLogger().info("[trace-slot] " + name + " t=" + clientTicks + " " + heldSlot + "->" + s);
             if (s != heldSlot) {
                 tick.slotChanged = true; // the same slot again ends nothing on the server
                 if (tick.slotFrom < 0) tick.slotFrom = heldSlot;
@@ -1601,8 +1602,14 @@ public final class RacPlayer {
                 if (bedrock) latency.onAnswer(post(ctx), () -> checks.lenient.knocked(dv.y()));
             } else if (motion.id() == sentVehicleId) {
                 int vid = motion.id();
+                if (plugin.logVehicleOffsets) plugin.getLogger().info(String.format(java.util.Locale.ROOT, "[vehicle-velocity] %s sent t=%d v=(%.4f,%.4f,%.4f)", name, clientTicks, dv.x(), dv.y(), dv.z()));
+                boolean[] used = {false};
+                latency.onAnswer(pre(), () -> {
+                    if (vehicleId == vid) vehicles.onVelocityMaybe(dv, used);
+                });
                 latency.onAnswer(post(ctx), () -> {
-                    if (vehicleId == vid) vehicles.onVelocity(dv);
+                    if (plugin.logVehicleOffsets) plugin.getLogger().info("[vehicle-velocity] " + name + " applied t=" + clientTicks + " early=" + used[0]);
+                    if (vehicleId == vid) vehicles.onVelocity(dv, used);
                 });
             }
             return;

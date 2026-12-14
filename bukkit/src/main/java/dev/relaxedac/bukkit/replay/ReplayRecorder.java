@@ -21,6 +21,31 @@ public final class ReplayRecorder {
     private final long[] time = new long[CAP];
     private long total;
 
+    /** What the player changed in the world (placed / broke a block, dropped an item), so a replay can show it too. */
+    public static final int EV_PLACE = 1, EV_BREAK = 2, EV_DROP = 3;
+    private static final int EV_CAP = 512;
+    private final long[] evTick = new long[EV_CAP];
+    private final byte[] evKind = new byte[EV_CAP];
+    private final int[] evX = new int[EV_CAP], evY = new int[EV_CAP], evZ = new int[EV_CAP];
+    private final String[] evNow = new String[EV_CAP], evBefore = new String[EV_CAP];
+    private long evTotal;
+
+    /** One world change at the tick being recorded now. Blocks: {@code now}/{@code before} are block data strings; a drop: {@code now} is the item id. */
+    public synchronized void event(int kind, int bx, int by, int bz, String now, String before) {
+        int i = (int) (evTotal % EV_CAP);
+        evTick[i] = Math.max(0, total - 1);
+        evKind[i] = (byte) kind;
+        evX[i] = bx;
+        evY[i] = by;
+        evZ[i] = bz;
+        evNow[i] = now;
+        evBefore[i] = before == null ? "" : before;
+        evTotal++;
+    }
+
+    /** A world change, {@code frame} counted from the start of the copied frames. */
+    public record Event(int frame, int kind, int x, int y, int z, String now, String before) {}
+
     /** One client tick. {@code item}: the id of what is in the main hand ("minecraft:air" for nothing). */
     public synchronized void record(double px, double py, double pz, float pyaw, float ppitch, int pbits, String item, long millis) {
         int i = (int) (total % CAP);
@@ -54,6 +79,12 @@ public final class ReplayRecorder {
             f.held[k] = held[i];
             f.time[k] = time[i];
         }
+        for (long e = Math.max(0, evTotal - EV_CAP); e < evTotal; e++) {
+            int i = (int) (e % EV_CAP);
+            if (evTick[i] >= first && evTick[i] < first + n) {
+                f.events.add(new Event((int) (evTick[i] - first), evKind[i], evX[i], evY[i], evZ[i], evNow[i], evBefore[i]));
+            }
+        }
         return f;
     }
 
@@ -66,6 +97,7 @@ public final class ReplayRecorder {
         public final short[] bits;
         public final String[] held;
         public final long[] time;
+        public final java.util.List<Event> events = new java.util.ArrayList<>();
 
         public Frames(int n, long first) {
             this.n = n;

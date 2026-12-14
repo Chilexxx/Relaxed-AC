@@ -24,6 +24,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.decoration.Mannequin;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ResolvableProfile;
 import net.minecraft.world.phys.Vec3;
@@ -83,6 +84,15 @@ public final class ReplayViewer {
             plugin.scheduler().teleport(staff, eye);
         }
         Show s = new Show(staff, clip, Math.max(0.25, Math.min(4.0, speed)));
+        // the blocks the player placed and broke: shown to the viewer as they were at the start, then changed at their tick
+        for (ReplayRecorder.Event ev : f.events) {
+            if (ev.kind() == ReplayRecorder.EV_DROP) continue;
+            org.bukkit.block.data.BlockData now = blockData(ev.now()), before = blockData(ev.before());
+            if (now == null || before == null) continue;
+            Location loc = new Location(w, ev.x(), ev.y(), ev.z());
+            s.startBlocks.putIfAbsent(ev.x() + "," + ev.y() + "," + ev.z(), Map.entry(loc, before));
+            s.blockSteps.add(new BlockStep(ev.frame(), loc, now));
+        }
         s.create(f); // the entity object is made here, on the server thread; only packets go out from the clock
         shows.put(staff.getUniqueId(), s);
         long period = Math.round(50 / s.speed);
@@ -113,6 +123,13 @@ public final class ReplayViewer {
         if (s == null) return false;
         if (s.task != null) s.task.cancel(false);
         s.remove();
+        // the world as it really is again, where the replay showed other blocks
+        for (Map.Entry<Location, org.bukkit.block.data.BlockData> e : s.startBlocks.values()) {
+            Location loc = e.getKey();
+            plugin.scheduler().runAtLocation(loc, () -> {
+                if (s.staff.isOnline() && s.staff.getWorld().equals(loc.getWorld())) s.staff.sendBlockChange(loc, loc.getBlock().getBlockData());
+            });
+        }
         if (say) s.chat("§8[§bRAC§8] §7Replay stopped.");
         return true;
     }
@@ -122,7 +139,23 @@ public final class ReplayViewer {
         clock.shutdownNow();
     }
 
+    private record BlockStep(int frame, Location loc, org.bukkit.block.data.BlockData data) {}
+
+    private record DropStep(int frame, ItemEntity item, Vec3 pos, Vec3 motion) {}
+
+    private static org.bukkit.block.data.BlockData blockData(String s) {
+        try {
+            return Bukkit.createBlockData(s);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     private final class Show {
+        final Map<String, Map.Entry<Location, org.bukkit.block.data.BlockData>> startBlocks = new java.util.LinkedHashMap<>();
+        final List<BlockStep> blockSteps = new java.util.ArrayList<>();
+        final List<DropStep> drops = new java.util.ArrayList<>();
+        final List<Integer> dropped = new java.util.ArrayList<>();
         final Player staff;
         final ReplayStore.Clip clip;
         final double speed;
@@ -189,6 +222,16 @@ public final class ReplayViewer {
                     (f.bits[i] & ReplayRecorder.GROUND) != 0));
             send(new ClientboundRotateHeadPacket(ghost, Mth.packDegrees(f.yaw[i])));
             if ((f.bits[i] & (ReplayRecorder.SWING | ReplayRecorder.ATTACK)) != 0) send(new ClientboundAnimatePacket(ghost, 0));
+            for (BlockStep b : blockSteps) if (b.frame() == i) staff.sendBlockChange(b.loc(), b.data());
+            for (DropStep d : drops) {
+                if (d.frame() != i) continue;
+                send(new ClientboundAddEntityPacket(d.item().getId(), UUID.randomUUID(), d.pos().x, d.pos().y, d.pos().z, 0, 0,
+                        EntityTypes.ITEM, 0, d.motion(), 0));
+                List<net.minecraft.network.syncher.SynchedEntityData.DataValue<?>> data = d.item().getEntityData().getNonDefaultValues();
+                if (data != null && !data.isEmpty()) send(new ClientboundSetEntityDataPacket(d.item().getId(), data));
+                send(new ClientboundAnimatePacket(ghost, 0));
+                dropped.add(d.item().getId());
+            }
             double t = (f.time[i] - flagTime()) / 1000.0;
             StringBuilder bar = new StringBuilder("§cReplay §f").append(clip.name()).append(" §8· §7")
                     .append(cap(clip.marks().get(0).check())).append(" (").append(clip.marks().get(0).type()).append(")")
@@ -213,10 +256,21 @@ public final class ReplayViewer {
             ghost.setCustomNameVisible(true);
             ghost.setNoGravity(true);
             profile(ghost, clip.uuid(), clip.name());
+            // dropped items fly out of the ghost's hand the way the game throws them (minus the random spread)
+            for (ReplayRecorder.Event ev : f.events) {
+                if (ev.kind() != ReplayRecorder.EV_DROP || ev.frame() < 0 || ev.frame() >= f.n) continue;
+                int k = ev.frame();
+                double eye = f.y[k] + ((f.bits[k] & ReplayRecorder.SNEAK) != 0 ? 1.27 : 1.62) - 0.3;
+                float yr = f.yaw[k] * Mth.DEG_TO_RAD, pr = f.pitch[k] * Mth.DEG_TO_RAD;
+                Vec3 motion = new Vec3(-Mth.sin(yr) * Mth.cos(pr) * 0.3, -Mth.sin(pr) * 0.3 + 0.1, Mth.cos(yr) * Mth.cos(pr) * 0.3);
+                ItemEntity it = new ItemEntity(sp.level(), f.x[k], eye, f.z[k], item(ev.now()));
+                drops.add(new DropStep(k, it, new Vec3(f.x[k], eye, f.z[k]), motion));
+            }
         }
 
         void spawn(ReplayRecorder.Frames f) {
             spawned = true;
+            for (Map.Entry<Location, org.bukkit.block.data.BlockData> e : startBlocks.values()) staff.sendBlockChange(e.getKey(), e.getValue());
             send(new ClientboundAddEntityPacket(ghost.getId(), UUID.randomUUID(), f.x[0], f.y[0], f.z[0], f.pitch[0], f.yaw[0],
                     EntityTypes.MANNEQUIN, 0, Vec3.ZERO, f.yaw[0]));
             List<net.minecraft.network.syncher.SynchedEntityData.DataValue<?>> all = ghost.getEntityData().getNonDefaultValues();
@@ -227,6 +281,7 @@ public final class ReplayViewer {
         void remove() {
             if (!spawned || !staff.isOnline()) return;
             send(new ClientboundRemoveEntitiesPacket(ghost.getId()));
+            if (!dropped.isEmpty()) send(new ClientboundRemoveEntitiesPacket(dropped.stream().mapToInt(Integer::intValue).toArray()));
             send(new ClientboundSetActionBarTextPacket(Component.literal("")));
         }
     }

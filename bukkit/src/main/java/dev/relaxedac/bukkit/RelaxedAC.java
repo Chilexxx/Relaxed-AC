@@ -148,6 +148,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         settingsMenus = new dev.relaxedac.bukkit.gui.SettingsMenus(this);
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getPluginManager().registerEvents(concealer, this);
+        getServer().getPluginManager().registerEvents(new dev.relaxedac.bukkit.replay.ReplayEvents(this), this);
         getServer().getPluginManager().registerEvents(new dev.relaxedac.bukkit.gui.Menu.Listen(), this);
         PluginCommand cmd = getCommand("relaxedac");
         if (cmd != null) {

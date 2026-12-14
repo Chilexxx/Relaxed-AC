@@ -39,7 +39,7 @@ import java.util.zip.GZIPOutputStream;
  */
 public final class ReplayStore {
     private static final int MAGIC = 0x52414352; // "RACR"
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
 
     private final RelaxedAC plugin;
     private final Path dir;
@@ -210,6 +210,16 @@ public final class ReplayStore {
                 out.writeShort(index.get(f.held[i] == null ? "minecraft:air" : f.held[i]));
                 out.writeInt((int) Math.min(Integer.MAX_VALUE, f.time[i] - c.start()));
             }
+            out.writeInt(f.events.size());
+            for (ReplayRecorder.Event e : f.events) {
+                out.writeInt(e.frame());
+                out.writeByte(e.kind());
+                out.writeInt(e.x());
+                out.writeInt(e.y());
+                out.writeInt(e.z());
+                out.writeUTF(e.now());
+                out.writeUTF(e.before());
+            }
         }
         Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
@@ -219,7 +229,7 @@ public final class ReplayStore {
              DataInputStream in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(is)))) {
             if (in.readInt() != MAGIC) throw new IOException("not a replay");
             int version = in.readInt();
-            if (version != VERSION) throw new IOException("replay version " + version);
+            if (version < 1 || version > VERSION) throw new IOException("replay version " + version);
             UUID uuid = UUID.fromString(in.readUTF());
             String name = in.readUTF(), world = in.readUTF();
             long start = in.readLong();
@@ -242,6 +252,12 @@ public final class ReplayStore {
                 int h = in.readShort();
                 f.held[i] = h >= 0 && h < np ? palette[h] : "minecraft:air";
                 f.time[i] = start + in.readInt();
+            }
+            if (version >= 2) {
+                int ne = in.readInt();
+                for (int i = 0; i < ne; i++) {
+                    f.events.add(new ReplayRecorder.Event(in.readInt(), in.readByte(), in.readInt(), in.readInt(), in.readInt(), in.readUTF(), in.readUTF()));
+                }
             }
             return new Clip(uuid, name, world, start, marks, f);
         }

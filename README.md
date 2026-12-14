@@ -27,7 +27,7 @@ It does not ban anybody on its own. Watch the alerts for a while before you let 
 - **Lag compensation.** Ping/pong transactions mark exactly when the client received knockback, teleports, block changes, abilities, effects, attributes and entity positions.
 - **Bedrock-aware.** Geyser/Floodgate players are detected and judged by rules of their own, because the exact Java rules do not fit their game.
 - **Cortex adaptive engine.** Statistical pattern detection for x-ray (counterfactual tunnel replay test), autoclickers and aim. Staff feedback trains the model online.
-- **Flag replays.** The last seconds before every alert (and a few after) are saved as a small clip, and staff can watch them in game: a ghost of the player walks, looks, swings and digs exactly as the server saw it, with the flags appearing at the moment they happened. Only the viewer sees the ghost (packets only, no real entity). Clips take a few KB each, and the folder is kept under `replay.max-mb` (50 MB by default) and `replay.keep-days`, deleting the oldest first.
+- **Flag replays.** The last seconds before every alert (and a few after) are saved as a small clip, and staff can watch them in game: a ghost of the player, with its own skin and gear, walks, looks, swings, blocks, digs, places and drops exactly as the server saw it, with the flags appearing at the moment they happened. The players near it (the one it fought, for example) are in the replay too. Staff watch with a free camera (fly anywhere, through walls) or through the player's own eyes, while for everyone else they keep standing where they were. Only the viewer sees any of it (packets only, no real entity). Clips take a few KB each, and the folder is kept under `replay.max-mb` (50 MB by default) and `replay.keep-days`, deleting the oldest first.
 - **API for other plugins.** Listen to flags, cancel them, or let a player do one thing (fly, speed, ...) for a while, for example while your plugin launches them. See [API](#api).
 - **Network-aware.** The Velocity module relays alerts across every zone and keeps player profiles across server switches, so hopping servers doesn't reset violation levels. It also adds proxy-level checks.
 
@@ -70,7 +70,7 @@ For a faster build without the tests, run `./gradlew build -x test`. The tests (
 | `/rac cortex <player>` | Per kind of cheat: looks normal, strange, or cheating (the console gets the p-values and evidence) |
 | `/rac history` | GUI: everyone who flagged in the last 1/3/7/30 days → per-check overview → timeline of every flag (zone, VL, details, ping, and the client they used at that moment) |
 | `/rac history <player> [days] [chat]` | Same for one player (GUI in game, text in console). Flags of one moment are grouped into one item. Left click teleports there, right click plays the replay |
-| `/rac replay <player> [n] [speed]` | List a player's replays (click one) or play number n, e.g. at speed 0.5. `/rac replay stop` ends it |
+| `/rac replay <player> [n] [speed]` | List a player's replays (click one) or play number n, e.g. at speed 0.5. `/rac replay pov` switches between the free camera and first person, `/rac replay stop` ends it |
 | `/rac settings` | GUI: turn checks on/off, choose alert/setback/punish thresholds, Bedrock policy, heuristic sensitivity, presets. Applied live, saved to config.yml |
 | `/rac verdict <player> cheater\|legit` | Staff ruling after a review. Teaches the heuristics in small, capped steps (needs `relaxedac.verdict.self` to use on yourself) |
 | `/rac calibration` | Heuristic calibration progress |

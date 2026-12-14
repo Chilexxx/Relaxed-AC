@@ -64,6 +64,7 @@ public final class SimulationCheck extends Check {
             case "Step" -> "stepped " + d + " blocks higher than vanilla";
             case "Spider" -> "climbed a wall without a ladder (" + d + " blocks higher than vanilla)";
             case "HighJump" -> "jumped " + d + " blocks higher than vanilla";
+            case "FastClimb" -> "climbed " + d + " blocks faster than vanilla";
             case "NoSlow" -> "moved " + d + " blocks too fast while using an item";
             case "Velocity" -> "ignored knockback by " + d + " blocks";
             case "Jesus" -> "stayed on top of a fluid (" + d + " blocks off)";

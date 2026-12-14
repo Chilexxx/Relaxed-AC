@@ -1206,6 +1206,12 @@ public final class MovementProcessor {
     private int skippedMoves;
 
     /** On top of a fluid (it is under the feet, not around the body) and not sinking into it. */
+    /** The block at the feet is one the player climbs (Player.onClimbable without the trapdoor case). */
+    private boolean climbableAt(double x, double y, double z) {
+        return p.plugin().blockTable().has(p.world().confirmed(McMath.floor(x), McMath.floor(y), McMath.floor(z)),
+                dev.relaxedac.bukkit.engine.block.BlockTable.F_CLIMBABLE);
+    }
+
     private boolean onFluid(TickData d) {
         if (d.y < lastY - 1.0E-7) return false;
         var t = p.plugin().blockTable();
@@ -1258,6 +1264,8 @@ public final class MovementProcessor {
             if (recentJumpCheat()) return jumpCheatType;
             // a take-off with the jump key that vanilla makes too, only lower
             if (kJump && body.onGround && !predicted.onGround) return "HighJump";
+            // on a ladder, vine or scaffolding: climbing it faster than vanilla
+            if (climbableAt(lastX, lastY, lastZ) || climbableAt(d.x, d.y, d.z)) return "FastClimb";
             // pressed against a wall, rising less than a step and not on top of anything afterwards: climbing it
             // (a step lands on the block it stepped up)
             if (predicted.horizontalCollision && !d.onGround && rise > 0.0 && rise < 0.6) return "Spider";

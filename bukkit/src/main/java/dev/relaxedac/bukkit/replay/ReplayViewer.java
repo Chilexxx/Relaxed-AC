@@ -85,6 +85,8 @@ public final class ReplayViewer {
         return t;
     });
     private final Map<UUID, Show> shows = new ConcurrentHashMap<>();
+    /** Ghosts show within this many blocks of the viewer's body: always inside the area its client simulates. */
+    private static final double SHOW_RANGE = 48;
     private static Field profileField, flagsField, descriptionField;
 
     public ReplayViewer(RelaxedAC plugin) {
@@ -115,6 +117,7 @@ public final class ReplayViewer {
             eye.setDirection(at.toVector().add(new org.bukkit.util.Vector(0, 1, 0)).subtract(eye.toVector()));
             plugin.scheduler().teleport(staff, eye);
             s.moved = true;
+            s.waitSteps = (int) Math.round(20 * s.speed); // one second
         }
         if (s.camera) {
             s.wasInvulnerable = staff.isInvulnerable();
@@ -270,9 +273,16 @@ public final class ReplayViewer {
                 gearNow = null;
                 s.send(new ClientboundAddEntityPacket(m.getId(), UUID.randomUUID(), f.x[i], f.y[i], f.z[i], f.pitch[i], f.yaw[i],
                         EntityTypes.MANNEQUIN, 0, Vec3.ZERO, f.yaw[i]));
+                // a new entity on the client (also when it comes back into range): it starts plain, the flags follow below
+                sneakNow = glowNow = usingNow = false;
+                m.setShiftKeyDown(false);
+                m.setPose(Pose.STANDING);
+                m.setGlowingTag(false);
+                usingFlag(m, false, null, null);
                 List<SynchedEntityData.DataValue<?>> all = m.getEntityData().getNonDefaultValues();
                 if (all != null && !all.isEmpty()) s.send(new ClientboundSetEntityDataPacket(m.getId(), all));
                 m.getEntityData().packDirty();
+                if (flagged && s.pov && s.cameraOn) s.send(new ClientboundSetCameraPacket(m)); // first person follows it back
             }
             boolean sneak = (f.bits[i] & ReplayRecorder.SNEAK) != 0;
             boolean using = (f.bits[i] & ReplayRecorder.USING) != 0;
@@ -312,6 +322,11 @@ public final class ReplayViewer {
             if ((f.bits[i] & (ReplayRecorder.SWING | ReplayRecorder.ATTACK)) != 0) s.send(new ClientboundAnimatePacket(m, 0));
         }
 
+        boolean near(Vec3 body, int i) {
+            double dx = f.x[i] - body.x, dz = f.z[i] - body.z;
+            return dx * dx + dz * dz <= SHOW_RANGE * SHOW_RANGE;
+        }
+
         void hide(Show s) {
             if (!spawned) return;
             spawned = false;
@@ -333,6 +348,7 @@ public final class ReplayViewer {
         Ghost ghost;
         int frame = -1;
         boolean camera, cameraOn, pov, povChanged, moved, wasInvulnerable;
+        int waitSteps;
         Location origin;
         RacPlayer rp;
 
@@ -353,6 +369,10 @@ public final class ReplayViewer {
         void step() {
             if (!staff.isOnline()) {
                 stop(staff.getUniqueId(), false);
+                return;
+            }
+            if (waitSteps > 0) { // after a long teleport: the chunks there reach the client first
+                waitSteps--;
                 return;
             }
             ReplayRecorder.Frames f = clip.frames();
@@ -376,13 +396,18 @@ public final class ReplayViewer {
                             + dev.relaxedac.common.style.PlainReason.of(m.check(), m.type(), m.details()));
                 }
             }
-            ghost.show(this, i, near != null && !pov);
+            // A client only moves the entities it simulates, near the viewer's own body: a ghost spawned farther away
+            // (where the clip starts, or before the chunks arrived) would freeze there. So each ghost is shown only
+            // within SHOW_RANGE of the body, and spawned again when it comes back into it.
+            Vec3 body = Nms.handle(staff).position();
+            if (ghost.near(body, i)) ghost.show(this, i, near != null && !pov);
+            else ghost.hide(this);
             // the others by time: each shows its frame of the same moment, and is gone where it has none
             long t = f.time[i];
             for (Ghost o : others) {
                 ReplayRecorder.Frames of = o.f;
                 while (o.at + 1 < of.n && of.time[o.at + 1] <= t) o.at++;
-                if (t < of.time[0] - 60 || t > of.time[of.n - 1] + 60) o.hide(this);
+                if (t < of.time[0] - 60 || t > of.time[of.n - 1] + 60 || !o.near(body, o.at)) o.hide(this);
                 else o.show(this, o.at, false);
             }
             if (povChanged) {

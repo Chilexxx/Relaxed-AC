@@ -127,6 +127,10 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         xray = new XrayService(this);
         concealer = new dev.relaxedac.bukkit.hide.Concealer(this);
         concealer.load(getConfig());
+        replays = new dev.relaxedac.bukkit.replay.ReplayStore(this);
+        replays.load(getConfig());
+        replayViewer = new dev.relaxedac.bukkit.replay.ReplayViewer(this);
+        dev.relaxedac.api.RelaxedACApi.bind(this);
         cortexEngine = new CortexEngine(cortexConfig());
         Path state = getDataFolder().toPath().resolve("cortex").resolve("engine.bin");
         io.execute(() -> {
@@ -188,7 +192,10 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
             }
         }
         players.clear();
+        dev.relaxedac.api.RelaxedACApi.bind(null);
+        if (replayViewer != null) replayViewer.shutdown();
         if (alerts != null) alerts.shutdown(); // first: flags still queued there are recorded into the history
+        if (replays != null) replays.shutdown();
         if (history != null) history.shutdown();
         if (network != null) network.disable();
         if (io != null) {
@@ -268,6 +275,7 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
         traceMovementPrefix = trace == null || trace.isEmpty() ? null : trace;
         cortexEngine.reload(cortexConfig());
         concealer.load(getConfig());
+        if (replays != null) replays.load(getConfig());
         permissions.load(getConfig());
         permissions.hookLuckPerms();
         permissions.refreshAll();
@@ -308,6 +316,13 @@ public final class RelaxedAC extends JavaPlugin implements Listener {
     public CortexEngine cortexEngine() { return cortexEngine; }
     public XrayService xray() { return xray; }
     public dev.relaxedac.bukkit.hide.Concealer concealer() { return concealer; }
+
+    private volatile dev.relaxedac.bukkit.replay.ReplayStore replays;
+    private volatile dev.relaxedac.bukkit.replay.ReplayViewer replayViewer;
+
+    public dev.relaxedac.bukkit.replay.ReplayStore replays() { return replays; }
+
+    public dev.relaxedac.bukkit.replay.ReplayViewer replayViewer() { return replayViewer; }
 
     /** Kinds of flags each check has raised on this server (types.yml): listed in the settings menu to switch off. */
     private final java.util.Map<String, java.util.Set<String>> seenTypes = new java.util.concurrent.ConcurrentHashMap<>();

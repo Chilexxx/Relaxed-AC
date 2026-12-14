@@ -16,6 +16,8 @@ public final class TickData {
     public boolean usedItem;
     public boolean releasedItem;
     public boolean slotChanged;
+    /** The hotbar slot held before the first slot change of this tick (-1: none changed). */
+    public int slotFrom = -1;
     public boolean swung;
     public int digPackets;
     public int placePackets;
@@ -37,6 +39,7 @@ public final class TickData {
         flyingToggle = -1;
         attacks = 0;
         usedItem = releasedItem = slotChanged = swung = false;
+        slotFrom = -1;
         digPackets = placePackets = clicks = 0;
         inventoryClick = false;
         riptideRelease = false;

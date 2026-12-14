@@ -335,6 +335,7 @@ public final class WorldChecks {
                 boolean creative = env.instabuild;
                 boolean modeUncertain = maybe != null && maybe.instabuild != creative;
                 int state = solidState(x, y, z);
+                if (!creative && !modeUncertain) autoTool(state, tick);
                 // the client's own state changed whether or not we let the packet through
                 if (!creative || modeUncertain) startDig(x, y, z, state, modeUncertain);
                 // creative and instant breaks remove the block on the client right away
@@ -493,6 +494,38 @@ public final class WorldChecks {
         if (confirmed >= 0 && !VanillaData.isAir(confirmed)) return confirmed;
         if (pending >= 0 && !VanillaData.isAir(pending)) return pending;
         return confirmed;
+    }
+
+    /** When the last fresh digs started in the same tick as a switch to a much faster tool (epoch ms, a ring of 4). */
+    private final long[] autoToolAt = new long[4];
+    private int autoToolN;
+
+    /**
+     * AutoTool: the hotbar slot changed to a tool that breaks this block much faster, and the dig started in that
+     * same tick, on a block it was not already breaking. A hand presses the number key and clicks one after the
+     * other: both inside one 50 ms tick is rare, three times in a minute is not a hand. (Holding the button while
+     * pressing the key is different: the game then restarts the dig it is in with the new tool - that is
+     * {@code digging}, never counted here.)
+     */
+    private void autoTool(int state, TickData tick) {
+        if (!tick.slotChanged || tick.slotFrom < 0 || digging || !p.strictMovement() || state < 0 || VanillaData.isAir(state)) return;
+        if (fastBreak.allowed("AutoTool")) return;
+        PlayerBody b = p.movement().body;
+        PlayerEnv env = p.compensated().env();
+        boolean ground = b.onGround, water = b.eyesInWater;
+        float before = VanillaData.destroyProgress(state, p.snapshot().slot(tick.slotFrom), env, ground, water);
+        float now = VanillaData.destroyProgress(state, p.snapshot().slot(p.heldSlot()), env, ground, water);
+        if (!(now > before * 1.5F) || before >= 1.0F) return; // not a clearly better tool (or instant with either)
+        long t = System.currentTimeMillis();
+        autoToolAt[autoToolN++ & 3] = t;
+        int recent = 0;
+        for (long a : autoToolAt) if (a != 0 && t - a < 60_000) recent++;
+        if (recent >= 3) {
+            fastBreak.flag("AutoTool", 1.0, String.format(Locale.ROOT,
+                    "switched to the right tool (%s, %.1fx faster) in the same tick it started breaking %s, %d times in a minute",
+                    p.snapshot().slot(p.heldSlot()).id().replace("minecraft:", ""), before > 0 ? now / before : 99.0,
+                    VanillaData.blockName(state), recent));
+        }
     }
 
     private float destroyStepAt(int state) {

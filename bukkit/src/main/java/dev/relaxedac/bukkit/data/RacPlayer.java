@@ -247,7 +247,7 @@ public final class RacPlayer {
         strictPendingUntil = System.nanoTime() + millis * 1_000_000L;
     }
     /** Exempt by /rac exempt, an exempt world, or the relaxedac.bypass permission. */
-    public boolean exempt() { return exempt || worldExempt || allowances.all(); }
+    public boolean exempt() { return exempt || worldExempt || allowances().all(); }
 
     /** In a world listed under exempt-worlds (updated on every world change and on reload). */
     private volatile boolean worldExempt;
@@ -260,17 +260,53 @@ public final class RacPlayer {
     private volatile dev.relaxedac.bukkit.perm.Allowances allowances = dev.relaxedac.bukkit.perm.Allowances.NONE;
 
     /** What this player is allowed to do (permissions; refreshed periodically and on LuckPerms changes). */
-    public dev.relaxedac.bukkit.perm.Allowances allowances() { return allowances; }
+    public dev.relaxedac.bukkit.perm.Allowances allowances() {
+        if (apiExpiry != Long.MAX_VALUE && System.currentTimeMillis() >= apiExpiry) combineApi();
+        return allowances;
+    }
 
     public void setAllowances(dev.relaxedac.bukkit.perm.Allowances a) {
-        dev.relaxedac.bukkit.perm.Allowances old = allowances;
-        allowances = a;
+        dev.relaxedac.bukkit.perm.Allowances old = permAllowances;
+        permAllowances = a;
+        combineApi();
         if (!old.equals(a) && plugin.config().debug) {
             plugin.getLogger().info(name + " allowances: " + a.describe());
         }
     }
 
-    public boolean allows(dev.relaxedac.bukkit.perm.Behaviour b) { return allowances.allows(b); }
+    /** What the permissions give, before the API grants are added. */
+    private volatile dev.relaxedac.bukkit.perm.Allowances permAllowances = dev.relaxedac.bukkit.perm.Allowances.NONE;
+    /** Plugin name -> {exempt (1/0), behaviour mask, until (epoch ms)} (RelaxedACApi). */
+    private final java.util.Map<String, long[]> apiGrants = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile long apiExpiry = Long.MAX_VALUE;
+
+    public void apiGrant(String owner, boolean all, long mask, long until) {
+        apiGrants.put(owner, new long[]{all ? 1 : 0, mask, until});
+        combineApi();
+    }
+
+    public void apiClear(String owner) {
+        if (apiGrants.remove(owner) != null) combineApi();
+    }
+
+    private synchronized void combineApi() {
+        long now = System.currentTimeMillis(), next = Long.MAX_VALUE, mask = 0;
+        boolean all = false;
+        for (var it = apiGrants.values().iterator(); it.hasNext(); ) {
+            long[] g = it.next();
+            if (g[2] <= now) {
+                it.remove();
+                continue;
+            }
+            all |= g[0] == 1;
+            mask |= g[1];
+            next = Math.min(next, g[2]);
+        }
+        allowances = permAllowances.plus(all, mask);
+        apiExpiry = next;
+    }
+
+    public boolean allows(dev.relaxedac.bukkit.perm.Behaviour b) { return allowances().allows(b); }
     public Latency latency() { return latency; }
     public Compensated compensated() { return compensated; }
     public EntityTracker entities() { return entities; }
@@ -903,6 +939,7 @@ public final class RacPlayer {
                     }
                 }
                 checks.afterTick(tick);
+                if (plugin.replays().recording()) recordReplay(tick);
                 if (!predicts() && checks.lenient.groundOverride == 0 && moveIndex >= 0 && out[moveIndex] != null && move != null) {
                     out[moveIndex] = withGround(move, false);
                 }
@@ -924,6 +961,24 @@ public final class RacPlayer {
         }
         Perf.tick(System.nanoTime() - perfStart);
         for (Packet<?> pk : out) if (pk != null) forward(ctx, pk);
+    }
+
+    /** The last seconds of this player, kept in memory for a replay of its next flag (see ReplayStore). */
+    public final dev.relaxedac.bukkit.replay.ReplayRecorder replay = new dev.relaxedac.bukkit.replay.ReplayRecorder();
+
+    private void recordReplay(TickData t) {
+        if (!movement.initialized) return;
+        int b = (t.onGround ? dev.relaxedac.bukkit.replay.ReplayRecorder.GROUND : 0)
+                | (movement.kShift ? dev.relaxedac.bukkit.replay.ReplayRecorder.SNEAK : 0)
+                | (movement.sprinting ? dev.relaxedac.bukkit.replay.ReplayRecorder.SPRINT : 0)
+                | (t.swung ? dev.relaxedac.bukkit.replay.ReplayRecorder.SWING : 0)
+                | (t.attacks > 0 ? dev.relaxedac.bukkit.replay.ReplayRecorder.ATTACK : 0)
+                | (t.digPackets > 0 ? dev.relaxedac.bukkit.replay.ReplayRecorder.DIG : 0)
+                | (t.placePackets > 0 ? dev.relaxedac.bukkit.replay.ReplayRecorder.PLACE : 0)
+                | (t.usedItem ? dev.relaxedac.bukkit.replay.ReplayRecorder.USE : 0);
+        VanillaData.ItemInfo hand = snapshot.slot(heldSlot);
+        String item = hand == null || hand.empty() ? "minecraft:air" : hand.id();
+        replay.record(movement.lastX, movement.lastY, movement.lastZ, movement.yaw, movement.pitch, b, item, System.currentTimeMillis());
     }
 
     /** Hands a packet on to the server; its handling is the server's time, not ours. */
@@ -1041,7 +1096,10 @@ public final class RacPlayer {
             if (s == clientSentSlot) bad.sameSlot();
             clientSentSlot = s;
             if (!checks.inventory.action("changing hotbar slot")) return null;
-            if (s != heldSlot) tick.slotChanged = true; // the same slot again ends nothing on the server
+            if (s != heldSlot) {
+                tick.slotChanged = true; // the same slot again ends nothing on the server
+                if (tick.slotFrom < 0) tick.slotFrom = heldSlot;
+            }
             heldSlot = s;
             movement.unpinUse();
             movement.endKnown();

@@ -312,6 +312,7 @@ public final class SettingsMenus {
                     new String[]{"Sprint", "Moving items while sprinting."},
                     new String[]{"Action", "Fighting, building or using things with the inventory open."},
                     new String[]{"ClickSpeed", "Far too many inventory clicks at once."}),
+            "fastbreak", List.<String[]>of(new String[]{"AutoTool", "Switching to the right tool in the same instant a block is clicked, again and again (auto tool)."}),
             "place", List.<String[]>of(new String[]{"AnchorAura", "Respawn anchors placed, charged and set off faster than a hand can."},
                     new String[]{"BedAura", "Beds placed and set off in the same instant, again and again."},
                     new String[]{"Surround", "Blocks put on all sides of the own feet at once (surround)."},

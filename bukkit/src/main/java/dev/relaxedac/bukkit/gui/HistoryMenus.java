@@ -120,8 +120,27 @@ public final class HistoryMenus {
     public void openTimeline(Player viewer, UUID uuid, String name, int days, String check, int page) {
         plugin.history().history(uuid, days, check, page * PAGE, PAGE + 1).thenAccept(rows -> onPlayerThread(viewer, () -> {
             Menu m = new Menu(6, "§8" + name + " §7· " + (check == null ? "all flags" : cap(check)) + " §8· p" + (page + 1));
+            // flags of one moment (each within 3 s of the next) are one item: a burst of 20 is one line, not a page
+            List<List<FlagStore.Row>> groups = new ArrayList<>();
             for (int i = 0; i < Math.min(PAGE, rows.size()); i++) {
                 FlagStore.Row r = rows.get(i);
+                List<FlagStore.Row> last = groups.isEmpty() ? null : groups.get(groups.size() - 1);
+                if (last != null && Math.abs(last.get(last.size() - 1).time() - r.time()) <= 3000) last.add(r);
+                else groups.add(new ArrayList<>(List.of(r)));
+            }
+            var clips = plugin.replays() == null ? List.<dev.relaxedac.bukkit.replay.ReplayStore.Entry>of() : plugin.replays().list(uuid);
+            for (int i = 0; i < groups.size(); i++) {
+                List<FlagStore.Row> g = groups.get(i);
+                FlagStore.Row r = g.get(0);
+                dev.relaxedac.bukkit.replay.ReplayStore.Entry clip = null;
+                for (FlagStore.Row x : g) {
+                    for (var c : clips) if (c.time() <= x.time() + 1000 && x.time() - c.time() <= 30_000 && (clip == null || c.time() > clip.time())) clip = c;
+                    if (clip != null) break;
+                }
+                if (g.size() > 1) {
+                    groupItem(m, i, viewer, name, g, clip);
+                    continue;
+                }
                 List<String> lore = new ArrayList<>();
                 // one plain sentence and how sure it is; the numbers behind it are in flags.log
                 lore.addAll(Menu.wrap("§f", dev.relaxedac.common.style.PlainReason.of(r.check(), r.type(), r.details()), 40));
@@ -134,13 +153,18 @@ public final class HistoryMenus {
                 if (r.client() != null && !r.client().isEmpty() && !r.client().equals("unknown")) lore.add("§7Client: " + clientColor(r.client()) + r.client());
                 if (r.clientScore() > 0) lore.add("§7ClientGuard score: §f" + r.clientScore());
                 if (r.bedrock()) lore.add("§2Bedrock player");
-                if (here) {
-                    lore.add("");
-                    lore.add("§eClick to teleport there");
-                }
+                if (here || clip != null) lore.add("");
+                if (here) lore.add("§eLeft click: teleport there");
+                if (clip != null) lore.add("§eRight click: watch the replay");
+                var replayClip = clip;
                 m.set(i, Menu.item(r.details() != null && r.details().startsWith("[calibrating]") ? Material.GRAY_DYE : icon(r.check()),
                         "§f" + (r.check().equalsIgnoreCase("cortex") ? r.type() : cap(r.check()) + " §7(" + r.type() + ")")
                                 + (r.merged() > 1 ? " §8x" + r.merged() : ""), lore), e -> {
+                    if (e.isRightClick() && replayClip != null) {
+                        viewer.closeInventory();
+                        plugin.replayViewer().playFile(viewer, replayClip.file(), 1.0);
+                        return;
+                    }
                     if (!here) return;
                     viewer.closeInventory();
                     viewer.performCommand(r.place().command().substring(1));
@@ -153,6 +177,51 @@ public final class HistoryMenus {
         })).exceptionally(t -> {
             error(viewer, t);
             return null;
+        });
+    }
+
+    /** Several flags at one moment as one item: what they were, when, and the replay of that moment. */
+    private void groupItem(Menu m, int slot, Player viewer, String name, List<FlagStore.Row> g, dev.relaxedac.bukkit.replay.ReplayStore.Entry clip) {
+        FlagStore.Row first = g.get(g.size() - 1), newest = g.get(0);
+        java.util.LinkedHashMap<String, Integer> kinds = new java.util.LinkedHashMap<>();
+        int total = 0;
+        for (FlagStore.Row x : g) {
+            int n = Math.max(1, x.merged());
+            total += n;
+            kinds.merge(x.check().equalsIgnoreCase("cortex") ? x.type() : cap(x.check()) + " (" + x.type() + ")", n, Integer::sum);
+        }
+        List<String> lore = new ArrayList<>();
+        int shown = 0;
+        for (var k : kinds.entrySet()) {
+            if (shown++ == 6) {
+                lore.add("§8 ... and " + (kinds.size() - 6) + " more kinds");
+                break;
+            }
+            lore.add("§7 • §f" + k.getKey() + (k.getValue() > 1 ? " §8x" + k.getValue() : ""));
+        }
+        lore.add("");
+        lore.addAll(Menu.wrap("§f", dev.relaxedac.common.style.PlainReason.of(newest.check(), newest.type(), newest.details()), 40));
+        lore.add("");
+        lore.add("§7Sure: " + dev.relaxedac.common.style.Certainty.label(newest.check(), newest.type(), newest.vl()));
+        lore.add("§7When: §f" + ago(newest.time()) + " §8(" + TIME.format(Instant.ofEpochMilli(first.time())) + ", "
+                + String.format(Locale.ROOT, "%.1f", (newest.time() - first.time()) / 1000.0) + " s)");
+        boolean here = newest.place().known() && (newest.server() == null || newest.server().equals(plugin.network().zoneName()));
+        if (newest.place().known()) lore.add("§7Where: §f" + newest.place().text() + " §8(" + newest.place().world() + ")");
+        if (newest.client() != null && !newest.client().isEmpty() && !newest.client().equals("unknown")) lore.add("§7Client: " + clientColor(newest.client()) + newest.client());
+        if (here || clip != null) lore.add("");
+        if (here) lore.add("§eLeft click: teleport there");
+        if (clip != null) lore.add("§eRight click: watch the replay");
+        org.bukkit.inventory.ItemStack it = Menu.item(icon(newest.check()), "§f" + total + " flags §7at one moment", lore);
+        it.setAmount(Math.min(64, total));
+        m.set(slot, it, e -> {
+            if (e.isRightClick() && clip != null) {
+                viewer.closeInventory();
+                plugin.replayViewer().playFile(viewer, clip.file(), 1.0);
+                return;
+            }
+            if (!here) return;
+            viewer.closeInventory();
+            viewer.performCommand(newest.place().command().substring(1));
         });
     }
 

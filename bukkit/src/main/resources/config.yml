@@ -28,6 +28,17 @@ history:
     password: ""
     ssl: false
 
+# Replays: the seconds around each alert, saved so staff can watch what happened (/rac replay <player>).
+# Recording keeps the last 30 s of every player in memory (about 15 KB each) and writes nothing until an alert.
+# A clip is about 5 KB on disk; the folder never grows past max-mb (the oldest clips go first).
+replay:
+  enabled: true
+  seconds-before: 15         # 1-25
+  seconds-after: 3           # 0-5
+  seconds-between-clips: 10  # one clip per player per this many seconds (flags close together share a clip)
+  keep-days: 14
+  max-mb: 50
+
 # Velocity link (install RelaxedAC-Velocity on the proxy; use the same secret everywhere)
 network:
   enabled: false

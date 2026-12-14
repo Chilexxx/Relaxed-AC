@@ -141,6 +141,14 @@ public final class AlertManager {
 
     private void deliver(Flag f) {
         try {
+            // other plugins (RelaxedACApi): may keep this flag out of everything below
+            if (dev.relaxedac.api.RelaxedACFlagEvent.getHandlerList().getRegisteredListeners().length > 0) {
+                var e = new dev.relaxedac.api.RelaxedACFlagEvent(f.uuid(), f.name(), f.check(), f.type(), f.category(), f.details(),
+                        dev.relaxedac.common.style.Certainty.label(f.check(), f.type(), f.vl()).replaceAll("\u00a7.", ""),
+                        f.client(), f.vl(), f.ping(), f.bedrock(), f.punish());
+                Bukkit.getPluginManager().callEvent(e);
+                if (e.isCancelled()) return;
+            }
             String key = f.uuid() + "|" + f.check() + "|" + f.type();
             long now = f.time();
             long[] last = merge.computeIfAbsent(key, k -> new long[]{0});
@@ -155,6 +163,7 @@ public final class AlertManager {
                 last[0] = now;
                 count.set(0);
                 boolean show = f.config() == null || f.vl() >= plugin.config().alertVl(f.config(), f.bedrock());
+                if (show && plugin.replays() != null) plugin.replays().onFlag(f);
                 if (show) {
                     if (plugin.config().consoleAlerts) Bukkit.getConsoleSender().sendMessage(line);
                     net.md_5.bungee.api.chat.BaseComponent[] compact = compact(server, f, n);

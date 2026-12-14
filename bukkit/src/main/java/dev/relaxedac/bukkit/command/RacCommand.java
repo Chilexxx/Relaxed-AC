@@ -23,7 +23,7 @@ import java.util.Locale;
 public final class RacCommand implements TabExecutor, TabCompleter {
     private static final String P = "§8[§b§lRelaxed§3§lAC§8] §7";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
-    private static final List<String> SUBS = List.of("alerts", "info", "cortex", "history", "tp", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload");
+    private static final List<String> SUBS = List.of("alerts", "info", "cortex", "history", "tp", "settings", "verdict", "exempt", "debug", "perf", "calibration", "reload", "replay");
     private final RelaxedAC plugin;
 
     /** Any one of these lets a player see the command. */
@@ -113,6 +113,7 @@ public final class RacCommand implements TabExecutor, TabCompleter {
                 if (!(s instanceof Player)) s.sendMessage("§8" + rp.movement().describe()); // console only: for developers
             }
             case "perf" -> perf(s);
+            case "replay" -> replay(s, a);
             case "calibration" -> {
                 boolean cal = plugin.calibrating();
                 long started = plugin.calibrationStarted() == 0 ? System.currentTimeMillis() : plugin.calibrationStarted();
@@ -129,6 +130,86 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             default -> s.sendMessage(P + "Unknown sub-command.");
         }
         return true;
+    }
+
+    /** /rac replay &lt;player&gt; [n] [speed] | /rac replay stop */
+    private void replay(CommandSender s, String[] a) {
+        if (a.length >= 2 && a[1].equalsIgnoreCase("stop")) {
+            if (s instanceof Player p && !plugin.replayViewer().stop(p.getUniqueId(), true)) s.sendMessage(P + "No replay is playing.");
+            return;
+        }
+        if (a.length < 2) {
+            long[] u = plugin.replays().usage();
+            s.sendMessage(P + "/rac replay <player> §8- the clips around its alerts; §7/rac replay <player> <n> [speed]§8 plays one; §7/rac replay stop");
+            s.sendMessage(String.format(Locale.ROOT, "§7 %d clips, %.1f MB on disk%s", u[1], u[0] / 1048576.0,
+                    plugin.replays().recording() ? "" : " §c(recording is off: replay.enabled in config.yml)"));
+            return;
+        }
+        java.util.UUID uuid = null;
+        String name = a[1];
+        Player online = Bukkit.getPlayerExact(a[1]);
+        if (online != null) {
+            uuid = online.getUniqueId();
+            name = online.getName();
+        } else {
+            for (org.bukkit.OfflinePlayer op : Bukkit.getOfflinePlayers()) {
+                if (op.getName() != null && op.getName().equalsIgnoreCase(a[1])) {
+                    uuid = op.getUniqueId();
+                    name = op.getName();
+                    break;
+                }
+            }
+        }
+        if (uuid == null) {
+            s.sendMessage(P + "§cNo player " + a[1] + " has played here.");
+            return;
+        }
+        var clips = plugin.replays().list(uuid);
+        if (clips.isEmpty()) {
+            s.sendMessage(P + "No replays of " + name + " §8(a clip is saved when an alert about it is shown)");
+            return;
+        }
+        if (a.length < 3) {
+            s.sendMessage(P + "Replays of §f" + name + "§7 (newest first, click one to watch):");
+            for (int i = 0; i < Math.min(10, clips.size()); i++) {
+                var c = clips.get(i);
+                String cmd = "/rac replay " + name + " " + (i + 1);
+                String line = "§8 " + (i + 1) + ". §c" + c.label().replace('-', ' ') + " §7" + dev.relaxedac.bukkit.replay.ReplayStore.ago(c.time());
+                if (s instanceof Player p) {
+                    net.md_5.bungee.api.chat.BaseComponent[] parts = net.md_5.bungee.api.chat.TextComponent.fromLegacyText(line + " §e[watch]");
+                    for (var part : parts) {
+                        part.setClickEvent(new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.RUN_COMMAND, cmd));
+                        part.setHoverEvent(new net.md_5.bungee.api.chat.HoverEvent(net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT,
+                                new net.md_5.bungee.api.chat.hover.content.Text("§7Play it here (only you see it)\n§8" + cmd + " [speed 0.25-4]")));
+                    }
+                    p.spigot().sendMessage(parts);
+                } else {
+                    s.sendMessage(line);
+                }
+            }
+            return;
+        }
+        if (!(s instanceof Player staff)) {
+            s.sendMessage(P + "Replays play in game.");
+            return;
+        }
+        int n;
+        double speed = 1.0;
+        try {
+            n = Integer.parseInt(a[2]);
+            if (a.length >= 4) speed = Double.parseDouble(a[3]);
+        } catch (NumberFormatException e) {
+            s.sendMessage(P + "§c/rac replay <player> <n> [speed]");
+            return;
+        }
+        if (n < 1 || n > clips.size()) {
+            s.sendMessage(P + "§cThere are " + clips.size() + " replays of " + name + ".");
+            return;
+        }
+        var entry = clips.get(n - 1);
+        plugin.replayViewer().playFile(staff, entry.file(), speed);
+        s.sendMessage(P + "Playing §f" + name + "§7 #" + n + " (" + entry.label().replace('-', ' ') + ", "
+                + dev.relaxedac.bukkit.replay.ReplayStore.ago(entry.time()) + "). §8/rac replay stop");
     }
 
     private RacPlayer target(CommandSender s, String[] a) {
@@ -350,6 +431,8 @@ public final class RacCommand implements TabExecutor, TabCompleter {
             for (String sub : SUBS) if (sub.startsWith(a[0].toLowerCase(Locale.ROOT))) out.add(sub);
         } else if (a.length == 2) {
             for (Player p : Bukkit.getOnlinePlayers()) if (p.getName().toLowerCase(Locale.ROOT).startsWith(a[1].toLowerCase(Locale.ROOT))) out.add(p.getName());
+        } else if (a.length == 2 && a[0].equalsIgnoreCase("replay") && "stop".startsWith(a[1].toLowerCase(Locale.ROOT))) {
+            out.add("stop");
         } else if (a.length == 3 && a[0].equalsIgnoreCase("verdict")) {
             out.add("cheater");
             out.add("legit");

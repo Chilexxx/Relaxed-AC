@@ -26,6 +26,15 @@ public final class Allowances {
 
     static long bit(Behaviour b) { return 1L << b.ordinal(); }
 
+    /** The bit of one behaviour (for {@link #plus}). */
+    public static long maskOf(Behaviour b) { return bit(b); }
+
+    /** These allowances with more on top (what plugins granted through the API). */
+    public Allowances plus(boolean addAll, long addMask) {
+        if (!addAll && addMask == 0) return this;
+        return new Allowances(all || addAll, mask | addMask, checks, wildcardIgnored);
+    }
+
     /** relaxedac.bypass: never checked. */
     public boolean all() { return all; }
 

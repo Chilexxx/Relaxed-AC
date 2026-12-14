@@ -9,7 +9,7 @@ softdepend: [ViaVersion, floodgate, Geyser-Spigot, ClientGuard, LuckPerms]
 commands:
   relaxedac:
     description: Relaxed AC commands
-    usage: /rac <alerts|info|history|settings|verdict|exempt|debug|perf|calibration|reload>
+    usage: /rac <alerts|info|history|replay|settings|verdict|exempt|debug|perf|calibration|reload>
     aliases: [rac]
 permissions:
   relaxedac.admin:
